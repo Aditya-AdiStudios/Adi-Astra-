@@ -1,0 +1,110 @@
+{
+  "workflows": [
+    {
+      "id": "auto_ebf83a5830cf7895",
+      "userId": "local_c92e41daa030fec24a8892ea",
+      "name": "Verify Vault Check",
+      "description": "E2E audit workflow",
+      "triggerType": "manual",
+      "runAt": 1796188183191,
+      "steps": [
+        {
+          "id": "s1",
+          "order": 1,
+          "title": "Step 1",
+          "description": "",
+          "toolName": "file_list_vault",
+          "args": {},
+          "optional": false,
+          "status": "pending"
+        }
+      ],
+      "preAuthorizedMutations": false,
+      "status": "active",
+      "runCount": 1,
+      "logs": [
+        {
+          "runId": "run_a6c6a3936a51",
+          "triggeredBy": "manual",
+          "startedAt": 1796188178195,
+          "completedAt": 1796188178196,
+          "status": "succeeded",
+          "stepCount": 1,
+          "summary": "Executed 1/1 AUTE workflow step(s) cleanly.",
+          "stepResults": [
+            {
+              "callId": "call_72becf7bfd12",
+              "toolId": "file_list_vault",
+              "toolName": "file_list_vault",
+              "success": true,
+              "data": {
+                "files": []
+              },
+              "wrappedOutput": "{\n  \"files\": []\n}",
+              "durationMs": 1,
+              "attempts": 1,
+              "startedAt": 1796188178195,
+              "completedAt": 1796188178196
+            }
+          ]
+        }
+      ],
+      "createdAt": 1796188178191,
+      "updatedAt": 1796188178196,
+      "lastRunAt": 1796188178195
+    },
+    {
+      "id": "auto_eab0f8d9270af2ad",
+      "userId": "local_7e6fce87f3a786d91ea1b79a",
+      "name": "Verify Vault Check",
+      "description": "E2E audit workflow",
+      "triggerType": "manual",
+      "runAt": 1796188165559,
+      "steps": [
+        {
+          "id": "s1",
+          "order": 1,
+          "title": "Step 1",
+          "description": "",
+          "toolName": "file_list_vault",
+          "args": {},
+          "optional": false,
+          "status": "pending"
+        }
+      ],
+      "preAuthorizedMutations": false,
+      "status": "active",
+      "runCount": 1,
+      "logs": [
+        {
+          "runId": "run_181221a66ed9",
+          "triggeredBy": "manual",
+          "startedAt": 1796188160566,
+          "completedAt": 1796188160569,
+          "status": "succeeded",
+          "stepCount": 1,
+          "summary": "Executed 1/1 AUTE workflow step(s) cleanly.",
+          "stepResults": [
+            {
+              "callId": "call_8f5bc17b3458",
+              "toolId": "file_list_vault",
+              "toolName": "file_list_vault",
+              "success": true,
+              "data": {
+                "files": []
+              },
+              "wrappedOutput": "{\n  \"files\": []\n}",
+              "durationMs": 1,
+              "attempts": 1,
+              "startedAt": 1796188160567,
+              "completedAt": 1796188160568
+            }
+          ]
+        }
+      ],
+      "createdAt": 1796188160559,
+      "updatedAt": 1796188160569,
+      "lastRunAt": 1796188160566
+    }
+  ]
+}

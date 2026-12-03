@@ -1,0 +1,473 @@
+{
+  "entries": [
+    {
+      "id": "aud_b663b211a32355e8",
+      "timestamp": 1796188205307,
+      "userId": "local_cb8527e3bae50177be790b7d",
+      "toolId": "file_list_vault",
+      "toolName": "file_list_vault",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {}
+    },
+    {
+      "id": "aud_69e4f1af19978fd9",
+      "timestamp": 1796188178196,
+      "userId": "local_c92e41daa030fec24a8892ea",
+      "toolId": "file_list_vault",
+      "toolName": "file_list_vault",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {}
+    },
+    {
+      "id": "aud_a016b42f21c082c7",
+      "timestamp": 1796188160568,
+      "userId": "local_7e6fce87f3a786d91ea1b79a",
+      "toolId": "file_list_vault",
+      "toolName": "file_list_vault",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {}
+    },
+    {
+      "id": "aud_456e87340f607ce7",
+      "timestamp": 1796188079239,
+      "userId": "local_c045f1cb61432e72066e4f80",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {
+        "csvText": "x,y\n1,2\n2,4"
+      }
+    },
+    {
+      "id": "aud_1f5abfe04ad86689",
+      "timestamp": 1796188075271,
+      "userId": "local_c045f1cb61432e72066e4f80",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {
+        "csvText": "item,price\nA,10\nB,20\nC,30"
+      }
+    },
+    {
+      "id": "aud_76f9805ed202aca8",
+      "timestamp": 1796188073878,
+      "userId": "local_c045f1cb61432e72066e4f80",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {
+        "csvText": "month,revenue\nJan,100\nFeb,200\nMar,300"
+      }
+    },
+    {
+      "id": "aud_6f3bcf57f358b75c",
+      "timestamp": 1796188073869,
+      "userId": "local_c045f1cb61432e72066e4f80",
+      "toolId": "file_list_vault",
+      "toolName": "file_list_vault",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {}
+    },
+    {
+      "id": "aud_0823a79c2ac39f4c",
+      "timestamp": 1796188043705,
+      "userId": "local_c6dc3769dd57b8b8d845ec66",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {
+        "csvText": "x,y\n1,2\n2,4"
+      }
+    },
+    {
+      "id": "aud_4d80165e9d6d91cc",
+      "timestamp": 1796188040279,
+      "userId": "local_c6dc3769dd57b8b8d845ec66",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {
+        "csvText": "item,price\nA,10\nB,20\nC,30"
+      }
+    },
+    {
+      "id": "aud_9b475b5c335eca94",
+      "timestamp": 1796188038592,
+      "userId": "local_c6dc3769dd57b8b8d845ec66",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 3,
+      "argsSummary": {
+        "csvText": "month,revenue\nJan,100\nFeb,200\nMar,300"
+      }
+    },
+    {
+      "id": "aud_84d22ef5e4ae745d",
+      "timestamp": 1796188038582,
+      "userId": "local_c6dc3769dd57b8b8d845ec66",
+      "toolId": "file_list_vault",
+      "toolName": "file_list_vault",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 3,
+      "argsSummary": {}
+    },
+    {
+      "id": "aud_5e91d4fb1a8f239b",
+      "timestamp": 1796121404027,
+      "userId": "local_d1b9b86a505b502672c459ed",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {
+        "csvText": "x\n10\n20"
+      }
+    },
+    {
+      "id": "aud_16b4b05d335cab5b",
+      "timestamp": 1796121399531,
+      "userId": "local_d1b9b86a505b502672c459ed",
+      "toolId": "data_run_python",
+      "toolName": "data_run_python",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 105,
+      "argsSummary": {
+        "script": "a = 15\nb = 27\nresult = a + b\nverification = (result == 42)\nprint(f\"Sum: {result}\")\nprint(f\"Verified: {verification}\")\n"
+      }
+    },
+    {
+      "id": "aud_a86e5ecd3bd1350c",
+      "timestamp": 1796121392179,
+      "userId": "local_d1b9b86a505b502672c459ed",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {
+        "csvText": "Name,Score\nAlice,90\nBob,80\nCharlie,100"
+      }
+    },
+    {
+      "id": "aud_2014fa71c8325c34",
+      "timestamp": 1796121389288,
+      "userId": "local_d1b9b86a505b502672c459ed",
+      "toolId": "file_generate_document",
+      "toolName": "file_generate_document",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 52,
+      "argsSummary": {
+        "format": "xlsx",
+        "filename": "q1_sales.xlsx",
+        "title": "Q1 Sales Report",
+        "sheets": [
+          {
+            "name": "Sales",
+            "headers": [
+              "Month",
+              "Revenue"
+            ],
+            "rows": [
+              [
+                "Jan",
+                "1200"
+              ],
+              [
+                "Feb",
+                "1800"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "aud_ead7bb30fae4c25d",
+      "timestamp": 1796121366076,
+      "userId": "local_d1b9b86a505b502672c459ed",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 5,
+      "argsSummary": {
+        "csvText": "item,price\nA,10\nB,30"
+      }
+    },
+    {
+      "id": "aud_a0f96c1e399492fc",
+      "timestamp": 1796121183372,
+      "userId": "local_1c1fee233d594cde265e9e51",
+      "toolId": "data_run_python",
+      "toolName": "data_run_python",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 102,
+      "argsSummary": {
+        "script": "a = 15\nb = 27\ntotal = a + b\nverification = (total == 42)\nprint(f\"Sum: {total}\")\nprint(f\"Verified: {verification}\")\n"
+      }
+    },
+    {
+      "id": "aud_1ae91698064f9001",
+      "timestamp": 1796121177427,
+      "userId": "local_1c1fee233d594cde265e9e51",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 1,
+      "argsSummary": {
+        "csvText": "Name,Score\nAlice,90\nBob,80\nCharlie,100"
+      }
+    },
+    {
+      "id": "aud_42951d9d5ea177ab",
+      "timestamp": 1796121174059,
+      "userId": "local_1c1fee233d594cde265e9e51",
+      "toolId": "file_generate_document",
+      "toolName": "file_generate_document",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 71,
+      "argsSummary": {
+        "format": "xlsx",
+        "filename": "q1_sales.xlsx",
+        "title": "Q1 Sales Report",
+        "sheets": [
+          {
+            "name": "Sales",
+            "headers": [
+              "Month",
+              "Revenue"
+            ],
+            "rows": [
+              [
+                "Jan",
+                "1200"
+              ],
+              [
+                "Feb",
+                "1800"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "aud_e435bceccd86247a",
+      "timestamp": 1796121163133,
+      "userId": "local_1c1fee233d594cde265e9e51",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 8,
+      "argsSummary": {
+        "csvText": "item,price\nA,10\nB,30"
+      }
+    },
+    {
+      "id": "aud_4e02e208e5d293fb",
+      "timestamp": 1796120966391,
+      "userId": "local_e39dbd413b749a4a2c34be99",
+      "toolId": "data_run_python",
+      "toolName": "data_run_python",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 39,
+      "argsSummary": {
+        "script": "import csv\nimport os\n\nscores = []\nwith open(os.environ['ADI_DATASET_PATH'], mode='r') as f:\n    reader = csv.DictReader(f)\n    for row in reader:\n        scores.append(float(row['Score']))\n\ntotal_score = sum(scores)\nmean_score = total_score / len(scores) if scores else 0\n\nprint(f\"Total: {total_score}\")\nprint(f\"Mean: {mean_score}\")\n",
+        "csvText": "Name,Score\nAlice,90\nBob,80\nCharlie,100"
+      }
+    },
+    {
+      "id": "aud_d5a211a7fb26cf6c",
+      "timestamp": 1796120964946,
+      "userId": "local_e39dbd413b749a4a2c34be99",
+      "toolId": "data_run_python",
+      "toolName": "data_run_python",
+      "sourceType": "builtin",
+      "status": "failed",
+      "durationMs": 25,
+      "argsSummary": {
+        "script": "import pandas as pd\nimport os\n\ndf = pd.read_csv(os.environ['ADI_DATASET_PATH'])\ntotal_score = df['Score'].sum()\nmean_score = df['Score'].mean()\n\nprint(f\"Total: {total_score}\")\nprint(f\"Mean: {mean_score}\")\n",
+        "csvText": "Name,Score\nAlice,90\nBob,80\nCharlie,100"
+      },
+      "error": "Traceback (most recent call last):\n  File \"/tmp/adi-py-nfKLru/analyze.py\", line 1, in <module>\n    import pandas as pd\nModuleNotFoundError: No module named 'pandas'\n"
+    },
+    {
+      "id": "aud_9d6fb9abbeec821a",
+      "timestamp": 1796120921906,
+      "userId": "local_82d0b689a6eed0de2912e91c",
+      "toolId": "data_run_python",
+      "toolName": "data_run_python",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 27,
+      "argsSummary": {
+        "script": "result = 15 + 27\nprint(f\"Result of 15 + 27 is: {result}\")\nassert result == 42, \"Verification failed!\"\nprint(\"Verification successful: 15 + 27 = 42\")\n"
+      }
+    },
+    {
+      "id": "aud_566c130349496295",
+      "timestamp": 1796120914212,
+      "userId": "local_82d0b689a6eed0de2912e91c",
+      "toolId": "data_run_python",
+      "toolName": "data_run_python",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 46,
+      "argsSummary": {
+        "script": "import io\nimport csv\n\ncsv_data = \"\"\"Name,Score\nAlice,90\nBob,80\nCharlie,100\"\"\"\n\nscores = []\nf = io.StringIO(csv_data.strip())\nreader = csv.DictReader(f)\nfor row in reader:\n    scores.append(float(row['Score']))\n\ntotal = sum(scores)\nmean = total / len(scores) if scores else 0\nprint(f\"Total: {total}\")\nprint(f\"Mean: {mean}\")\n"
+      }
+    },
+    {
+      "id": "aud_5dabc839551c3d8f",
+      "timestamp": 1796120912502,
+      "userId": "local_82d0b689a6eed0de2912e91c",
+      "toolId": "data_run_python",
+      "toolName": "data_run_python",
+      "sourceType": "builtin",
+      "status": "failed",
+      "durationMs": 88,
+      "argsSummary": {
+        "script": "import csv\nimport sys\n\nscores = []\nwith open(ADI_DATASET_PATH, mode='r') as f:\n    reader = csv.DictReader(f)\n    for row in reader:\n        scores.append(float(row['Score']))\n\ntotal = sum(scores)\nmean = total / len(scores) if scores else 0\nprint(f\"Total: {total}\")\nprint(f\"Mean: {mean}\")\n",
+        "csvText": "Name,Score\nAlice,90\nBob,80\nCharlie,100"
+      },
+      "error": "Traceback (most recent call last):\n  File \"/tmp/adi-py-eheYP1/analyze.py\", line 5, in <module>\n    with open(ADI_DATASET_PATH, mode='r') as f:\n              ^^^^^^^^^^^^^^^^\nNameError: name 'ADI_DATASET_PATH' is not defined\n"
+    },
+    {
+      "id": "aud_4d07e98bf02c7d2b",
+      "timestamp": 1796120909560,
+      "userId": "local_82d0b689a6eed0de2912e91c",
+      "toolId": "data_run_python",
+      "toolName": "data_run_python",
+      "sourceType": "builtin",
+      "status": "failed",
+      "durationMs": 168,
+      "argsSummary": {
+        "script": "import pandas as pd\ndf = pd.read_csv(ADI_DATASET_PATH)\ntotal = df['Score'].sum()\nmean = df['Score'].mean()\nprint(f\"Total: {total}\")\nprint(f\"Mean: {mean}\")\n",
+        "csvText": "Name,Score\nAlice,90\nBob,80\nCharlie,100"
+      },
+      "error": "Traceback (most recent call last):\n  File \"/tmp/adi-py-1DRATW/analyze.py\", line 1, in <module>\n    import pandas as pd\nModuleNotFoundError: No module named 'pandas'\n"
+    },
+    {
+      "id": "aud_022ce2ed05febd16",
+      "timestamp": 1796120903514,
+      "userId": "local_82d0b689a6eed0de2912e91c",
+      "toolId": "file_generate_document",
+      "toolName": "file_generate_document",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 56,
+      "argsSummary": {
+        "format": "xlsx",
+        "filename": "q1_sales.xlsx",
+        "title": "Q1 Sales Report",
+        "sheets": [
+          {
+            "name": "Sales",
+            "headers": [
+              "Month",
+              "Revenue"
+            ],
+            "rows": [
+              [
+                "Jan",
+                "1200"
+              ],
+              [
+                "Feb",
+                "1800"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "aud_1d3e8af5c11f4040",
+      "timestamp": 1796120893335,
+      "userId": "local_82d0b689a6eed0de2912e91c",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 5,
+      "argsSummary": {
+        "csvText": "item,price\nA,10\nB,30"
+      }
+    },
+    {
+      "id": "aud_909f65a97230fc02",
+      "timestamp": 1796034377644,
+      "userId": "verify_test_user_1796034372181",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 907,
+      "argsSummary": {
+        "query": "TypeScript releases",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_420899b764c9093c",
+      "timestamp": 1796034354850,
+      "userId": "verify_test_user_1796034350289",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 742,
+      "argsSummary": {
+        "query": "TypeScript releases",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_50c4345aa43fd219",
+      "timestamp": 1796034318262,
+      "userId": "verify_test_user_1796034312760",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 912,
+      "argsSummary": {
+        "query": "TypeScript releases",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    }
+  ]
+}

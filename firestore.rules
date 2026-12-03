@@ -1,0 +1,222 @@
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /test/connection {
+      allow read: if true;
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    
+    function isValidChatSession(data, expectedUid) {
+      return data.keys().hasAll(['userId', 'id', 'title', 'createdAt', 'updatedAt', 'messages']) &&
+        data.keys().size() >= 6 && data.keys().size() <= 7 &&
+        data.userId == expectedUid &&
+        data.id is string && data.id.size() <= 128 &&
+        data.title is string && data.title.size() <= 1000 &&
+        data.createdAt is number &&
+        data.updatedAt is number &&
+        data.messages is string && data.messages.size() <= 1048576 && // ~1MB
+        (!('isPinned' in data) || data.isPinned is bool);
+    }
+    function isUpdateChatSessionAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt', 'messages', 'isPinned']);
+    }
+    function isValidUserSettings(data) {
+      return data.keys().size() <= 30 &&
+        (!('isDarkMode' in data) || data.isDarkMode is bool) &&
+        (!('theme' in data) || (data.theme is string && data.theme.size() <= 100)) &&
+        (!('textColor' in data) || (data.textColor is string && data.textColor.size() <= 100)) &&
+        (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 100)) &&
+        (!('voiceSetting' in data) || (data.voiceSetting is bool || (data.voiceSetting is string && data.voiceSetting.size() <= 100))) &&
+        (!('model' in data) || (data.model is string && data.model.size() <= 100)) &&
+        (!('imageApiModel' in data) || (data.imageApiModel is string && data.imageApiModel.size() <= 100)) &&
+        (!('videoApiModel' in data) || (data.videoApiModel is string && data.videoApiModel.size() <= 100)) &&
+        (!('threeDGenerationEngine' in data) || (data.threeDGenerationEngine is string && data.threeDGenerationEngine.size() <= 100)) &&
+        (!('allowThreeDFallback' in data) || data.allowThreeDFallback is bool) &&
+        (!('language' in data) || (data.language is string && data.language.size() <= 100)) &&
+        (!('baseTone' in data) || (data.baseTone is string && data.baseTone.size() <= 100)) &&
+        (!('customInstructions' in data) || (data.customInstructions is string && data.customInstructions.size() <= 5000)) &&
+        (!('codexTheme' in data) || (data.codexTheme is string && data.codexTheme.size() <= 100)) &&
+        (!('codexBgColor' in data) || (data.codexBgColor is string && data.codexBgColor.size() <= 100)) &&
+        (!('codexBorderColor' in data) || (data.codexBorderColor is string && data.codexBorderColor.size() <= 100)) &&
+        (!('codexAccentColor' in data) || (data.codexAccentColor is string && data.codexAccentColor.size() <= 100)) &&
+        (!('codexLanguage' in data) || (data.codexLanguage is string && data.codexLanguage.size() <= 100)) &&
+        (!('codexActiveModel' in data) || (data.codexActiveModel is string && data.codexActiveModel.size() <= 100)) &&
+        (!('codexAutoVoice' in data) || data.codexAutoVoice is bool) &&
+        (!('codexEditorFont' in data) || (data.codexEditorFont is string && data.codexEditorFont.size() <= 100)) &&
+        (!('codexSyntaxTheme' in data) || (data.codexSyntaxTheme is string && data.codexSyntaxTheme.size() <= 100)) &&
+        (!('activeModel' in data) || (data.activeModel is string && data.activeModel.size() <= 100)) &&
+        (!('adiType' in data) || (data.adiType is string && data.adiType.size() <= 100)) &&
+        (!('thinkingLevel' in data) || (data.thinkingLevel is string && data.thinkingLevel.size() <= 100)) &&
+        (!('adiEngine' in data) || (data.adiEngine is string && data.adiEngine.size() <= 50));
+    }
+    
+    function isUpdateUserSettingsAction() {
+        return incoming().diff(existing()).affectedKeys().hasOnly([
+            'isDarkMode', 'theme', 'textColor', 'accentColor', 'voiceSetting',
+            'model', 'imageApiModel', 'videoApiModel', 'threeDGenerationEngine', 'allowThreeDFallback',
+            'language', 'baseTone', 'customInstructions',
+            'codexTheme', 'codexBgColor', 'codexBorderColor',
+            'codexAccentColor', 'codexLanguage', 'codexActiveModel', 'codexAutoVoice',
+            'codexEditorFont', 'codexSyntaxTheme', 'activeModel', 'adiType', 'thinkingLevel', 'adiEngine'
+        ]);
+    }
+    
+    function isValidLearningProfile(data, expectedUid) {
+      return data.keys().hasAll(['userId', 'topicPerformances', 'createdAt', 'updatedAt']) &&
+        data.keys().size() >= 4 && data.keys().size() <= 5 &&
+        data.userId == expectedUid &&
+        data.topicPerformances is string && data.topicPerformances.size() <= 1048576 &&
+        (!('weakAreas' in data) || (data.weakAreas is list && data.weakAreas.size() <= 100)) &&
+        data.createdAt is number &&
+        data.updatedAt is number;
+    }
+    
+    function isUpdateLearningProfileAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['topicPerformances', 'weakAreas', 'updatedAt']);
+    }
+    function isValidStudyPlan(data, expectedUid) {
+      return data.keys().hasAll(['userId', 'id', 'subjects', 'difficulty', 'availableTime', 'examDate', 'planData', 'createdAt', 'updatedAt']) &&
+        data.keys().size() == 9 &&
+        data.userId == expectedUid &&
+        data.id is string && data.id.size() <= 128 &&
+        data.subjects is list && data.subjects.size() <= 20 &&
+        (data.subjects.size() == 0 || data.subjects[0] is string) &&
+        data.difficulty is string && data.difficulty.size() <= 50 &&
+        data.availableTime is number &&
+        data.examDate is number &&
+        data.planData is string && data.planData.size() <= 1048576 && // 1MB for stringified JSON plan
+        data.createdAt is number &&
+        data.updatedAt is number;
+    }
+    function isUpdateStudyPlanAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['planData', 'updatedAt', 'subjects', 'difficulty', 'availableTime', 'examDate']);
+    }
+
+    function isValidStudyGroup(data) {
+      return data.keys().hasAll(['id', 'name', 'description', 'isPublic', 'creatorId', 'members', 'createdAt', 'updatedAt']) &&
+        data.keys().size() >= 8 && data.keys().size() <= 9 &&
+        data.id is string && data.id.size() <= 128 &&
+        data.name is string && data.name.size() <= 100 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.isPublic is bool &&
+        data.creatorId is string && data.creatorId.size() <= 128 &&
+        data.members is list && data.members.size() <= 100 &&
+        data.createdAt is number &&
+        data.updatedAt is number;
+    }
+    
+    function isUpdateStudyGroupAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'isPublic', 'members', 'updatedAt']);
+    }
+    function isJoinStudyGroupAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['members', 'updatedAt']);
+    }
+
+    function isValidGroupMessage(data) {
+      return data.keys().hasAll(['id', 'groupId', 'senderId', 'senderName', 'content', 'createdAt']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.groupId is string && data.groupId.size() <= 128 &&
+        data.senderId is string && data.senderId.size() <= 128 &&
+        data.senderName is string && data.senderName.size() <= 100 &&
+        data.content is string && data.content.size() <= 100000 &&
+        (!('isAI' in data) || data.isAI is bool) &&
+        (!('attachedChatId' in data) || data.attachedChatId is string) &&
+        (!('attachedAnswerId' in data) || data.attachedAnswerId is string) &&
+        data.createdAt is number;
+    }
+
+    match /study_groups/{groupId} {
+      allow read: if isSignedIn() && (resource.data.isPublic == true || request.auth.uid in resource.data.members);
+      allow create: if isSignedIn() && isValidId(groupId) && isValidStudyGroup(incoming()) && incoming().creatorId == request.auth.uid && true;
+      allow update: if isSignedIn() && isValidStudyGroup(incoming()) && true && (
+        (existing().creatorId == request.auth.uid && isUpdateStudyGroupAction()) ||
+        (existing().isPublic == true && isJoinStudyGroupAction())
+      );
+      allow delete: if isSignedIn() && existing().creatorId == request.auth.uid;
+      
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && (get(/databases/$(database)/documents/study_groups/$(groupId)).data.isPublic == true || request.auth.uid in get(/databases/$(database)/documents/study_groups/$(groupId)).data.members);
+        allow create: if isSignedIn() && isValidId(messageId) && isValidGroupMessage(incoming()) && (incoming().senderId == request.auth.uid || incoming().senderId == 'adi-ai') && true && (get(/databases/$(database)/documents/study_groups/$(groupId)).data.isPublic == true || request.auth.uid in get(/databases/$(database)/documents/study_groups/$(groupId)).data.members);
+        allow update, delete: if false;
+      }
+    }
+
+    match /users/{userId}/sessions/{sessionId} {
+      allow read, write: if isSignedIn() && userId == request.auth.uid;
+    }
+
+    match /users/{userId}/learning_profile/{profileId} {
+      allow read, write: if isSignedIn() && userId == request.auth.uid;
+    }
+
+    match /users/{userId}/study_plans/{planId} {
+      allow read, write: if isSignedIn() && userId == request.auth.uid;
+    }
+    
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && userId == request.auth.uid;
+
+      match /{allChildren=**} {
+        allow read, write: if isSignedIn() && userId == request.auth.uid;
+      }
+       
+      match /messages/{messageId} {
+        allow read, write: if isSignedIn() && userId == request.auth.uid;
+      }
+      
+      match /learning_profile/{profileId} {
+        allow read: if isSignedIn() && userId == request.auth.uid;
+        allow create: if isSignedIn() && userId == request.auth.uid && 
+                      isValidId(profileId) &&
+                      isValidLearningProfile(incoming(), request.auth.uid) &&
+                      true;
+        allow update: if isSignedIn() && userId == request.auth.uid && 
+                      isValidLearningProfile(incoming(), request.auth.uid) &&
+                      true &&
+                      isUpdateLearningProfileAction();
+        allow delete: if isSignedIn() && userId == request.auth.uid;
+      }
+      match /study_plans/{planId} {
+        allow read: if isSignedIn() && userId == request.auth.uid;
+        allow create: if isSignedIn() && userId == request.auth.uid && 
+                      isValidId(planId) &&
+                      isValidStudyPlan(incoming(), request.auth.uid) &&
+                      true;
+        allow update: if isSignedIn() && userId == request.auth.uid && 
+                      isValidStudyPlan(incoming(), request.auth.uid) &&
+                      true &&
+                      isUpdateStudyPlanAction();
+        allow delete: if isSignedIn() && userId == request.auth.uid;
+      }
+    }
+    
+    match /userSettings/{userId} {
+      allow read, write: if isSignedIn() && userId == request.auth.uid;
+    }
+    
+    match /userMemory/{userId} {
+      allow read, write: if isSignedIn() && userId == request.auth.uid;
+    }
+    
+    match /{path=**}/bug_reports/{reportId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /api_keys/{keyId} {
+      allow get: if isSignedIn() && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    match /api_usage/{usageId} {
+      allow get: if isSignedIn() && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,13 @@
+[
+  {
+    "mediaId": "med_1796120924492_734291e7.png",
+    "userId": "local_82d0b689a6eed0de2912e91c",
+    "kind": "image",
+    "mimeType": "image/png",
+    "fileName": "dot.png",
+    "sizeBytes": 68,
+    "prompt": "test dot",
+    "url": "/api/media/local_82d0b689a6eed0de2912e91c/med_1796120924492_734291e7.png?sig=3b81ece141fb834fc8380ea74a3b50ee",
+    "createdAt": 1796120924493
+  }
+]

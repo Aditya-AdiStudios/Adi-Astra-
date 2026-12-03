@@ -1,0 +1,21 @@
+{
+  "memories": [],
+  "userSettings": {
+    "verify_test_user_1796034254076": {
+      "memoryEnabled": true,
+      "updatedAt": 1796034254421
+    },
+    "verify_test_user_1796034312760": {
+      "memoryEnabled": false,
+      "updatedAt": 1796034315443
+    },
+    "verify_test_user_1796034350289": {
+      "memoryEnabled": false,
+      "updatedAt": 1796034353029
+    },
+    "verify_test_user_1796034372181": {
+      "memoryEnabled": false,
+      "updatedAt": 1796034375252
+    }
+  }
+}

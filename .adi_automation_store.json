@@ -1,0 +1,41 @@
+{
+  "workflows": [],
+  "logs": [
+    {
+      "id": "alog_5c76f5b84140",
+      "workflowId": "wf_84f6a3ed2c69",
+      "userId": "local_d1b9b86a505b502672c459ed",
+      "triggerSource": "manual",
+      "status": "blocked_auth",
+      "startedAt": 1796121403975,
+      "completedAt": 1796121403975,
+      "durationMs": 1,
+      "stepLogs": [],
+      "error": "Explicit authorization required for external action(s): plugin_gmail_sendEmail."
+    },
+    {
+      "id": "alog_5c4df04e31c6",
+      "workflowId": "wf_ca0950f0e434",
+      "userId": "local_1c1fee233d594cde265e9e51",
+      "triggerSource": "manual",
+      "status": "blocked_auth",
+      "startedAt": 1796121185964,
+      "completedAt": 1796121185965,
+      "durationMs": 1,
+      "stepLogs": [],
+      "error": "Explicit authorization required for external action(s): plugin_gmail_sendEmail."
+    },
+    {
+      "id": "alog_aafc3c4e477c",
+      "workflowId": "wf_9ce7825024a2",
+      "userId": "local_82d0b689a6eed0de2912e91c",
+      "triggerSource": "manual",
+      "status": "blocked_auth",
+      "startedAt": 1796120924515,
+      "completedAt": 1796120924515,
+      "durationMs": 1,
+      "stepLogs": [],
+      "error": "Explicit authorization required for external action(s): plugin_gmail_sendEmail."
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "name": "Adi AI Astra ",
+  "description": "Adi AI — Advanced Digital Intelligence\n\nAdi AI is an advanced multimodal AI assistant designed to help users Think, Chat, Create, Code, Search, and Generate. It provides a modern Gemini/ChatGPT-style experience with intelligent conversations, web search, coding assistance, image generation and editing, voice interaction, and creative AI tools.\n\nAdi AI is powered by Astra technology with combines many LLM engines and providers with automatic model routing to select the most suitable model for each task. The app includes different Adi models for fast responses, advanced reasoning, coding, vision, voice, image generation, and other creative tasks.\n\nAdi AI — Advanced Digital Intelligence, powered by Artificial Intelligence(Astra).\n\nBuilt by Adi Studios.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "geolocation",
+    "clipboard-read",
+    "clipboard-write",
+    "display-capture"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,541 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  
+  /* Dynamic Theme Variables */
+  --color-premium-dark: var(--bg-dark, #050505);
+  --color-premium-sidebar: var(--bg-sidebar, #0a0c10);
+  --color-premium-surface: var(--bg-surface, #111827);
+  --color-premium-blue: var(--accent-primary, #3b82f6);
+  --color-premium-accent: var(--accent-secondary, #1e40af);
+  --color-premium-text: var(--text-main, #f9fafb);
+  --color-premium-text-dim: var(--text-dim, #9ca3af);
+  --color-premium-border: var(--border-color, #1f2937);
+
+  @keyframes shine {
+    0% {
+      background-position: 0% 50%;
+    }
+    100% {
+      background-position: 200% 50%;
+    }
+  }
+  @keyframes gradient-x {
+    0%, 100% {
+      background-position: 0% 50%;
+    }
+    50% {
+      background-position: 100% 50%;
+    }
+  }
+}
+
+@layer utilities {
+  .animate-shine {
+    background-size: 200% 100%;
+    animation: shine 4.5s ease-out 1 forwards;
+  }
+  .animate-gradient-x {
+    background-size: 200% 200%;
+    animation: gradient-x 8s ease 2 forwards;
+  }
+}
+
+@keyframes adiStatusLightSweep {
+  0% {
+    background-position: 180% 50%;
+  }
+  100% {
+    background-position: -80% 50%;
+  }
+}
+
+.adi-status-shimmer-light {
+  display: inline-block;
+  color: #1e3a8a;
+  background-image: linear-gradient(
+    110deg,
+    #334155 0%,
+    #1e40af 30%,
+    #0284c7 44%,
+    #38bdf8 50%,
+    #0284c7 56%,
+    #1e40af 70%,
+    #334155 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  will-change: background-position;
+  animation: adiStatusLightSweep 1.6s linear infinite;
+}
+
+.adi-status-shimmer-dark {
+  display: inline-block;
+  color: #93c5fd;
+  background-image: linear-gradient(
+    110deg,
+    #64748b 0%,
+    #93c5fd 32%,
+    #e0f2fe 46%,
+    #ffffff 50%,
+    #e0f2fe 54%,
+    #93c5fd 68%,
+    #64748b 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  will-change: background-position;
+  animation: adiStatusLightSweep 1.75s linear infinite;
+}
+
+/* Pause all decorative CSS animations when tab is hidden to save CPU/battery */
+.adi-app-hidden * {
+  animation-play-state: paused !important;
+}
+
+/* GPU Compositor-Only Home Ambient Orbs (0% main-thread repaint cost) */
+@keyframes homeOrbDrift1 {
+  0%, 100% { transform: translate3d(-3%, 2%, 0); }
+  50% { transform: translate3d(4%, -2%, 0); }
+}
+@keyframes homeOrbDrift2 {
+  0%, 100% { transform: translate3d(3%, 0%, 0); }
+  50% { transform: translate3d(-4%, 3%, 0); }
+}
+@keyframes homeOrbDrift3 {
+  0%, 100% { transform: translate3d(-2%, 2%, 0); }
+  50% { transform: translate3d(3%, -2%, 0); }
+}
+
+.home-ambient-root {
+  isolation: isolate;
+}
+
+.home-ambient-orb {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  will-change: transform;
+}
+.home-ambient-orb-1 {
+  left: -18%;
+  bottom: -26%;
+  width: 78vw;
+  height: 78vw;
+  max-width: 900px;
+  max-height: 900px;
+  animation: homeOrbDrift1 22s ease-in-out infinite;
+}
+.home-ambient-orb-2 {
+  right: -18%;
+  bottom: -24%;
+  width: 80vw;
+  height: 80vw;
+  max-width: 920px;
+  max-height: 920px;
+  animation: homeOrbDrift2 24s ease-in-out infinite;
+}
+.home-ambient-orb-3 {
+  left: 10%;
+  bottom: -36%;
+  width: 86vw;
+  height: 76vw;
+  max-width: 980px;
+  max-height: 880px;
+  animation: homeOrbDrift3 26s ease-in-out infinite;
+}
+.home-ambient-orb-4 {
+  left: 24%;
+  bottom: -14%;
+  width: 58vw;
+  height: 58vw;
+  max-width: 680px;
+  max-height: 680px;
+  animation: none;
+}
+
+@media (max-width: 768px), (pointer: coarse), (prefers-reduced-motion: reduce) {
+  .home-ambient-orb {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-shine,
+  .animate-gradient-x,
+  .animate-pulse,
+  .animate-spin,
+  .codex-animated-border-wrapper,
+  .adi-status-shimmer-light,
+  .adi-status-shimmer-dark,
+  .home-ambient-orb {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    animation: none !important;
+    background-position: 0% 50% !important;
+  }
+}
+
+/* Adi Codex Gradient Border (zero continuous repaint cost) */
+.codex-animated-border-wrapper {
+  position: relative;
+  border-radius: 1.5rem;
+  padding: 2px;
+  background: linear-gradient(135deg, #2b2f77, #6A369E, #D03E8C, #F59E0B, #413287);
+  box-shadow: 0 0 14px -4px rgba(106, 54, 158, 0.25), 0 0 6px -2px rgba(245, 158, 11, 0.16);
+  transition: box-shadow 0.25s ease;
+}
+
+.codex-animated-border-wrapper:focus-within {
+  box-shadow: 0 0 22px -2px rgba(106, 54, 158, 0.42), 0 0 10px -2px rgba(245, 158, 11, 0.28);
+}
+
+
+@layer base {
+  * {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body {
+    @apply bg-premium-dark text-premium-text antialiased selection:bg-premium-blue/30;
+    font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
+  }
+}
+
+.markdown-body {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.markdown-body code {
+  background-color: var(--bg-surface, rgba(17, 24, 39, 0.5));
+  padding: 0.2em 0.4em;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  color: var(--color-premium-blue, #3b82f6);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.markdown-body pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.markdown-body .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+
+.markdown-body img,
+.markdown-body video,
+.markdown-body svg {
+  max-width: 100%;
+}
+
+/* SyntaxHighlighter overrides */
+.markdown-body pre code,
+.markdown-body div > code {
+  background-color: transparent !important;
+  color: inherit !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+}
+
+.main-gradient {
+  background: radial-gradient(circle at 50% -20%, var(--bg-surface) 0%, var(--bg-dark) 100%);
+}
+
+.chat-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.chat-scroll::-webkit-scrollbar-track {
+  @apply bg-transparent;
+}
+
+.chat-scroll::-webkit-scrollbar-thumb {
+  @apply bg-premium-border rounded-full hover:bg-gray-700;
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 10px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.glass-header {
+  @apply bg-premium-dark/40 backdrop-blur-xl border-b border-premium-border;
+}
+
+.adi-ai-credit {
+  background: linear-gradient(to right, #ff7e5f, #feb47b, #86a8e7, #91eae4);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: bold;
+  font-size: 14px;
+}
+
+.premium-button {
+  @apply bg-linear-to-br from-premium-accent to-premium-blue text-white shadow-lg shadow-premium-blue/20 hover:opacity-90 transition-all;
+}
+
+.tool-chip {
+  @apply bg-premium-surface border border-premium-border px-3 py-1.5 rounded-lg text-[11px] text-premium-text-dim flex items-center gap-2 cursor-pointer whitespace-nowrap hover:border-premium-blue hover:text-premium-blue transition-all;
+}
+.markdown-body table {
+  width: 100%;
+  margin-top: 0;
+  margin-bottom: 0;
+  border-collapse: collapse;
+}
+
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid var(--color-premium-border);
+  padding: 0.5em 1em;
+  text-align: left;
+}
+
+.markdown-body th {
+  background-color: var(--color-premium-surface);
+  font-weight: 600;
+}
+
+.markdown-body ul {
+  list-style-type: disc;
+  margin-left: 1.5em;
+  margin-bottom: 1em;
+}
+
+.markdown-body ol {
+  list-style-type: decimal;
+  margin-left: 1.5em;
+  margin-bottom: 1em;
+}
+
+.markdown-body li {
+  margin-bottom: 0.25em;
+}
+
+.markdown-body p {
+  margin-bottom: 1em;
+}
+
+.streaming-highlight {
+  color: var(--color-premium-blue);
+}
+
+.theme-rgb .streaming-highlight {
+  background: linear-gradient(to right, #1e3a8a, #ec4899, #eab308);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.ai-response-text {
+  contain: layout style;
+}
+
+/* Logo SVG State-Based Animations */
+@keyframes adiGpuSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.adi-gpu-swirl-spin {
+  transform-origin: 50.72% 49.84%;
+  animation: adiGpuSpin 1.8s linear infinite;
+}
+
+.adi-gpu-spark-spin {
+  transform-origin: 50% 50%;
+  animation: adiGpuSpin 1.8s linear infinite;
+}
+
+@keyframes swirlSpinAnim {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes sparkSpinAnim {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.swirl-parts,
+#swirl-parts {
+  transform-origin: 636px 625px;
+  transform-box: view-box;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.middle-spark,
+#middle-spark {
+  transform-origin: 636px 625px;
+  transform-box: view-box;
+  transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* State 1: Message Sent / Analyzing State (User sends message, waiting for AI) */
+.logo-state-analyzing .swirl-parts,
+[data-logo-state="analyzing"] .swirl-parts,
+.state-analyzing .swirl-parts,
+[data-state="analyzing"] .swirl-parts,
+svg.state-analyzing #swirl-parts {
+  animation: swirlSpinAnim 1.8s linear infinite !important;
+  opacity: 1 !important;
+  display: inline !important;
+}
+
+.logo-state-analyzing .middle-spark,
+[data-logo-state="analyzing"] .middle-spark,
+.state-analyzing .middle-spark,
+[data-state="analyzing"] .middle-spark,
+svg.state-analyzing #middle-spark {
+  animation: none !important;
+  transform: scale(1) !important;
+}
+
+/* State 2: Responding State (AI starts streaming/generating response) */
+.logo-state-responding .swirl-parts,
+[data-logo-state="responding"] .swirl-parts,
+[data-logo-state="generating"] .swirl-parts,
+.state-responding .swirl-parts,
+[data-state="responding"] .swirl-parts,
+[data-state="generating"] .swirl-parts,
+svg.state-responding #swirl-parts {
+  animation: none !important;
+  opacity: 1 !important;
+  display: inline !important;
+}
+
+.logo-state-responding .middle-spark,
+[data-logo-state="responding"] .middle-spark,
+[data-logo-state="generating"] .middle-spark,
+.state-responding .middle-spark,
+[data-state="responding"] .middle-spark,
+[data-state="generating"] .middle-spark,
+svg.state-responding #middle-spark {
+  animation: sparkSpinAnim 1.8s linear infinite !important;
+  transform: scale(1) !important;
+}
+
+/* State 3: Completion State (AI finishes responding - remove swirl, expand spark) */
+.logo-state-completed .middle-spark,
+[data-logo-state="completed"] .middle-spark,
+[data-logo-state="idle"] .middle-spark,
+.state-completed .middle-spark,
+[data-state="completed"] .middle-spark,
+[data-state="idle"] .middle-spark,
+svg.state-completed #middle-spark {
+  animation: none !important;
+  transform: scale(3.4) !important;
+}
+
+.logo-state-completed .swirl-parts,
+[data-logo-state="completed"] .swirl-parts,
+[data-logo-state="idle"] .swirl-parts,
+.state-completed .swirl-parts,
+[data-state="completed"] .swirl-parts,
+[data-state="idle"] .swirl-parts,
+svg.state-completed #swirl-parts {
+  animation: none !important;
+  opacity: 0 !important;
+  display: none !important;
+  pointer-events: none !important;
+}
+
+/* Spark Cursor (Writing Cursor) in User's Selected Accent Color */
+.spark-cursor-wrapper {
+  will-change: transform;
+  animation: adiGpuSpin 1.4s linear infinite;
+}
+
+.spark-cursor-svg {
+  color: var(--accent-primary, var(--color-premium-blue, #3b82f6));
+  fill: currentColor;
+}
+
+.spark-cursor-svg path {
+  fill: url(#spark-accent-gradient);
+}
+
+.theme-rgb .spark-cursor-svg path {
+  fill: url(#rgb-gradient);
+}
+
+.finished-highlight {
+  color: var(--color-premium-text);
+}
+
+.theme-rgb .finished-highlight {
+  background: none;
+  -webkit-background-clip: initial;
+  background-clip: initial;
+  color: var(--color-premium-text);
+}
+
+.theme-rgb .premium-button {
+  background: linear-gradient(to right, #1e3a8a, #ec4899, #eab308);
+  box-shadow: 0 4px 14px 0 rgba(236, 72, 153, 0.39);
+}
+
+.theme-rgb .text-premium-blue {
+  background: linear-gradient(to right, #1e3a8a, #ec4899, #eab308);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.theme-rgb svg.text-premium-blue {
+  color: #ec4899;
+}

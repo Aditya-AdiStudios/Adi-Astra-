@@ -1,0 +1,80 @@
+{
+  "local_7e6fce87f3a786d91ea1b79a:run_181221a66ed9": {
+    "id": "run_181221a66ed9",
+    "workflowId": "auto_eab0f8d9270af2ad",
+    "userId": "local_7e6fce87f3a786d91ea1b79a",
+    "triggerSource": "manual",
+    "status": "succeeded",
+    "startedAt": 1796188160566,
+    "completedAt": 1796188160569,
+    "stepsExecuted": 1,
+    "stepResults": [
+      {
+        "callId": "call_8f5bc17b3458",
+        "toolId": "file_list_vault",
+        "toolName": "file_list_vault",
+        "success": true,
+        "data": {
+          "files": []
+        },
+        "wrappedOutput": "{\n  \"files\": []\n}",
+        "durationMs": 1,
+        "attempts": 1,
+        "startedAt": 1796188160567,
+        "completedAt": 1796188160568
+      }
+    ]
+  },
+  "local_c92e41daa030fec24a8892ea:run_a6c6a3936a51": {
+    "id": "run_a6c6a3936a51",
+    "workflowId": "auto_ebf83a5830cf7895",
+    "userId": "local_c92e41daa030fec24a8892ea",
+    "triggerSource": "manual",
+    "status": "succeeded",
+    "startedAt": 1796188178195,
+    "completedAt": 1796188178196,
+    "stepsExecuted": 1,
+    "stepResults": [
+      {
+        "callId": "call_72becf7bfd12",
+        "toolId": "file_list_vault",
+        "toolName": "file_list_vault",
+        "success": true,
+        "data": {
+          "files": []
+        },
+        "wrappedOutput": "{\n  \"files\": []\n}",
+        "durationMs": 1,
+        "attempts": 1,
+        "startedAt": 1796188178195,
+        "completedAt": 1796188178196
+      }
+    ]
+  },
+  "local_cb8527e3bae50177be790b7d:run_53c23f25b357": {
+    "id": "run_53c23f25b357",
+    "workflowId": "auto_1b3173c85e405dde",
+    "userId": "local_cb8527e3bae50177be790b7d",
+    "triggerSource": "manual",
+    "status": "succeeded",
+    "startedAt": 1796188205306,
+    "completedAt": 1796188205308,
+    "stepsExecuted": 1,
+    "stepResults": [
+      {
+        "callId": "call_fbbb5219b455",
+        "toolId": "file_list_vault",
+        "toolName": "file_list_vault",
+        "success": true,
+        "data": {
+          "files": []
+        },
+        "wrappedOutput": "{\n  \"files\": []\n}",
+        "durationMs": 1,
+        "attempts": 1,
+        "startedAt": 1796188205307,
+        "completedAt": 1796188205307
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "servers": [
+    {
+      "id": "mcp_d7151c94f678",
+      "userId": "verify_a_1796188253389",
+      "name": "verify_stdio_srv",
+      "transport": "stdio",
+      "command": "node",
+      "args": [
+        "-e",
+        "\n    let buf = \"\";\n    process.stdin.setEncoding(\"utf8\");\n    process.stdin.on(\"data\", (chunk) => {\n      buf += chunk;\n      let idx;\n      while ((idx = buf.indexOf(\"\\n\")) !== -1) {\n        const line = buf.slice(0, idx).trim();\n        buf = buf.slice(idx + 1);\n        if (!line) continue;\n        const msg = JSON.parse(line);\n        if (msg.method === \"initialize\") {\n          process.stdout.write(JSON.stringify({ jsonrpc: \"2.0\", id: msg.id, result: { protocolVersion: \"2024-11-05\", capabilities: { tools: {} }, serverInfo: { name: \"mock-stdio\", version: \"1.0.0\" } } }) + \"\\n\");\n        } else if (msg.method === \"tools/list\") {\n          process.stdout.write(JSON.stringify({ jsonrpc: \"2.0\", id: msg.id, result: { tools: [{ name: \"ping_tool\", description: \"Ping\", inputSchema: { type: \"object\", properties: {} } }] } }) + \"\\n\");\n        }\n      }\n    });\n  "
+      ],
+      "hasAuthHeaders": false,
+      "approved": false,
+      "enabled": false,
+      "allowedTools": [
+        "*"
+      ],
+      "discoveredTools": [],
+      "discoveredResources": [],
+      "createdAt": 1796188253521,
+      "updatedAt": 1796188253523
+    }
+  ]
+}

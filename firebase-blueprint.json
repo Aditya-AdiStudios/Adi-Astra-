@@ -1,0 +1,489 @@
+{
+  "entities": {
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "A chat session representing a conversation.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "messages": {
+          "type": "string"
+        },
+        "isPinned": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "userId",
+        "id",
+        "title",
+        "createdAt",
+        "updatedAt",
+        "messages"
+      ]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Settings for a user.",
+      "type": "object",
+      "properties": {
+        "isDarkMode": {
+          "type": "boolean"
+        },
+        "theme": {
+          "type": "string"
+        },
+        "textColor": {
+          "type": "string"
+        },
+        "accentColor": {
+          "type": "string"
+        },
+        "voiceSetting": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "baseTone": {
+          "type": "string"
+        },
+        "customInstructions": {
+          "type": "string"
+        },
+        "codexTheme": {
+          "type": "string"
+        },
+        "codexBgColor": {
+          "type": "string"
+        },
+        "codexBorderColor": {
+          "type": "string"
+        },
+        "codexAccentColor": {
+          "type": "string"
+        },
+        "codexLanguage": {
+          "type": "string"
+        },
+        "codexActiveModel": {
+          "type": "string"
+        },
+        "codexAutoVoice": {
+          "type": "boolean"
+        },
+        "codexEditorFont": {
+          "type": "string"
+        },
+        "codexSyntaxTheme": {
+          "type": "string"
+        },
+        "activeModel": {
+          "type": "string"
+        },
+        "adiType": {
+          "type": "string"
+        },
+        "adiEngine": {
+          "type": "string"
+        }
+      }
+    },
+    "UserMemory": {
+      "title": "UserMemory",
+      "description": "Global memory summarizing user context and project info.",
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "memories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "summary",
+        "updatedAt"
+      ]
+    },
+    "BugReport": {
+      "title": "BugReport",
+      "description": "User submitted bug report.",
+      "type": "object",
+      "properties": {
+        "reportNumber": {
+          "type": "number"
+        },
+        "userName": {
+          "type": "string"
+        },
+        "userId": {
+          "type": "string"
+        },
+        "reportText": {
+          "type": "string"
+        },
+        "screenshot": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        },
+        "appVersion": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "device": {
+          "type": "string"
+        },
+        "androidVersion": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "browserApp": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "createdTimestamp": {
+          "type": "number"
+        },
+        "reply": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "userId",
+        "reportText",
+        "status",
+        "createdTimestamp"
+      ]
+    },
+    "StudyPlan": {
+      "title": "StudyPlan",
+      "description": "A generated study plan.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "difficulty": {
+          "type": "string"
+        },
+        "availableTime": {
+          "type": "number"
+        },
+        "examDate": {
+          "type": "number"
+        },
+        "planData": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "userId",
+        "id",
+        "subjects",
+        "difficulty",
+        "availableTime",
+        "examDate",
+        "planData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LearningProfile": {
+      "title": "LearningProfile",
+      "description": "User's performance and adaptive learning data.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "weakAreas": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "topicPerformances": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "userId",
+        "topicPerformances",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudyGroup": {
+      "title": "StudyGroup",
+      "description": "A collaborative study group.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "creatorId": {
+          "type": "string"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "isPublic",
+        "creatorId",
+        "members",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "A message inside a study group.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "groupId": {
+          "type": "string"
+        },
+        "senderId": {
+          "type": "string"
+        },
+        "senderName": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "isAI": {
+          "type": "boolean"
+        },
+        "attachedChatId": {
+          "type": "string"
+        },
+        "attachedAnswerId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "groupId",
+        "senderId",
+        "senderName",
+        "content",
+        "createdAt"
+      ]
+    },
+    "ApiKeyRecord": {
+      "title": "ApiKeyRecord",
+      "description": "Hashed Adi API Key metadata owned by a user (never stores plaintext secret).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "user_id": { "type": "string" },
+        "name": { "type": "string" },
+        "project_id": { "type": "string" },
+        "project_name": { "type": "string" },
+        "key_prefix": { "type": "string" },
+        "key_hash": { "type": "string" },
+        "permissions": { "type": "object" },
+        "rate_limit": { "type": "object" },
+        "created_at": { "type": "number" },
+        "last_used_at": { "type": "number" },
+        "expires_at": { "type": "number" },
+        "revoked_at": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "user_id",
+        "name",
+        "key_prefix",
+        "key_hash",
+        "permissions",
+        "rate_limit",
+        "created_at",
+        "status"
+      ]
+    },
+    "ApiUsageRecord": {
+      "title": "ApiUsageRecord",
+      "description": "Recorded API gateway request telemetry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "api_key_id": { "type": "string" },
+        "user_id": { "type": "string" },
+        "model_id": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "media_type": { "type": "string" },
+        "request_count": { "type": "number" },
+        "input_tokens": { "type": "number" },
+        "output_tokens": { "type": "number" },
+        "status_code": { "type": "number" },
+        "success": { "type": "boolean" },
+        "latency_ms": { "type": "number" },
+        "created_at": { "type": "number" }
+      },
+      "required": [
+        "id",
+        "api_key_id",
+        "user_id",
+        "model_id",
+        "endpoint",
+        "request_count",
+        "input_tokens",
+        "output_tokens",
+        "status_code",
+        "latency_ms",
+        "created_at"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/study_plans/{planId}": {
+      "schema": {
+        "$ref": "#/entities/StudyPlan"
+      },
+      "description": "Stores user study plans."
+    },
+    "/users/{userId}/bug_reports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/BugReport"
+      },
+      "description": "Stores user bug reports."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": {
+        "$ref": "#/entities/ChatSession"
+      },
+      "description": "Stores user chat sessions."
+    },
+    "/userSettings/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserSettings"
+      },
+      "description": "User settings."
+    },
+    "/userMemory/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserMemory"
+      },
+      "description": "Context and specific memory for the user."
+    },
+    "/users/{userId}/learning_profile/{profileId}": {
+      "schema": {
+        "$ref": "#/entities/LearningProfile"
+      },
+      "description": "Stores user learning profile."
+    },
+    "/study_groups/{groupId}": {
+      "schema": {
+        "$ref": "#/entities/StudyGroup"
+      },
+      "description": "Stores study groups."
+    },
+    "/study_groups/{groupId}/messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/GroupMessage"
+      },
+      "description": "Stores messages within a study group."
+    },
+    "/api_keys/{keyId}": {
+      "schema": {
+        "$ref": "#/entities/ApiKeyRecord"
+      },
+      "description": "Stores hashed API key metadata per user (server-managed writes only)."
+    },
+    "/api_usage/{usageId}": {
+      "schema": {
+        "$ref": "#/entities/ApiUsageRecord"
+      },
+      "description": "Stores server-recorded API gateway usage telemetry per user and key."
+    }
+  }
+}

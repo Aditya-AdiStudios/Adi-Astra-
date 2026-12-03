@@ -1,0 +1,3547 @@
+import React, { Suspense, lazy, useState, useRef, useEffect, useMemo, useCallback } from "react";
+import { GreetingManager } from "./utils/greetingManager";
+import {
+  Menu,
+  Sparkles,
+  BookOpen,
+  BrainCircuit,
+  PenTool,
+  Code,
+  Zap,
+  Lightbulb,
+  Volume2,
+  GraduationCap,
+  MessageSquare,
+  BarChart2,
+  Image as ImageIcon,
+  User as UserIcon,
+  Share,
+  ChevronDown,
+  ChevronRight,
+  Check,
+  Plus,
+  Brain,
+  WifiOff,
+  SquarePen,
+  MoreVertical,
+  Share2,
+  Pin,
+  PinOff,
+  Paperclip,
+  Edit2,
+  Archive,
+  Trash2,
+  BookmarkPlus,
+} from "lucide-react";
+import Sidebar from "./components/Sidebar";
+import InputArea from "./components/InputArea";
+import MessageBubble from "./components/MessageBubble";
+import { Message, ChatSession, SavedAnswer, MediaMetadata } from "./types";
+import { chatWithAdi } from "./services/gemini";
+import { isSessionStarted } from "./services/indexedDBCache";
+import { auth, db, signInWithGoogle, logout, loadSessionsFromFirebase, saveSessionToFirebase, deleteSessionFromFirebase, loadUserSettingsFromFirebase, saveUserSettingsToFirebase, UserSettings, getLocalUser, loadSessionsLocally, saveSessionsLocally } from "./services/firebase";
+import { onAuthStateChanged, User } from "firebase/auth";
+import { onSnapshot, doc, updateDoc } from "firebase/firestore";
+import { motion, AnimatePresence } from "motion/react";
+import { AdiLogo } from "./components/AdiLogo";
+import { PluginConfirmationRequest } from "./types";
+import { fetchPluginsWithStatus, PluginWithConnection } from "./services/plugins";
+import { apiFetch } from "./config/api";
+
+import SplashScreen from "./components/SplashScreen";
+import HomeLightBackground from "./components/HomeLightBackground";
+import VoiceOutputPlayer from "./components/VoiceOutputPlayer";
+import { normalizeVoiceId } from "./utils/voice";
+
+const LiveCall = lazy(() => import("./components/LiveCall"));
+const SettingsModal = lazy(() => import("./components/SettingsModal"));
+const ApiKeyScreen = lazy(() => import("./components/ApiKeyScreen"));
+const DeveloperModeScreen = lazy(() => import("./components/DeveloperModeScreen"));
+const CommunityMessageBox = lazy(() => import("./components/CommunityMessageBox"));
+const UserMessageModal = lazy(() => import("./components/UserMessageModal"));
+const ProfileMenu = lazy(() => import("./components/ProfileMenu"));
+const UploadedFilesModal = lazy(() => import("./components/UploadedFilesModal").then((m) => ({ default: m.UploadedFilesModal })));
+const CodexMode = lazy(() => import("./components/CodexMode"));
+const AdiClonePopup = lazy(() => import("./components/AdiClonePopup"));
+const BugReportsScreen = lazy(() => import("./components/BugReportsScreen"));
+const PluginsScreen = lazy(() => import("./components/PluginsScreen"));
+const PluginConfirmationModal = lazy(() => import("./components/PluginConfirmationModal"));
+const AuthModal = lazy(() => import("./components/AuthModal"));
+const PersonaStudioModal = lazy(() => import("./components/PersonaStudioModal").then((m) => ({ default: m.PersonaStudioModal })));
+const GalleryModal = lazy(() => import("./components/GalleryModal").then((m) => ({ default: m.GalleryModal })));
+const QuizMasterModal = lazy(() => import("./components/QuizMasterModal").then((m) => ({ default: m.QuizMasterModal })));
+const AgentsAndToolsModal = lazy(() => import("./components/AgentsAndToolsModal").then((m) => ({ default: m.AgentsAndToolsModal })));
+
+export default function App() {
+  const [showSplash, setShowSplash] = useState(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(window.innerWidth >= 1024);
+  const [isLargeScreen, setIsLargeScreen] = useState(window.innerWidth >= 1024);
+  const [isLiveMode, setIsLiveMode] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isApiKeyScreenOpen, setIsApiKeyScreenOpen] = useState(false);
+  const [isDeveloperModeOpen, setIsDeveloperModeOpen] = useState(false);
+  const [isPluginsOpen, setIsPluginsOpen] = useState(false);
+  const [isAgentsHubOpen, setIsAgentsHubOpen] = useState(false);
+  const [isQuizOpen, setIsQuizOpen] = useState(false);
+
+  useEffect(() => {
+    const onOpenHub = () => setIsAgentsHubOpen(true);
+    window.addEventListener("adi-open-agents-hub", onOpenHub);
+    return () => window.removeEventListener("adi-open-agents-hub", onOpenHub);
+  }, []);
+  const [plugins, setPlugins] = useState<PluginWithConnection[]>([]);
+  const [pendingPluginConfirmation, setPendingPluginConfirmation] = useState<PluginConfirmationRequest | null>(null);
+  const [theme, setTheme] = useState<"dark" | "light" | "system">("system");
+  const [accentColor, setAccentColor] = useState("blue");
+  const [model, setModel] = useState<"auto" | "flash" | "standard" | "pro">("auto");
+  const [adiAstraModel, setAdiAstraModel] = useState<"auto" | "lite" | "flux" | "pro">(() => {
+    try {
+      const saved = typeof localStorage !== "undefined" ? localStorage.getItem("adi_settings") : null;
+      if (saved) {
+        const s = JSON.parse(saved);
+        if (s.adiAstraModel === "auto" || s.adiAstraModel === "lite" || s.adiAstraModel === "flux" || s.adiAstraModel === "pro") {
+          return s.adiAstraModel;
+        }
+      }
+      const direct = typeof localStorage !== "undefined" ? localStorage.getItem("adi_astra_model") : null;
+      if (direct === "auto" || direct === "lite" || direct === "flux" || direct === "pro") return direct;
+    } catch {}
+    return "auto";
+  });
+  const [thinkingLevel, setThinkingLevel] = useState<"auto" | "deep">(() => {
+    try {
+      const saved = localStorage.getItem("adi_settings");
+      if (saved) {
+        const s = JSON.parse(saved);
+        if (s.thinkingLevel === "deep") return "deep";
+        if (s.thinkingLevel === "auto") return "auto";
+      }
+      const direct = localStorage.getItem("adi_thinking_level");
+      if (direct === "deep") return "deep";
+    } catch (e) {}
+    return "auto";
+  });
+  const [textColor, setTextColor] = useState("White");
+  const [language, setLanguage] = useState("Auto Detect");
+  const [voice, setVoice] = useState("Nova");
+  const [adiType, setAdiType] = useState("assistant");
+  const [imageApiModel, setImageApiModel] = useState("auto");
+  const [hasLoadedSettings, setHasLoadedSettings] = useState(false);
+  const [videoApiModel, setVideoApiModel] = useState("auto");
+  const [threeDGenerationEngine, setThreeDGenerationEngine] = useState("auto");
+  const [allowThreeDFallback, setAllowThreeDFallback] = useState(true);
+  const [adiEngine, setAdiEngine] = useState<"adi_ai" | "gemini" | "puter">(() => {
+    try {
+      const saved = typeof localStorage !== "undefined" ? localStorage.getItem("adi_engine") : null;
+      if (saved === "adi_ai" || saved === "gemini" || saved === "puter") return saved;
+    } catch {}
+    return "adi_ai";
+  });
+  const initialFreshSessionId = useRef(crypto.randomUUID());
+  const activeSessionIdRef = useRef<string>(initialFreshSessionId.current);
+  const isHydratedRef = useRef(false);
+  const [sessions, setSessions] = useState<ChatSession[]>(() => {
+    const started = loadSessionsLocally().filter(isSessionStarted);
+    const freshSession: ChatSession = {
+      id: initialFreshSessionId.current,
+      title: "New Chat",
+      messages: [],
+      createdAt: new Date(),
+    };
+    return [freshSession, ...started];
+  });
+  const [activeSessionId, setActiveSessionIdState] = useState<string | undefined>(() => {
+    try {
+      localStorage.removeItem("adi_active_session_id");
+    } catch {}
+    return initialFreshSessionId.current;
+  });
+
+  const setActiveSessionId = useCallback((action: string | undefined | ((prev: string | undefined) => string | undefined)) => {
+    setActiveSessionIdState((prev) => {
+      const nextId = typeof action === "function" ? action(prev) : action;
+      if (nextId) {
+        activeSessionIdRef.current = nextId;
+        try {
+          localStorage.setItem("adi_active_session_id", nextId);
+        } catch {}
+      } else {
+        activeSessionIdRef.current = initialFreshSessionId.current;
+        try {
+          localStorage.removeItem("adi_active_session_id");
+        } catch {}
+      }
+      return nextId;
+    });
+  }, []);
+  const [savedAnswers, setSavedAnswers] = useState<SavedAnswer[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [user, setUser] = useState<User | any | null>(() => (typeof window !== "undefined" ? getLocalUser() as any : null));
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [isPersonaStudioOpen, setIsPersonaStudioOpen] = useState(false);
+  const [isGalleryOpen, setIsGalleryOpen] = useState(false);
+  const [shortcutToast, setShortcutToast] = useState<string | null>(null);
+
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const userRef = useRef(user);
+  userRef.current = user;
+  const isLoadingRef = useRef(isLoading);
+  isLoadingRef.current = isLoading;
+  const isSidebarOpenRef = useRef(isSidebarOpen);
+  isSidebarOpenRef.current = isSidebarOpen;
+  const isLargeScreenRef = useRef(isLargeScreen);
+  isLargeScreenRef.current = isLargeScreen;
+
+  useEffect(() => {
+    const handleAuthEvent = (e: any) => {
+      setUser(e.detail || (typeof window !== "undefined" ? getLocalUser() as any : null));
+    };
+    window.addEventListener("adi-auth-changed", handleAuthEvent);
+    return () => window.removeEventListener("adi-auth-changed", handleAuthEvent);
+  }, []);
+
+  useEffect(() => {
+    const handlePersonaChange = (e: any) => {
+      const p = e.detail;
+      if (p?.defaultModel) {
+        if (p.defaultModel === 'thinking') {
+          setModel('pro');
+          setAdiAstraModel('pro');
+          setThinkingLevel('deep');
+        } else if (p.defaultModel === 'lite' || p.defaultModel === 'flash') {
+          setAdiAstraModel('lite');
+          setModel('flash');
+          setThinkingLevel('auto');
+        } else if (p.defaultModel === 'flux' || p.defaultModel === 'standard' || p.defaultModel === 'plus') {
+          setAdiAstraModel('flux');
+          setModel('standard');
+          setThinkingLevel('auto');
+        } else if (p.defaultModel === 'pro') {
+          setAdiAstraModel('pro');
+          setModel('pro');
+          setThinkingLevel('auto');
+        } else if (p.defaultModel === 'auto') {
+          setAdiAstraModel('auto');
+          setModel('auto');
+          setThinkingLevel('auto');
+        }
+      }
+    };
+    window.addEventListener("adi-persona-changed", handlePersonaChange);
+    return () => window.removeEventListener("adi-persona-changed", handlePersonaChange);
+  }, []);
+  
+  const [selectionMenu, setSelectionMenu] = useState<{x: number, y: number, text: string} | null>(null);
+  const selectionMenuActiveRef = useRef(false);
+  selectionMenuActiveRef.current = Boolean(selectionMenu);
+  const [adiCloneSelectedText, setAdiCloneSelectedText] = useState<string | null>(null);
+  
+  const [isOffline, setIsOffline] = useState(false);
+  const [isSlowNetwork, setIsSlowNetwork] = useState(false);
+  const userName = useMemo(() => {
+    if (!user) return null;
+    return user.displayName?.split(' ')[0] || (user.email ? user.email.split('@')[0] : null);
+  }, [user]);
+
+  const [greeting, setGreeting] = useState(() => {
+    const initialUser = typeof window !== "undefined" ? getLocalUser() as any : null;
+    const initialName = initialUser?.displayName?.split(' ')[0] || (initialUser?.email ? initialUser.email.split('@')[0] : null);
+    return GreetingManager.getGreeting(initialName);
+  });
+
+  useEffect(() => {
+    setGreeting(GreetingManager.getGreeting(userName));
+  }, [userName]);
+
+  useEffect(() => {
+    fetchPluginsWithStatus(user?.uid)
+      .then(setPlugins)
+      .catch((err) => console.warn("Failed to load plugins in App:", err));
+  }, [user?.uid]);
+
+  const requestPluginConfirmation = (req: PluginConfirmationRequest): Promise<boolean> => {
+    return new Promise<boolean>((resolve) => {
+      setPendingPluginConfirmation({
+        ...req,
+        onConfirm: () => {
+          setPendingPluginConfirmation(null);
+          req.onConfirm();
+          resolve(true);
+        },
+        onCancel: () => {
+          setPendingPluginConfirmation(null);
+          req.onCancel();
+          resolve(false);
+        },
+      });
+    });
+  };
+
+  useEffect(() => {
+    let selectionTimeout: ReturnType<typeof setTimeout> | null = null;
+    let isPointerActive = false;
+
+    const clearPending = () => {
+      if (selectionTimeout) {
+        clearTimeout(selectionTimeout);
+        selectionTimeout = null;
+      }
+    };
+
+    const hideSelectionMenu = () => {
+      if (selectionMenuActiveRef.current) {
+        setSelectionMenu(null);
+      }
+    };
+
+    const evaluateSelection = () => {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+        hideSelectionMenu();
+        return;
+      }
+      const text = selection.toString().trim();
+      if (text.length === 0) {
+        hideSelectionMenu();
+        return;
+      }
+      // Check if selection is within AI response
+      let node: Node | null = selection.anchorNode;
+      let inAIResponse = false;
+      while (node) {
+        if (node.nodeType === 1 && (node as Element).classList.contains('ai-response-text')) {
+          inAIResponse = true;
+          break;
+        }
+        node = node.parentNode;
+      }
+      if (!inAIResponse) {
+        hideSelectionMenu();
+        return;
+      }
+
+      const range = selection.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        hideSelectionMenu();
+        return;
+      }
+
+      const safeX = Math.max(96, Math.min(window.innerWidth - 96, rect.left + rect.width / 2));
+      const safeY = rect.top < 72 ? Math.min(window.innerHeight - 24, rect.bottom + 48) : rect.top - 10;
+
+      setSelectionMenu({
+        x: safeX,
+        y: safeY,
+        text
+      });
+    };
+
+    const scheduleEvaluate = (delayMs = 200) => {
+      clearPending();
+      selectionTimeout = setTimeout(() => {
+        if (!isPointerActive) {
+          evaluateSelection();
+        }
+      }, delayMs);
+    };
+
+    const isInsideSelectionMenu = (target: EventTarget | null) => {
+      return target instanceof Element && Boolean(target.closest('[data-adi-selection-menu="true"]'));
+    };
+
+    const handleSelectionChange = () => {
+      // Immediately hide like native cut/copy/select-all menus when moving selection handles
+      hideSelectionMenu();
+      clearPending();
+      if (!isPointerActive) {
+        scheduleEvaluate(220);
+      }
+    };
+
+    const handlePointerDown = (e: Event) => {
+      if (isInsideSelectionMenu(e.target)) return;
+      isPointerActive = true;
+      hideSelectionMenu();
+      clearPending();
+      document.addEventListener('pointermove', handlePointerMove, { capture: true, passive: true });
+      document.addEventListener('touchmove', handlePointerMove, { capture: true, passive: true });
+    };
+
+    const detachMoveListeners = () => {
+      document.removeEventListener('pointermove', handlePointerMove, true);
+      document.removeEventListener('touchmove', handlePointerMove, true);
+    };
+
+    const handlePointerMove = () => {
+      if (isPointerActive) {
+        hideSelectionMenu();
+        clearPending();
+      }
+    };
+
+    const handlePointerUp = (e: Event) => {
+      detachMoveListeners();
+      if (isInsideSelectionMenu(e.target)) return;
+      isPointerActive = false;
+      scheduleEvaluate(180);
+    };
+
+    const handleScroll = () => {
+      hideSelectionMenu();
+      clearPending();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        document.documentElement.classList.add('adi-app-hidden');
+      } else {
+        document.documentElement.classList.remove('adi-app-hidden');
+      }
+    };
+    handleVisibilityChange();
+
+    document.addEventListener('selectionchange', handleSelectionChange);
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('pointerup', handlePointerUp, true);
+    document.addEventListener('pointercancel', handlePointerUp, true);
+    document.addEventListener('touchstart', handlePointerDown, { capture: true, passive: true });
+    document.addEventListener('touchend', handlePointerUp, { capture: true, passive: true });
+    document.addEventListener('touchcancel', handlePointerUp, { capture: true, passive: true });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('scroll', handleScroll, true);
+
+    return () => {
+      clearPending();
+      detachMoveListeners();
+      document.documentElement.classList.remove('adi-app-hidden');
+      document.removeEventListener('selectionchange', handleSelectionChange);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('pointerup', handlePointerUp, true);
+      document.removeEventListener('pointercancel', handlePointerUp, true);
+      document.removeEventListener('touchstart', handlePointerDown, true);
+      document.removeEventListener('touchend', handlePointerUp, true);
+      document.removeEventListener('touchcancel', handlePointerUp, true);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    // Initial check
+    setIsOffline(!navigator.onLine);
+
+    const handleOnline = () => { setIsOffline(false); window.sessionStorage.removeItem('offlineMsg'); };
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+
+    let connection = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
+    const updateNetworkStatus = () => {
+        if (connection) {
+            if (connection.effectiveType === 'slow-2g' || connection.effectiveType === '2g') {
+                setIsSlowNetwork(true);
+            } else {
+                setIsSlowNetwork(false);
+            }
+        }
+    };
+    if (connection) {
+        connection.addEventListener('change', updateNetworkStatus);
+        updateNetworkStatus();
+    }
+
+    return () => {
+        window.removeEventListener("online", handleOnline);
+        window.removeEventListener("offline", handleOffline);
+        if (connection) {
+            connection.removeEventListener('change', updateNetworkStatus);
+        }
+    };
+  }, []);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const [mode, setMode] = useState<"study" | "general">("study");
+  const [isCodexMode, setIsCodexMode] = useState(false);
+  const isCodexModeRef = useRef(isCodexMode);
+  isCodexModeRef.current = isCodexMode;
+  const [isDarkMode, setIsDarkMode] = useState(true);
+  const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
+  const [logoRotation, setLogoRotation] = useState(0);
+  const [logoSpinDuration, setLogoSpinDuration] = useState(0.8);
+  const [isDeveloperUnlocked, setIsDeveloperUnlocked] = useState(false);
+  const [isCommunityMessageBoxOpen, setIsCommunityMessageBoxOpen] = useState(false);
+  const [isBugReportsOpen, setIsBugReportsOpen] = useState(false);
+  const [messageBoxTargetUser, setMessageBoxTargetUser] = useState<any>(null);
+  const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
+  const [isHeaderChatMenuOpen, setIsHeaderChatMenuOpen] = useState(false);
+  const [isUploadedFilesOpen, setIsUploadedFilesOpen] = useState(false);
+  const [renameModalSession, setRenameModalSession] = useState<ChatSession | null>(null);
+  const [renameModalInput, setRenameModalInput] = useState("");
+  const [isTemporaryChat, setIsTemporaryChat] = useState(false);
+  const [tempChatMode, setTempChatMode] = useState<'personalized' | 'unpersonalized'>('unpersonalized');
+  const [isTempChatSettingsOpen, setIsTempChatSettingsOpen] = useState(false);
+
+  const [userMessage, setUserMessage] = useState<any>(null);
+  const [showUserMessageModal, setShowUserMessageModal] = useState(false);
+
+  useEffect(() => {
+      if (user?.uid && auth.currentUser && auth.currentUser.uid === user.uid) {
+          const unsub = onSnapshot(
+            doc(db, "users", user.uid, "messages", "latest"),
+            (docSnap) => {
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    if (!data.isRead) {
+                        setUserMessage({ id: docSnap.id, ...data });
+                        setShowUserMessageModal(true);
+                    }
+                }
+            },
+            (err) => console.log("Snapshot listener error safely ignored:", err.message)
+          );
+          return () => unsub();
+      }
+  }, [user]);
+
+  const handleReplyMessage = async (text: string) => {
+      if (!user?.uid || !userMessage?.id) return;
+      try {
+          await updateDoc(doc(db, "users", user.uid, "messages", userMessage.id), {
+              isRead: true,
+              feedback: text,
+              feedbackTimestamp: Date.now()
+          });
+          setShowUserMessageModal(false);
+          setUserMessage(null);
+      } catch(e) { console.warn(e); }
+  };
+
+  const handleCloseUserMessageModal = async () => {
+      if (user?.uid && userMessage?.id) {
+          try {
+              await updateDoc(doc(db, "users", user.uid, "messages", userMessage.id), {
+                  isRead: true
+              });
+          } catch(e) { console.warn(e); }
+      }
+      setShowUserMessageModal(false);
+      setUserMessage(null);
+  };
+
+  useEffect(() => {
+    setIsDeveloperUnlocked(localStorage.getItem("isDeveloper") === "true");
+  }, []);
+
+  const isDeveloper = ((user?.email === 'adistudios.ai.1010@gmail.com' || user?.email === 'adistudios.ai.10101@gmail.com' || user?.email === 'adityakushwaha5star@gmail.com')) || isDeveloperUnlocked;
+
+  useEffect(() => {
+    const handleSpin = (e: any) => {
+      const { duration = 0.8, degrees = 180 } = e.detail || {};
+      setLogoSpinDuration(duration);
+      setLogoRotation((prev) => prev + degrees);
+    };
+    const handleOpenCommunityBox = (e: any) => {
+        setMessageBoxTargetUser(e.detail.userTo);
+        setIsCommunityMessageBoxOpen(true);
+    }
+    const handleOpenBugReports = () => {
+        setIsBugReportsOpen(true);
+    };
+    window.addEventListener('spinLogo', handleSpin);
+    window.addEventListener('open-community-message-box', handleOpenCommunityBox);
+    window.addEventListener('open-bug-reports', handleOpenBugReports);
+    return () => {
+        window.removeEventListener('spinLogo', handleSpin);
+        window.removeEventListener('open-community-message-box', handleOpenCommunityBox);
+        window.removeEventListener('open-bug-reports', handleOpenBugReports);
+    };
+  }, []);
+
+  const activeSession = useMemo(() => sessions.find((s) => s.id === activeSessionId), [sessions, activeSessionId]);
+  const activeMessages = useMemo(() => activeSession?.messages || [], [activeSession]);
+  const activeMessagesLength = activeMessages.length;
+  const lastMessageContentLength = activeMessagesLength > 0 ? (activeMessages[activeMessagesLength - 1]?.content?.length || 0) : 0;
+  const hasUserSentMessage = useMemo(() => {
+    return Boolean(
+      activeSession &&
+      activeSession.messages &&
+      activeSession.messages.some(
+        (m) =>
+          (m.content && m.content.trim().length > 0) ||
+          (m.attachments && m.attachments.length > 0)
+      )
+    );
+  }, [activeSession]);
+
+  const isHomeScreen = !hasUserSentMessage;
+
+  useEffect(() => {
+    if (activeSession) {
+      if (activeSession.isTemporary !== undefined) {
+        setIsTemporaryChat(!!activeSession.isTemporary);
+      }
+      if (activeSession.tempChatMode) {
+        setTempChatMode(activeSession.tempChatMode);
+      }
+    }
+  }, [activeSession?.id, activeSession?.isTemporary, activeSession?.tempChatMode]);
+
+  useEffect(() => {
+    const saved = localStorage.getItem("adi_settings");
+    if (saved) {
+      try {
+        const s = JSON.parse(saved);
+        if (s.theme) setTheme(s.theme);
+        if (s.accentColor) setAccentColor(s.accentColor);
+        if (s.textColor) setTextColor(s.textColor);
+        if (s.model) {
+          if (s.model === 'adi-5o-mini' || s.model === 'codex') setModel('auto');
+          else setModel(s.model);
+        }
+        if (s.adiAstraModel === "auto" || s.adiAstraModel === "lite" || s.adiAstraModel === "flux" || s.adiAstraModel === "pro") {
+          setAdiAstraModel(s.adiAstraModel);
+        }
+        if (s.thinkingLevel) setThinkingLevel(s.thinkingLevel === "deep" ? "deep" : "auto");
+        if (s.imageApiModel) {
+          const m = s.imageApiModel;
+          if (m.startsWith('imagen-') || m.startsWith('gemini-')) {
+            setImageApiModel('auto');
+          } else {
+            setImageApiModel(m);
+          }
+        }
+        if (s.videoApiModel) setVideoApiModel(s.videoApiModel);
+        if (s.threeDGenerationEngine) setThreeDGenerationEngine(s.threeDGenerationEngine);
+        if (s.allowThreeDFallback !== undefined) setAllowThreeDFallback(s.allowThreeDFallback);
+        if (s.adiType) setAdiType(s.adiType);
+        if (s.voice) setVoice(normalizeVoiceId(s.voice));
+        if (s.language) setLanguage(s.language === "Auto detect option" ? "Auto Detect" : s.language);
+        if (s.adiEngine === "adi_ai" || s.adiEngine === "gemini" || s.adiEngine === "puter") setAdiEngine(s.adiEngine);
+      } catch (e) {}
+    }
+    handleNewChat();
+  }, []);
+
+  useEffect(() => {
+     localStorage.setItem("adi_settings", JSON.stringify({ theme, accentColor, textColor, model, adiAstraModel, thinkingLevel, adiType, voice, language, imageApiModel, videoApiModel, threeDGenerationEngine, allowThreeDFallback, adiEngine }));
+     localStorage.setItem("adi_thinking_level", thinkingLevel);
+     localStorage.setItem("adi_engine", adiEngine);
+     localStorage.setItem("adi_astra_model", adiAstraModel);
+  }, [theme, accentColor, textColor, model, adiAstraModel, thinkingLevel, adiType, voice, language, imageApiModel, videoApiModel, threeDGenerationEngine, allowThreeDFallback, adiEngine]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      setUser(currentUser);
+      if (currentUser) {
+        try {
+          localStorage.setItem('adi_current_user_uid', currentUser.uid);
+          currentUser.getIdToken().then((t) => {
+            localStorage.setItem('firebaseToken', t);
+            localStorage.setItem('firebase_token', t);
+          }).catch(() => {});
+          const userSettings = await loadUserSettingsFromFirebase(currentUser.uid);
+          if (userSettings) {
+              if (userSettings.isDarkMode !== undefined) setIsDarkMode(userSettings.isDarkMode);
+              if (userSettings.theme) setTheme(userSettings.theme as any);
+              if (userSettings.textColor) setTextColor(userSettings.textColor);
+              if (userSettings.accentColor) setAccentColor(userSettings.accentColor);
+              if (userSettings.language) setLanguage(userSettings.language === "Auto detect option" ? "Auto Detect" : userSettings.language);
+              if (userSettings.voiceSetting !== undefined) setVoice(normalizeVoiceId(userSettings.voiceSetting as string));
+              if (userSettings.model) setModel(userSettings.model as any);
+              if (userSettings.adiAstraModel === "auto" || userSettings.adiAstraModel === "lite" || userSettings.adiAstraModel === "flux" || userSettings.adiAstraModel === "pro") {
+                setAdiAstraModel(userSettings.adiAstraModel);
+                localStorage.setItem("adi_astra_model", userSettings.adiAstraModel);
+              }
+              if (userSettings.thinkingLevel) setThinkingLevel(userSettings.thinkingLevel === "deep" ? "deep" : "auto");
+              if (userSettings.imageApiModel) {
+                const m = userSettings.imageApiModel;
+                if (m.startsWith('imagen-') || m.startsWith('gemini-')) {
+                  setImageApiModel('auto');
+                } else {
+                  setImageApiModel(m);
+                }
+              }
+              if (userSettings.videoApiModel) setVideoApiModel(userSettings.videoApiModel);
+              if (userSettings.threeDGenerationEngine) setThreeDGenerationEngine(userSettings.threeDGenerationEngine);
+              if (userSettings.allowThreeDFallback !== undefined) setAllowThreeDFallback(userSettings.allowThreeDFallback);
+              if (userSettings.adiType) setAdiType(userSettings.adiType);
+              if (userSettings.adiEngine === "adi_ai" || userSettings.adiEngine === "gemini" || userSettings.adiEngine === "puter") {
+                setAdiEngine(userSettings.adiEngine);
+                localStorage.setItem("adi_engine", userSettings.adiEngine);
+              }
+          }
+        } catch (e) {
+          console.warn("Failed to load user settings:", e);
+        }
+        setHasLoadedSettings(true);
+
+        try {
+          const userSessions = await loadSessionsFromFirebase(currentUser.uid);
+          const validSessions = userSessions.filter(isSessionStarted);
+          try {
+            const uidWelcomeKey = `adi_welcome_uid_${currentUser.uid}`;
+            if (validSessions.length === 0 && !localStorage.getItem(uidWelcomeKey)) {
+              setGreeting(GreetingManager.setFirstTimeWelcomeGreeting());
+              localStorage.setItem(uidWelcomeKey, "true");
+            } else {
+              localStorage.setItem(uidWelcomeKey, "true");
+            }
+          } catch {}
+          setSessions((prev) => {
+            const currentActiveId = activeSessionIdRef.current || activeSessionId || initialFreshSessionId.current;
+            const activeInPrev = prev.find((s) => s.id === currentActiveId);
+            const activeToKeep: ChatSession = activeInPrev || {
+              id: currentActiveId,
+              title: "New Chat",
+              messages: [],
+              createdAt: new Date(),
+            };
+
+            const map = new Map<string, ChatSession>();
+            for (const s of validSessions) {
+              map.set(s.id, s);
+            }
+            for (const s of prev) {
+              if (isSessionStarted(s)) {
+                map.set(s.id, s);
+              }
+            }
+
+            if (isSessionStarted(activeToKeep)) {
+              map.set(activeToKeep.id, activeToKeep);
+              return Array.from(map.values());
+            }
+
+            map.delete(activeToKeep.id);
+            return [activeToKeep, ...Array.from(map.values())];
+          });
+          const targetId = activeSessionIdRef.current || activeSessionId || initialFreshSessionId.current;
+          setActiveSessionId(targetId);
+        } catch (e) {
+          console.warn("Failed to load sessions from Firebase:", e);
+        } finally {
+          isHydratedRef.current = true;
+        }
+      } else {
+        setHasLoadedSettings(true);
+        try {
+          const local = await loadIdbSessionsOnce();
+          const validSessions = local.filter(isSessionStarted);
+          setSessions((prev) => {
+            const currentActiveId = activeSessionIdRef.current || activeSessionId || initialFreshSessionId.current;
+            const activeInPrev = prev.find((s) => s.id === currentActiveId);
+            const activeToKeep: ChatSession = activeInPrev || {
+              id: currentActiveId,
+              title: "New Chat",
+              messages: [],
+              createdAt: new Date(),
+            };
+
+            const map = new Map<string, ChatSession>();
+            for (const s of validSessions) {
+              map.set(s.id, s);
+            }
+            for (const s of prev) {
+              if (isSessionStarted(s)) {
+                map.set(s.id, s);
+              }
+            }
+
+            if (isSessionStarted(activeToKeep)) {
+              map.set(activeToKeep.id, activeToKeep);
+              return Array.from(map.values());
+            }
+
+            map.delete(activeToKeep.id);
+            return [activeToKeep, ...Array.from(map.values())];
+          });
+          const targetId = activeSessionIdRef.current || activeSessionId || initialFreshSessionId.current;
+          setActiveSessionId(targetId);
+        } catch (e) {
+          console.warn("Failed to load local sessions:", e);
+        } finally {
+          isHydratedRef.current = true;
+        }
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const idbHydrationPromiseRef = useRef<Promise<ChatSession[]> | null>(null);
+  const loadIdbSessionsOnce = useCallback(() => {
+    if (!idbHydrationPromiseRef.current) {
+      idbHydrationPromiseRef.current = import("./services/indexedDBCache")
+        .then(({ loadSessionsFromIndexedDB }) => loadSessionsFromIndexedDB())
+        .catch(() => []);
+    }
+    return idbHydrationPromiseRef.current;
+  }, []);
+
+  // Hydrate full sessions from IndexedDB once on mount to restore all generated images and media
+  useEffect(() => {
+    loadIdbSessionsOnce().then((idbSessions) => {
+      if (idbSessions && idbSessions.length > 0) {
+        setSessions((prev) => {
+          const currentActiveId = activeSessionIdRef.current || activeSessionId || initialFreshSessionId.current;
+          const activeInPrev = prev.find((s) => s.id === currentActiveId);
+          const activeToKeep: ChatSession = activeInPrev || {
+            id: currentActiveId,
+            title: "New Chat",
+            messages: [],
+            createdAt: new Date(),
+          };
+
+          const map = new Map<string, ChatSession>();
+          for (const s of idbSessions) {
+            if (isSessionStarted(s) && !s.isTemporary) map.set(s.id, s);
+          }
+          for (const s of prev) {
+            if (isSessionStarted(s) && !s.isTemporary) {
+              if (!map.has(s.id)) map.set(s.id, s);
+            }
+          }
+
+          if (isSessionStarted(activeToKeep) && !activeToKeep.isTemporary) {
+            map.set(activeToKeep.id, activeToKeep);
+            return Array.from(map.values());
+          }
+
+          map.delete(activeToKeep.id);
+          return [activeToKeep, ...Array.from(map.values())];
+        });
+      }
+    }).catch(console.warn).finally(() => {
+      isHydratedRef.current = true;
+    });
+  }, [loadIdbSessionsOnce]);
+
+  // Synchronously persist activeSessionId only when session ID or temporary flag changes
+  useEffect(() => {
+    if (activeSessionId) {
+      if (activeSession?.isTemporary) {
+        try {
+          localStorage.removeItem("adi_active_session_id");
+        } catch (e) {}
+      } else {
+        try {
+          localStorage.setItem("adi_active_session_id", activeSessionId);
+        } catch (e) {}
+      }
+    }
+  }, [activeSessionId, activeSession?.isTemporary]);
+
+  // Immediate save on beforeunload (filter out temporary sessions)
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      const currentSessions = sessionsRef.current;
+      if (isHydratedRef.current && currentSessions.length > 0) {
+        const nonTempSessions = currentSessions.filter((s) => !s.isTemporary);
+        saveSessionsLocally(nonTempSessions, userRef.current?.uid, { immediate: true });
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, []);
+
+  // Debounced persistence for sessions (skip during active token streaming; only save active session to IDB)
+  useEffect(() => {
+    if (!isHydratedRef.current || isLoading || sessions.length === 0) return;
+
+    const saveTimer = setTimeout(async () => {
+      // 1. Persist locally to IndexedDB/LocalStorage (excluding temporary sessions)
+      const nonTempSessions = sessions.filter((s) => !s.isTemporary);
+      const active = activeSessionId ? sessions.find((s) => s.id === activeSessionId) : undefined;
+      saveSessionsLocally(nonTempSessions, user?.uid, {
+        activeSessionOnly: active && isSessionStarted(active) && !active.isTemporary ? active : undefined,
+      });
+
+      // 2. Remote backend synchronization
+      const effectiveUid = user?.uid || localStorage.getItem("adi_current_user_uid");
+      if (effectiveUid && active && isSessionStarted(active) && !active.isTemporary) {
+        // Supabase sync
+        try {
+          const { isSupabaseConfigured, saveSessionToSupabase } = await import("./services/supabase");
+          if (isSupabaseConfigured()) {
+            await saveSessionToSupabase(active, effectiveUid);
+          }
+        } catch (e) {
+          console.warn("[Supabase] Debounced session sync notice:", e);
+        }
+
+        // Firebase sync
+        try {
+          await saveSessionToFirebase(effectiveUid, active);
+        } catch (e) {
+          console.warn("[Firebase] Debounced session sync notice:", e);
+        }
+      }
+    }, 1500);
+
+    return () => clearTimeout(saveTimer);
+  }, [sessions, activeSessionId, user, isLoading]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    
+    const applyTheme = (isDark: boolean) => {
+      let baseTextMain = "#f9fafb";
+      if (!isDark) {
+        root.style.setProperty("--bg-dark", "#F8F9FC");
+        root.style.setProperty("--bg-sidebar", "#ffffff");
+        root.style.setProperty("--bg-surface", "#F8F9FC");
+        baseTextMain = "#111827";
+        root.style.setProperty("--text-dim", "#4b5563");
+        root.style.setProperty("--border-color", "#e5e7eb");
+      } else {
+        root.style.setProperty("--bg-dark", "#050505");
+        root.style.setProperty("--bg-sidebar", "#0a0c10");
+        root.style.setProperty("--bg-surface", "#111827");
+        baseTextMain = "#f9fafb";
+        root.style.setProperty("--text-dim", "#9ca3af");
+        root.style.setProperty("--border-color", "#1f2937");
+      }
+
+      // Override with user's specific text color if chosen
+      let finalTextColor = baseTextMain;
+      if (isDark) {
+        switch (textColor) {
+          case "White": finalTextColor = "#ffffff"; break;
+          case "Light Gray": finalTextColor = "#d1d5db"; break;
+          case "Silver": finalTextColor = "#9ca3af"; break;
+          case "Soft Blue": finalTextColor = "#bfdbfe"; break;
+          case "Soft Green": finalTextColor = "#bbf7d0"; break;
+        }
+      } else {
+        // In light mode, reverse the color logic so it's readable
+        switch (textColor) {
+          case "White": finalTextColor = "#111827"; break; // Black for White option
+          case "Light Gray": finalTextColor = "#374151"; break; // Dark Gray for Light Gray
+          case "Silver": finalTextColor = "#4b5563"; break; 
+          case "Soft Blue": finalTextColor = "#1e3a8a"; break; // Dark Blue
+          case "Soft Green": finalTextColor = "#14532d"; break; // Dark Green
+        }
+      }
+      root.style.setProperty("--text-main", finalTextColor);
+      root.classList.toggle("dark", isDark);
+      setIsDarkMode(isDark);
+    };
+
+    if (theme === "system") {
+      const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+      applyTheme(mediaQuery.matches);
+      
+      const handleChange = (e: MediaQueryListEvent) => applyTheme(e.matches);
+      mediaQuery.addEventListener("change", handleChange);
+      return () => mediaQuery.removeEventListener("change", handleChange);
+    } else {
+      applyTheme(theme === "dark");
+    }
+  }, [theme, textColor]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const colors: Record<string, { p: string; s: string }> = {
+      blue: { p: "#3b82f6", s: "#1e40af" },
+      purple: { p: "#a855f7", s: "#7e22ce" },
+      green: { p: "#10b981", s: "#047857" },
+      orange: { p: "#f97316", s: "#c2410c" },
+      rose: { p: "#f43f5e", s: "#be123c" },
+      cyan: { p: "#06b6d4", s: "#0891b2" },
+      yellow: { p: "#eab308", s: "#ca8a04" },
+      rgb: { p: "#ec4899", s: "#3b82f6" }, // Fallbacks for rgb mode
+    };
+    const c = colors[accentColor] || colors.blue;
+    root.style.setProperty("--accent-primary", c.p);
+    root.style.setProperty("--accent-secondary", c.s);
+    
+    if (accentColor === "rgb") {
+      root.classList.add("theme-rgb");
+    } else {
+      root.classList.remove("theme-rgb");
+    }
+  }, [accentColor]);
+
+  useEffect(() => {
+    const handleResize = () => {
+      const large = window.innerWidth >= 1024;
+      setIsLargeScreen(large);
+      if (large) setIsSidebarOpen(true);
+      else setIsSidebarOpen(false);
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  useEffect(() => {
+    if (user && hasLoadedSettings) {
+        saveUserSettingsToFirebase(user.uid, {
+            isDarkMode,
+            theme,
+            textColor,
+            accentColor,
+            language,
+            voiceSetting: voice,
+            model,
+            adiAstraModel,
+            thinkingLevel,
+            imageApiModel,
+            videoApiModel,
+            adiType,
+            threeDGenerationEngine,
+            allowThreeDFallback,
+            adiEngine
+        }).catch((err) => {
+            console.warn("[App] Error syncing settings to Firebase:", err?.message || err);
+        });
+    }
+  }, [user, hasLoadedSettings, isDarkMode, theme, textColor, accentColor, language, voice, model, adiAstraModel, thinkingLevel, imageApiModel,
+            videoApiModel, adiType, threeDGenerationEngine, allowThreeDFallback, adiEngine]);
+
+  const handleNewChat = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 1440, duration: 4 } }));
+    setIsTemporaryChat(false);
+    const newId = crypto.randomUUID();
+    activeSessionIdRef.current = newId;
+    initialFreshSessionId.current = newId;
+    setActiveSessionId(newId);
+
+    setSessions((prev) => {
+      const started = prev.filter(isSessionStarted);
+      const newSession: ChatSession = {
+        id: newId,
+        title: "New Chat",
+        messages: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        isTemporary: false,
+      };
+      return [newSession, ...started];
+    });
+  }, [setActiveSessionId]);
+
+  const handleStartTemporaryChat = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 1440, duration: 4 } }));
+    setIsTemporaryChat(true);
+    const newId = crypto.randomUUID();
+    activeSessionIdRef.current = newId;
+    initialFreshSessionId.current = newId;
+    setActiveSessionId(newId);
+
+    setSessions((prev) => {
+      const started = prev.filter(isSessionStarted);
+      const newSession: ChatSession = {
+        id: newId,
+        title: "Temporary Chat",
+        messages: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        isTemporary: true,
+        tempChatMode: tempChatMode,
+      };
+      return [newSession, ...started];
+    });
+  }, [setActiveSessionId, tempChatMode]);
+
+  const toggleTemporaryChat = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
+    setIsTemporaryChat((prev) => {
+      const nextVal = !prev;
+      setSessions((curr) =>
+        curr.map((s) =>
+          s.id === (activeSessionIdRef.current || activeSessionId)
+            ? { ...s, isTemporary: nextVal, tempChatMode: tempChatMode }
+            : s
+        )
+      );
+      return nextVal;
+    });
+  }, [activeSessionId, tempChatMode]);
+
+  const handleSend = async (content: string, attachments?: string[], customHistory?: Message[], retryMode?: string, mediaItems?: MediaMetadata[], mode?: string) => {
+    window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
+    if (!content.trim() && (!attachments || attachments.length === 0)) return;
+
+    const userMessage: Message = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content,
+      timestamp: new Date(),
+      attachments,
+      mediaItems,
+      creationMode: mode as any,
+      isStudyMode: mode === 'study',
+    };
+
+    let currentSessionId = activeSessionIdRef.current || activeSessionId;
+    let targetSession = sessions.find((s) => s.id === currentSessionId);
+
+    // If there is no active session, or the session doesn't exist in sessions,
+    // anchor to a newly generated UUID instead of reverting to previous sessions.
+    if (!currentSessionId || !targetSession) {
+      const newSessionId = crypto.randomUUID();
+      currentSessionId = newSessionId;
+      activeSessionIdRef.current = newSessionId;
+      initialFreshSessionId.current = newSessionId;
+      setActiveSessionId(newSessionId);
+    } else if (targetSession.messages.length === 0) {
+      // First message in the empty/placeholder session:
+      // Rotate initialFreshSessionId so subsequent "New Chat" actions receive unique UUIDs
+      initialFreshSessionId.current = crypto.randomUUID();
+    }
+
+    const isFirstMessage = !targetSession || targetSession.messages.length === 0;
+    const needsTitleUpdate = isFirstMessage || (targetSession && (targetSession.title === "New Conversation" || targetSession.title === "New Chat"));
+
+    // Atomically insert the user message and anchor the thread to currentSessionId
+    setSessions((prev) => {
+      const sessionIndex = prev.findIndex((s) => s.id === currentSessionId);
+      if (sessionIndex === -1) {
+        const freshSession: ChatSession = {
+          id: currentSessionId!,
+          title: content.slice(0, 30) + (content.length > 30 ? "..." : ""),
+          messages: [userMessage],
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          isTemporary: isTemporaryChat,
+          tempChatMode: tempChatMode,
+        };
+        return [freshSession, ...prev];
+      }
+
+      const existing = prev[sessionIndex];
+      const updatedSession: ChatSession = {
+        ...existing,
+        messages: [...existing.messages, userMessage],
+        title: existing.title === "New Chat" || existing.title === "New Conversation" || existing.title === "Temporary Chat"
+          ? (content.slice(0, 30) + (content.length > 30 ? "..." : ""))
+          : existing.title,
+        updatedAt: new Date(),
+        isTemporary: existing.isTemporary !== undefined ? existing.isTemporary : isTemporaryChat,
+        tempChatMode: existing.tempChatMode !== undefined ? existing.tempChatMode : tempChatMode,
+      };
+
+      const newSessions = [...prev];
+      newSessions.splice(sessionIndex, 1);
+      newSessions.unshift(updatedSession);
+      return newSessions;
+    });
+
+    if (needsTitleUpdate) {
+      // Background task to generate smart title
+      import("./services/gemini").then(({ generateSmartChatTitle }) => {
+        const historyToAnalyze = targetSession ? [...targetSession.messages, userMessage] : [userMessage];
+        generateSmartChatTitle(historyToAnalyze).then((result) => {
+          if (result.confidence > 0.4 || isFirstMessage) {
+            setSessions((prev) => {
+              const sessionIndex = prev.findIndex((s) => s.id === currentSessionId);
+              if (sessionIndex === -1) return prev;
+              const updatedSession = {
+                ...prev[sessionIndex],
+                title: result.title
+              };
+              const newSessions = [...prev];
+              newSessions[sessionIndex] = updatedSession;
+              return newSessions;
+            });
+          }
+        });
+      });
+    }
+
+    // Handle special codes directly for mode switching
+    if (content.trim() === "Adidev.1010+" || content.trim() === "Adi#mod.dev@10110") {
+      localStorage.setItem("isDeveloper", "true");
+      setIsDeveloperUnlocked(true);
+      const codeResponse: Message = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: "Developer mode enabled. Admin access granted.",
+        timestamp: new Date(),
+      };
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === currentSessionId ? { ...s, messages: [...s.messages, codeResponse] } : s
+        )
+      );
+      return;
+    }
+
+    if (content.trim() === "Adidev.1010-" || content.trim() === "Adi*#110010#*-" || content.trim() === "Adi*#110010#*") {
+      localStorage.removeItem("isDeveloper");
+      setIsDeveloperUnlocked(false);
+      const codeResponse: Message = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: "Developer mode disabled.",
+        timestamp: new Date(),
+      };
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === currentSessionId ? { ...s, messages: [...s.messages, codeResponse] } : s
+        )
+      );
+      return;
+    }
+
+    if (content.trim() === "Adi#p0101") {
+      setModel("pro");
+      setAdiAstraModel("pro");
+      const codeResponse: Message = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: "switched to Adi pro mode",
+        timestamp: new Date(),
+      };
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === currentSessionId ? { ...s, messages: [...s.messages, codeResponse] } : s
+        )
+      );
+      return;
+    }
+
+    if (content.trim() === "Adi#fr11010") {
+      setAdiType("friendly");
+      const codeResponse: Message = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: "Switched to Adi friend mode! 💖✨ Let's chat!",
+        timestamp: new Date(),
+      };
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === currentSessionId ? { ...s, messages: [...s.messages, codeResponse] } : s
+        )
+      );
+      return;
+    }
+
+    setIsLoading(true);
+    abortControllerRef.current = new AbortController();
+    let aiMessageId = "";
+
+    try {
+      // if retryMode is provided, override the current model/thinking state just for this call
+      let effectiveModel: string = adiEngine === "adi_ai" ? adiAstraModel : model;
+      let effectiveThinking: "auto" | "deep" = thinkingLevel;
+      if (retryMode === "auto") { effectiveModel = "auto"; effectiveThinking = "auto"; }
+      else if (retryMode === "lite") { effectiveModel = "lite"; effectiveThinking = "auto"; }
+      else if (retryMode === "flux") { effectiveModel = "flux"; effectiveThinking = "auto"; }
+      else if (retryMode === "flash") { effectiveModel = adiEngine === "adi_ai" ? "lite" : "flash"; effectiveThinking = "auto"; }
+      else if (retryMode === "standard") { effectiveModel = adiEngine === "adi_ai" ? "flux" : "standard"; effectiveThinking = "auto"; }
+      else if (retryMode === "pro") { effectiveModel = "pro"; effectiveThinking = "auto"; }
+      else if (retryMode === "pro-deep") { effectiveModel = "pro"; effectiveThinking = "deep"; }
+
+      aiMessageId = crypto.randomUUID();
+      const initialAiMessage: Message = {
+        id: aiMessageId,
+        role: "assistant",
+        content: "",
+        timestamp: new Date(),
+        modelRequested: effectiveModel,
+        adiEngineUsed: adiEngine,
+      };
+
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === currentSessionId
+            ? { ...s, messages: [...s.messages, initialAiMessage] }
+            : s,
+        ),
+      );
+
+      const history = customHistory !== undefined 
+        ? customHistory 
+        : sessions.find((s) => s.id === currentSessionId)?.messages || [];
+        
+      const abortSignal = abortControllerRef.current.signal;
+
+      const sessionInState = sessions.find((s) => s.id === currentSessionId);
+      const isSessionTemp = isTemporaryChat || !!sessionInState?.isTemporary;
+      const effectiveTempMode = sessionInState?.tempChatMode || tempChatMode || 'unpersonalized';
+      const isUnpersonalized = isSessionTemp && effectiveTempMode === 'unpersonalized';
+
+      // Throttle high-frequency token stream commits (~15fps) so ReactMarkdown & Sidebar don't freeze the main thread
+      let pendingStreamPayload: {
+        streamText: string;
+        generatedImages?: string[];
+        generatedVideos?: string[];
+        generatedAudios?: string[];
+        originalImageForEdit?: string;
+        webSources?: any[];
+        pluginSources?: any[];
+        artifacts?: any[];
+      } | null = null;
+      let streamFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const flushPendingStream = () => {
+        if (streamFlushTimer) {
+          clearTimeout(streamFlushTimer);
+          streamFlushTimer = null;
+        }
+        const payload = pendingStreamPayload;
+        if (!payload || abortSignal.aborted) return;
+        pendingStreamPayload = null;
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === currentSessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === aiMessageId
+                      ? {
+                          ...m,
+                          content: payload.streamText,
+                          generatedImages: payload.generatedImages ? [...payload.generatedImages] : m.generatedImages,
+                          generatedVideos: payload.generatedVideos ? [...payload.generatedVideos] : m.generatedVideos,
+                          generatedAudios: payload.generatedAudios ? [...payload.generatedAudios] : m.generatedAudios,
+                          originalImageForEdit:
+                            payload.originalImageForEdit !== undefined ? payload.originalImageForEdit : m.originalImageForEdit,
+                          webSources: payload.webSources || m.webSources,
+                          pluginSources: payload.pluginSources || m.pluginSources,
+                          artifacts: payload.artifacts || m.artifacts,
+                        }
+                      : m
+                  ),
+                }
+              : s
+          )
+        );
+      };
+
+      let response: any;
+      try {
+        if (mode === "agent") {
+          const amaiStart = Date.now();
+          let authTok = "";
+          try {
+            if (auth.currentUser) authTok = await auth.currentUser.getIdToken();
+            if (!authTok) authTok = localStorage.getItem("adi_api_keys_local_session") || "";
+            if (!authTok) {
+              const sRes = await apiFetch("/api/v1/keys/session", { method: "POST" });
+              if (sRes.ok) {
+                const sData = await sRes.json();
+                const tok = sData?.token || sData?.sessionToken || "";
+                if (tok) {
+                  authTok = tok;
+                  localStorage.setItem("adi_api_keys_local_session", authTok);
+                }
+              }
+            }
+          } catch {}
+
+          const amaiBody = {
+            prompt: content,
+            mode: "agent",
+            conversationId: currentSessionId,
+            memoriesEnabled: localStorage.getItem("adi_reference_memories") !== "false" && !isUnpersonalized,
+            isTemporaryChat: isSessionTemp,
+            isUnpersonalized,
+            attachments: (attachments || []).map((a, idx) => ({
+              name: mediaItems?.[idx]?.fileName || `attachment-${idx + 1}`,
+              type: mediaItems?.[idx]?.mimeType || "application/octet-stream",
+              dataUrl: a,
+            })),
+            history: history.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+          };
+
+          const amaiRes = await apiFetch("/api/amai/run/stream", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(authTok ? { Authorization: `Bearer ${authTok}` } : {}),
+            },
+            signal: abortSignal,
+            body: JSON.stringify(amaiBody),
+          });
+
+          if (!amaiRes.ok || !amaiRes.body) {
+            const errJson = await amaiRes.json().catch(() => ({}));
+            throw new Error(errJson?.error || `AMAI Agent Mode failed (${amaiRes.status})`);
+          }
+
+          const reader = amaiRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+          let amaiTimeline: any[] = [];
+          let finalAmaiPayload: any = null;
+
+          const processSseChunk = (chunk: string) => {
+            const trimmedChunk = chunk.trim();
+            if (!trimmedChunk || trimmedChunk.startsWith(":")) return;
+            const lines = trimmedChunk.split(/\r?\n/);
+            let evType = "";
+            const dataParts: string[] = [];
+            for (const ln of lines) {
+              if (ln.startsWith(":")) continue;
+              if (ln.startsWith("event:")) evType = ln.slice(6).trim();
+              else if (ln.startsWith("data:")) dataParts.push(ln.slice(5).trim());
+            }
+            if (dataParts.length === 0) return;
+            const dataStr = dataParts.join("\n");
+            if (dataStr === "[DONE]") return;
+            try {
+              const parsed = JSON.parse(dataStr);
+              const resolvedType = evType || parsed?.type || "";
+              const payload = evType ? parsed : (parsed?.data ?? parsed);
+              if (resolvedType === "timeline_card" || resolvedType === "timeline") {
+                const idx = amaiTimeline.findIndex((x) => x.id === payload.id);
+                if (idx >= 0) amaiTimeline[idx] = payload;
+                else amaiTimeline.push(payload);
+                setSessions((prev) =>
+                  prev.map((s) =>
+                    s.id === currentSessionId
+                      ? {
+                          ...s,
+                          messages: s.messages.map((m) =>
+                            m.id === aiMessageId ? { ...m, agentEvents: [...amaiTimeline] } : m
+                          ),
+                        }
+                      : s
+                  )
+                );
+              } else if (resolvedType === "done") {
+                finalAmaiPayload = payload;
+              } else if (resolvedType === "error") {
+                throw new Error(payload?.error || "Multi-agent execution failed");
+              }
+            } catch (parseErr: any) {
+              if (evType === "error") throw parseErr;
+            }
+          };
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const chunks = buf.split(/\r?\n\r?\n/);
+            buf = chunks.pop() || "";
+            for (const chunk of chunks) {
+              processSseChunk(chunk);
+            }
+          }
+          if (buf.trim()) {
+            processSseChunk(buf);
+          }
+
+          if (!finalAmaiPayload && !abortSignal.aborted) {
+            const fallbackRes = await apiFetch("/api/amai/run", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                ...(authTok ? { Authorization: `Bearer ${authTok}` } : {}),
+              },
+              signal: abortSignal,
+              body: JSON.stringify(amaiBody),
+            });
+            if (fallbackRes.ok) {
+              finalAmaiPayload = await fallbackRes.json();
+              if (Array.isArray(finalAmaiPayload?.timelineCards)) {
+                setSessions((prev) =>
+                  prev.map((s) =>
+                    s.id === currentSessionId
+                      ? {
+                          ...s,
+                          messages: s.messages.map((m) =>
+                            m.id === aiMessageId ? { ...m, agentEvents: finalAmaiPayload.timelineCards } : m
+                          ),
+                        }
+                      : s
+                  )
+                );
+              }
+            } else {
+              const errJson = await fallbackRes.json().catch(() => ({}));
+              throw new Error(errJson?.error || "Multi-agent execution stopped before returning a response.");
+            }
+          }
+
+          response = {
+            text: finalAmaiPayload?.finalResponse || "Multi-agent orchestration completed.",
+            actualModelUsed: "adi-amai-supervisor",
+            actualThinkingUsed: "deep",
+            responseMode: "Adi Multi-Agent (AMAI)",
+            responseDurationMs: finalAmaiPayload?.durationMs || Date.now() - amaiStart,
+            fallbackTriggered: false,
+            webSources: finalAmaiPayload?.sources,
+            pluginSources: finalAmaiPayload?.pluginSources,
+            artifacts: finalAmaiPayload?.artifacts,
+          };
+        } else {
+          response = await chatWithAdi(
+            [...history, userMessage],
+            (streamText, generatedImages, generatedVideos, generatedAudios, originalImageForEdit, webSources, pluginSources, artifacts) => {
+              if (abortSignal.aborted) return;
+              const isInitialMediaPlaceholder = !pendingStreamPayload && !streamFlushTimer && (
+                streamText.includes("<adi-generating-image") ||
+                (generatedImages && generatedImages.length > 0)
+              );
+              pendingStreamPayload = {
+                streamText,
+                generatedImages,
+                generatedVideos,
+                generatedAudios,
+                originalImageForEdit,
+                webSources,
+                pluginSources,
+                artifacts,
+              };
+              if (isInitialMediaPlaceholder) {
+                flushPendingStream();
+              } else if (!streamFlushTimer) {
+                streamFlushTimer = setTimeout(flushPendingStream, 65);
+              }
+            },
+            abortControllerRef.current.signal,
+            effectiveModel,
+            language,
+            adiType,
+            imageApiModel,
+            videoApiModel,
+            threeDGenerationEngine,
+            allowThreeDFallback,
+            (events) => {
+              if (abortSignal.aborted) return;
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === currentSessionId
+                    ? {
+                        ...s,
+                        messages: s.messages.map((m) =>
+                          m.id === aiMessageId ? { ...m, agentEvents: [...events] } : m,
+                        ),
+                      }
+                    : s,
+                ),
+              );
+            },
+            effectiveThinking,
+            undefined,
+            isUnpersonalized ? [] : plugins,
+            requestPluginConfirmation,
+            adiEngine,
+            isSessionTemp,
+            effectiveTempMode
+          );
+        }
+      } finally {
+        if (streamFlushTimer) {
+          clearTimeout(streamFlushTimer);
+          streamFlushTimer = null;
+        }
+        pendingStreamPayload = null;
+      }
+
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === currentSessionId
+            ? {
+                ...s,
+                messages: s.messages.map((m) =>
+                  m.id === aiMessageId ? { 
+                    ...m, 
+                    content: response.text || m.content, 
+                    modelRequested: effectiveModel,
+                    adiEngineUsed: adiEngine,
+                    actualModelUsed: response.actualModelUsed, 
+                    actualThinkingUsed: response.actualThinkingUsed, 
+                    responseMode: response.responseMode,
+                    responseDurationMs: response.responseDurationMs,
+                    responseModelPublicId: response.responseModelPublicId,
+                    fallbackTriggered: response.fallbackTriggered,
+                    switchNotice: response.switchNotice || m.switchNotice,
+                    generatedImages: response.images || m.generatedImages,
+                    originalImageForEdit: response.originalImageForEdit || m.originalImageForEdit,
+                    generatedVideos: response.videos || m.generatedVideos, 
+                    generatedAudios: response.audios || m.generatedAudios,
+                    webSources: response.webSources || m.webSources,
+                    pluginSources: response.pluginSources || m.pluginSources,
+                    artifacts: response.artifacts || m.artifacts,
+                  } : m
+                ),
+              }
+            : s
+        )
+      );
+
+      if (!isSessionTemp && ((response.images && response.images.length > 0) || (response.videos && response.videos.length > 0) || (response.audios && response.audios.length > 0))) {
+        (async () => {
+          try {
+            let tok = auth.currentUser ? await auth.currentUser.getIdToken() : "";
+            if (!tok) tok = localStorage.getItem("adi_api_keys_local_session") || "";
+            if (!tok) return;
+            const saveMediaItem = async (dataUrl: string, kind: "image" | "video" | "audio") => {
+              if (!dataUrl || !dataUrl.startsWith("data:")) return;
+              await apiFetch("/api/media/save", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+                body: JSON.stringify({ dataUrl, kind, prompt: content.slice(0, 200), model: response.actualModelUsed }),
+              }).catch(() => {});
+            };
+            (response.images || []).forEach((img: string) => saveMediaItem(img, "image"));
+            (response.videos || []).forEach((vid: string) => saveMediaItem(vid, "video"));
+            (response.audios || []).forEach((aud: string) => saveMediaItem(aud, "audio"));
+          } catch {}
+        })();
+      }
+
+      if (response.images && response.images.length > 0 && !isSessionTemp) {
+        const uid = user?.uid || localStorage.getItem("adi_current_user_uid") || "guest";
+        import("./services/storageManager").then(({ persistGeneratedImageToSupabase }) => {
+          response.images?.forEach((img: string, idx: number) => {
+            persistGeneratedImageToSupabase(img, aiMessageId, idx, uid).then((res) => {
+              if (res?.downloadURL && res.downloadURL !== img && res.downloadURL.startsWith("http")) {
+                setSessions((prev) =>
+                  prev.map((s) =>
+                    s.id === currentSessionId
+                      ? {
+                          ...s,
+                          messages: s.messages.map((m) =>
+                            m.id === aiMessageId
+                              ? {
+                                  ...m,
+                                  generatedImages: m.generatedImages?.map((existing, existingIdx) =>
+                                    existingIdx === idx ? res.downloadURL : existing
+                                  ),
+                                }
+                              : m
+                          ),
+                        }
+                      : s
+                  )
+                );
+              }
+            }).catch(() => {});
+          });
+        }).catch(() => {});
+
+        import("./services/indexedDBCache").then(({ cacheGeneratedImage, saveSessionToIndexedDB }) => {
+          response.images?.forEach((img: string, idx: number) => {
+            cacheGeneratedImage(`${aiMessageId}_${idx}`, img).catch(() => {});
+          });
+          setSessions((currentSessions) => {
+            const currentTarget = currentSessions.find((s) => s.id === currentSessionId);
+            if (currentTarget && !currentTarget.isTemporary) {
+              saveSessionToIndexedDB(currentTarget, user?.uid).catch(() => {});
+            }
+            return currentSessions;
+          });
+        }).catch(() => {});
+      }
+
+      // Memory extraction must NEVER run for temporary or unpersonalized sessions
+      if (user?.uid && !isSessionTemp && !isUnpersonalized) {
+          try {
+              const { updateUserMemory } = await import('./services/gemini');
+              updateUserMemory(user.uid, [...history, userMessage, { id: aiMessageId, role: 'assistant', content: response.text || "", timestamp: new Date() }], isSessionTemp, isUnpersonalized);
+          } catch(e) {}
+      }
+
+      // Guarantee immediate persistence of the completed conversation (skip temporary chats)
+      const completedUid = user?.uid || localStorage.getItem("adi_current_user_uid");
+      if (completedUid && currentSessionId && !isSessionTemp) {
+        setSessions((curr) => {
+          const finishedSession = curr.find(s => s.id === currentSessionId);
+          if (finishedSession && isSessionStarted(finishedSession) && !finishedSession.isTemporary) {
+            saveSessionsLocally(curr, completedUid, { activeSessionOnly: finishedSession });
+            import("./services/supabase").then(({ isSupabaseConfigured, saveSessionToSupabase }) => {
+              if (isSupabaseConfigured()) {
+                saveSessionToSupabase(finishedSession, completedUid).catch(() => {});
+              }
+            }).catch(() => {});
+            saveSessionToFirebase(completedUid, finishedSession).catch(() => {});
+          }
+          return curr;
+        });
+      }
+
+    } catch (error: any) {
+      const errStr = (typeof error?.message === 'string' ? error.message : JSON.stringify(error || '')).toLowerCase();
+      const isQuota = errStr.includes('quota') || errStr.includes('resource_exhausted') || errStr.includes('429') || errStr.includes('rate-limit') || errStr.includes('rate_limit') || errStr.includes('limit reached');
+      const is503 = errStr.includes('503') || errStr.includes('high demand') || errStr.includes('unavailable') || errStr.includes('capacity');
+
+      if (isQuota) {
+          let errorText = "Adi AI is temporarily rate-limited.\nToo many requests were made in a short time. Please try again in 30 seconds.";
+          if (error?.message && (error.message.includes("limit reached") || error.message.includes("usage limit") || error.message.includes("rate-limited"))) {
+            errorText = error.message;
+          }
+          
+          if (!aiMessageId) {
+             const errorMessage: Message = {
+               id: crypto.randomUUID(),
+               role: "assistant",
+               content: errorText,
+               timestamp: new Date(),
+               isError: true,
+             };
+             setSessions(prev => prev.map(s => s.id === currentSessionId ? { ...s, messages: [...s.messages, errorMessage] } : s));
+          } else {
+             setSessions((prev) =>
+              prev.map((s) => {
+                if (s.id !== currentSessionId) return s;
+                return {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === aiMessageId ? { ...m, content: errorText, isError: true } : m
+                  ),
+                };
+              })
+            );
+          }
+          setIsLoading(false);
+          return;
+      }
+
+      if (is503) {
+          let errorText = "Adi AI is currently experiencing temporary high demand. Please wait a moment and try again.";
+          
+          if (!aiMessageId) {
+             const errorMessage: Message = {
+               id: crypto.randomUUID(),
+               role: "assistant",
+               content: errorText,
+               timestamp: new Date(),
+               isError: true,
+             };
+             setSessions(prev => prev.map(s => s.id === currentSessionId ? { ...s, messages: [...s.messages, errorMessage] } : s));
+          } else {
+             setSessions((prev) =>
+              prev.map((s) => {
+                if (s.id !== currentSessionId) return s;
+                return {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === aiMessageId ? { ...m, content: errorText, isError: true } : m
+                  ),
+                };
+              })
+            );
+          }
+          setIsLoading(false);
+          return;
+      }
+      
+      const isAbort = error?.name === 'AbortError' || error?.message?.toLowerCase().includes('abort') || error?.message?.includes('Request was stopped');
+      if (!isAbort) {
+          console.warn("[Adi AI] App caught non-critical error:", error?.message || error);
+      }
+      const rawErrMsg = typeof error?.message === "string" ? error.message.trim() : "";
+      let errorText = rawErrMsg && rawErrMsg.length > 0 && rawErrMsg.length < 320
+        ? `An error occurred: ${rawErrMsg}`
+        : "An error occurred\nThe Response was Stopped";
+      if (isAbort) {
+         errorText = "You Stopped the Response";
+      }
+
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === currentSessionId
+            ? { 
+                ...s, 
+                messages: s.messages.map(m => 
+                  m.id === aiMessageId 
+                    ? { 
+                        ...m, 
+                        content: m.content 
+                          ? (m.content.includes(errorText) ? m.content : m.content + `\n\n${errorText}`) 
+                          : errorText 
+                      }
+                    : m
+                ) 
+              }
+            : s,
+        ),
+      );
+    } finally {
+      setIsLoading(false);
+      abortControllerRef.current = null;
+    }
+  };
+
+  const handleSendRef = useRef(handleSend);
+  handleSendRef.current = handleSend;
+
+  const handleRegenerate = useCallback(async (messageId: string, retryMode?: string) => {
+    // Finds the message and triggers a rewrite
+    const currentSessionId = activeSessionIdRef.current;
+    if (!currentSessionId || isLoadingRef.current) return;
+
+    const session = sessionsRef.current.find((s) => s.id === currentSessionId);
+    if (!session) return;
+
+    const messageIndex = session.messages.findIndex((m) => m.id === messageId);
+    if (messageIndex === -1) return;
+
+    // Find the last user message before this AI message
+    let lastUserMessageIndex = -1;
+    for (let i = messageIndex - 1; i >= 0; i--) {
+      if (session.messages[i].role === "user") {
+        lastUserMessageIndex = i;
+        break;
+      }
+    }
+
+    if (lastUserMessageIndex === -1) return;
+
+    const lastUserMessage = session.messages[lastUserMessageIndex];
+    // Remove the previous user message from history array to avoid duplicate when we send it again
+    const historyBeforeUserMessage = session.messages.slice(0, lastUserMessageIndex);
+
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === currentSessionId ? { ...s, messages: historyBeforeUserMessage } : s,
+      ),
+    );
+
+    handleSendRef.current(lastUserMessage.content, lastUserMessage.attachments, historyBeforeUserMessage, retryMode);
+  }, []);
+
+  const handleEditMessage = useCallback((messageId: string, newContent: string) => {
+    const currentSessionId = activeSessionIdRef.current;
+    if (!currentSessionId) return;
+
+    const session = sessionsRef.current.find((s) => s.id === currentSessionId);
+    if (!session) return;
+
+    const messageIndex = session.messages.findIndex((m) => m.id === messageId);
+    if (messageIndex === -1) return;
+
+    // truncate history before resend
+    const history = session.messages.slice(0, messageIndex);
+
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === currentSessionId ? { ...s, messages: history } : s,
+      ),
+    );
+
+    handleSendRef.current(newContent, session.messages[messageIndex].attachments, history);
+  }, []);
+
+  const handleStop = useCallback(() => {
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      setIsLoading(false);
+      
+      const currentSessionId = activeSessionId;
+      if (currentSessionId) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === currentSessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m, i) =>
+                    i === s.messages.length - 1 && m.role === "assistant"
+                      ? { 
+                          ...m, 
+                          content: m.content 
+                            ? (m.content.includes("You Stopped the Response") ? m.content : m.content + "\n\nYou Stopped the Response") 
+                            : "You Stopped the Response" 
+                        }
+                      : m
+                  ),
+                }
+              : s
+          )
+        );
+      }
+      abortControllerRef.current = null;
+    }
+  }, [activeSessionId]);
+
+  // Global Keyboard Shortcuts for Power Users:
+  // - New Chat: Ctrl+N / Cmd+N
+  // - Toggle Sidebar: Ctrl+B / Cmd+B
+  // - Stop Response: Esc
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      // 1. Esc: Stop generation if AI is currently streaming
+      if (e.key === "Escape") {
+        if (isLoading) {
+          e.preventDefault();
+          handleStop();
+          setShortcutToast("Response stopped (Esc)");
+          setTimeout(() => setShortcutToast(null), 2000);
+          return;
+        }
+      }
+
+      // 2. Ctrl+N / Cmd+N: New Chat
+      if ((e.ctrlKey || e.metaKey) && (e.key === "n" || e.key === "N")) {
+        e.preventDefault();
+        handleNewChat();
+        setShortcutToast("New Chat started (Ctrl+N)");
+        setTimeout(() => setShortcutToast(null), 2000);
+        return;
+      }
+
+      // 3. Ctrl+B / Cmd+B: Toggle Sidebar
+      if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) {
+        e.preventDefault();
+        setIsSidebarOpen((prev) => !prev);
+        setShortcutToast("Sidebar toggled (Ctrl+B)");
+        setTimeout(() => setShortcutToast(null), 2000);
+        return;
+      }
+    };
+
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
+  }, [isLoading, handleNewChat, handleStop]);
+
+  const deleteSession = useCallback(async (id: string) => {
+    const targetSession = sessionsRef.current.find((s) => s.id === id);
+    const wasTemporary = Boolean(targetSession?.isTemporary);
+    const isDeletingActive = activeSessionIdRef.current === id || activeSessionId === id;
+    const remaining = sessionsRef.current.filter((s) => s.id !== id);
+    const remainingNonTemp = remaining.filter((s) => !s.isTemporary);
+
+    saveSessionsLocally(remainingNonTemp, user?.uid, { immediate: true });
+
+    if (isDeletingActive) {
+      if (wasTemporary) {
+        setIsTemporaryChat(false);
+      }
+      const nextFreshId = crypto.randomUUID();
+      activeSessionIdRef.current = nextFreshId;
+      initialFreshSessionId.current = nextFreshId;
+      setActiveSessionId(nextFreshId);
+      setSessions([
+        {
+          id: nextFreshId,
+          title: "New Chat",
+          messages: [],
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          isTemporary: false,
+        },
+        ...remaining.filter(isSessionStarted),
+      ]);
+    } else {
+      setSessions(remaining);
+    }
+
+    if (user && !wasTemporary) {
+       try {
+         await deleteSessionFromFirebase(user.uid, id);
+       } catch (error) {
+         console.warn("Failed to delete session", error);
+       }
+    }
+  }, [user, activeSessionId, setActiveSessionId]);
+
+  const handleSaveTemporaryChat = useCallback(async () => {
+    const currentId = activeSessionIdRef.current || activeSessionId;
+    const target = sessionsRef.current.find((s) => s.id === currentId);
+    if (!target) return;
+
+    const firstUserMsg = target.messages.find((m) => m.role === "user" && m.content?.trim());
+    let resolvedTitle = target.title;
+    if (!resolvedTitle || resolvedTitle === "Temporary Chat" || resolvedTitle === "New Chat") {
+      if (firstUserMsg?.content) {
+        const clean = firstUserMsg.content.trim().replace(/\s+/g, " ");
+        resolvedTitle = clean.slice(0, 36) + (clean.length > 36 ? "..." : "");
+      } else {
+        resolvedTitle = "Saved Chat";
+      }
+    }
+
+    const savedSession: ChatSession = {
+      ...target,
+      title: resolvedTitle,
+      isTemporary: false,
+      updatedAt: new Date(),
+    };
+
+    setIsTemporaryChat(false);
+    setSessions((prev) => prev.map((s) => (s.id === savedSession.id ? savedSession : s)));
+
+    try {
+      localStorage.setItem("adi_active_session_id", savedSession.id);
+    } catch {}
+
+    const nonTempSessions = sessionsRef.current
+      .map((s) => (s.id === savedSession.id ? savedSession : s))
+      .filter((s) => !s.isTemporary);
+
+    saveSessionsLocally(nonTempSessions, user?.uid, {
+      activeSessionOnly: isSessionStarted(savedSession) ? savedSession : undefined,
+      immediate: true,
+    });
+
+    const effectiveUid = user?.uid || (typeof localStorage !== "undefined" ? localStorage.getItem("adi_current_user_uid") : null);
+    if (effectiveUid && isSessionStarted(savedSession)) {
+      import("./services/supabase")
+        .then(({ isSupabaseConfigured, saveSessionToSupabase }) => {
+          if (isSupabaseConfigured()) {
+            return saveSessionToSupabase(savedSession, effectiveUid);
+          }
+        })
+        .catch(() => {});
+      saveSessionToFirebase(effectiveUid, savedSession).catch(() => {});
+    }
+
+    if (firstUserMsg && target.messages.length > 0) {
+      import("./services/gemini")
+        .then(({ generateSmartChatTitle }) => generateSmartChatTitle(savedSession.messages))
+        .then((res) => {
+          if (res?.title && res.confidence > 0.4) {
+            setSessions((prev) =>
+              prev.map((s) => (s.id === savedSession.id ? { ...s, title: res.title } : s))
+            );
+          }
+        })
+        .catch(() => {});
+    }
+
+    setShortcutToast("Chat saved to history");
+    setTimeout(() => setShortcutToast(null), 2500);
+  }, [activeSessionId, user]);
+
+  const renameSession = useCallback(async (id: string, newTitle: string) => {
+    setSessions((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, title: newTitle } : s))
+    );
+    const sessionToSave = sessions.find(s => s.id === id);
+    if (user && sessionToSave) {
+      try {
+        await saveSessionToFirebase(user.uid, { ...sessionToSave, title: newTitle });
+      } catch (error) {
+        console.warn("Failed to rename session", error);
+      }
+    }
+  }, [user, sessions]);
+
+  const togglePinSession = useCallback(async (id: string) => {
+    setSessions((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, isPinned: !s.isPinned } : s))
+    );
+    const sessionToSave = sessions.find(s => s.id === id);
+    if (user && sessionToSave) {
+      try {
+        await saveSessionToFirebase(user.uid, { ...sessionToSave, isPinned: !sessionToSave.isPinned });
+      } catch (error) {
+        console.warn("Failed to pin session", error);
+      }
+    }
+  }, [user, sessions]);
+
+  const handleArchiveSession = useCallback(async (id: string) => {
+    setSessions((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, isArchived: true } : s))
+    );
+    const sessionToSave = sessions.find((s) => s.id === id);
+    if (user && sessionToSave) {
+      try {
+        await saveSessionToFirebase(user.uid, { ...sessionToSave, isArchived: true });
+      } catch (error) {
+        console.warn("Failed to archive session", error);
+      }
+    }
+    handleNewChat();
+  }, [user, sessions, handleNewChat]);
+
+  const handleShare = async () => {
+    if (!activeSession) return;
+    
+    // Create a shareable URL or export the conversation text.
+    // For simplicity, we just share a text summary or the current URL.
+    const shareText = `Check out my conversation with Adi AI: ${activeSession.title}`;
+    // Add cache buster _v param so mobile always fetches latest html
+    const cacheBuster = Date.now();
+    const shareUrl = `${window.location.origin}?session=${activeSessionId}&_v=${cacheBuster}`;
+    
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: 'Adi AI Chat',
+          text: shareText,
+          url: shareUrl,
+        });
+      } else {
+        await navigator.clipboard.writeText(`${shareText} - ${shareUrl}`);
+        setShortcutToast('Link copied to clipboard!');
+      }
+    } catch (err) {
+      console.error("Error sharing:", err);
+    }
+  };
+
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const showScrollBottomRef = useRef(false);
+  showScrollBottomRef.current = showScrollBottom;
+  const scrollRafRef = useRef<number | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+
+  const [sidebarDragOffset, setSidebarDragOffset] = useState<number | undefined>(undefined);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const touchCurrentRef = useRef<{ x: number; y: number } | null>(null);
+  const swipeDirectionRef = useRef<'horizontal' | 'vertical' | null>(null);
+  const touchDragRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+      if (autoScrollRafRef.current !== null) cancelAnimationFrame(autoScrollRafRef.current);
+      if (touchDragRafRef.current !== null) cancelAnimationFrame(touchDragRafRef.current);
+    };
+  }, []);
+
+  const onTouchStart = useCallback((e: React.TouchEvent) => {
+    if (isLargeScreenRef.current || isCodexModeRef.current || e.targetTouches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    const startX = e.targetTouches[0].clientX;
+    const startY = e.targetTouches[0].clientY;
+    const canOpenFromEdge = !isSidebarOpenRef.current && startX <= 40;
+    const canCloseOpenDrawer = isSidebarOpenRef.current;
+    if (!canOpenFromEdge && !canCloseOpenDrawer) {
+      touchStartRef.current = null;
+      return;
+    }
+    touchStartRef.current = { x: startX, y: startY };
+    touchCurrentRef.current = null;
+    swipeDirectionRef.current = null;
+  }, []);
+
+  const onTouchMove = useCallback((e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    if (!start || e.targetTouches.length !== 1) return;
+    const currentX = e.targetTouches[0].clientX;
+    const currentY = e.targetTouches[0].clientY;
+
+    if (!swipeDirectionRef.current) {
+      const dx = Math.abs(currentX - start.x);
+      const dy = Math.abs(currentY - start.y);
+      if (dx > 5 || dy > 5) {
+        if (dy >= dx) {
+          swipeDirectionRef.current = 'vertical';
+          touchStartRef.current = null;
+          setSidebarDragOffset((prev) => (prev !== undefined ? undefined : prev));
+          return;
+        }
+        swipeDirectionRef.current = 'horizontal';
+      } else {
+        return;
+      }
+    }
+
+    if (swipeDirectionRef.current !== 'horizontal') return;
+    touchCurrentRef.current = { x: currentX, y: currentY };
+
+    if (touchDragRafRef.current === null) {
+      touchDragRafRef.current = requestAnimationFrame(() => {
+        touchDragRafRef.current = null;
+        const s = touchStartRef.current;
+        const c = touchCurrentRef.current;
+        if (!s || !c || swipeDirectionRef.current !== 'horizontal' || isLargeScreenRef.current) return;
+        const distanceX = c.x - s.x;
+        const nextOffset = !isSidebarOpenRef.current
+          ? Math.round(Math.min(0, -window.innerWidth + distanceX))
+          : Math.round(Math.min(0, distanceX));
+        setSidebarDragOffset(nextOffset);
+      });
+    }
+  }, []);
+
+  const onTouchEnd = useCallback(() => {
+    if (touchDragRafRef.current !== null) {
+      cancelAnimationFrame(touchDragRafRef.current);
+      touchDragRafRef.current = null;
+    }
+    const start = touchStartRef.current;
+    const current = touchCurrentRef.current;
+    const dir = swipeDirectionRef.current;
+    touchStartRef.current = null;
+    touchCurrentRef.current = null;
+    swipeDirectionRef.current = null;
+    setSidebarDragOffset((prev) => (prev !== undefined ? undefined : prev));
+
+    if (!start || !current || dir !== 'horizontal') return;
+    const distanceX = start.x - current.x;
+    const minSwipeDistance = 50;
+    const isLeftSwipe = distanceX > minSwipeDistance;
+    const isRightSwipe = distanceX < -minSwipeDistance;
+
+    if (isRightSwipe && !isSidebarOpenRef.current && start.x < 40) {
+      setIsSidebarOpen(true);
+    } else if (isLeftSwipe && isSidebarOpenRef.current && window.innerWidth < 1024) {
+      setIsSidebarOpen(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!scrollRef.current || showScrollBottom) return;
+    if (autoScrollRafRef.current !== null) cancelAnimationFrame(autoScrollRafRef.current);
+    autoScrollRafRef.current = requestAnimationFrame(() => {
+      autoScrollRafRef.current = null;
+      if (scrollRef.current && !showScrollBottomRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    });
+  }, [activeSessionId, activeMessagesLength, lastMessageContentLength, isLoading, showScrollBottom]);
+
+  const handleScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      if (!scrollRef.current) return;
+      const { scrollTop, scrollHeight, clientHeight } = scrollRef.current;
+      const isScrolledUp = scrollHeight - scrollTop - clientHeight > 150;
+      if (isScrolledUp !== showScrollBottomRef.current) {
+        showScrollBottomRef.current = isScrolledUp;
+        setShowScrollBottom(isScrolledUp);
+        window.dispatchEvent(new CustomEvent('adi-chat-scrolled', { detail: { isScrolledUp } }));
+      }
+    });
+  }, []);
+
+  return (
+    <>
+      <AnimatePresence>
+        {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
+      </AnimatePresence>
+      <div className="flex h-[100dvh] w-full bg-premium-dark text-premium-text font-sans overflow-hidden" onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
+        <div className={isCodexMode ? "hidden" : "contents"}>
+          <Sidebar
+            isOpen={isSidebarOpen}
+            dragOffset={sidebarDragOffset}
+            isLargeScreen={isLargeScreen}
+            onClose={() => setIsSidebarOpen(false)}
+            sessions={sessions}
+            savedAnswers={savedAnswers}
+            onNewChat={handleNewChat}
+            onSelectSession={(id) => {
+              window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 1440, duration: 4 } }));
+              setActiveSessionId(id);
+              if (window.innerWidth < 1024) setIsSidebarOpen(false);
+            }}
+            activeSessionId={activeSessionId}
+            onDeleteSession={deleteSession}
+            onRenameSession={renameSession}
+            onTogglePinSession={togglePinSession}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+            onOpenApiKey={() => setIsApiKeyScreenOpen(true)}
+            currentTheme={theme}
+            onThemeChange={setTheme}
+            model={model}
+            onModelChange={setModel}
+            onEnterCodex={() => setIsCodexMode(true)}
+            isDeveloper={isDeveloper}
+            onOpenDeveloperMode={() => setIsDeveloperModeOpen(true)}
+            isDarkMode={isDarkMode}
+            onOpenPlugins={() => setIsPluginsOpen(true)}
+            user={user}
+            onOpenProfile={() => setIsProfileMenuOpen(true)}
+            onShareSession={(session) => {
+              const shareText = `Check out my conversation with Adi AI: ${session.title}`;
+              const shareUrl = `${window.location.origin}?session=${session.id}&_v=${Date.now()}`;
+              if (navigator.share) {
+                navigator.share({ title: session.title, text: shareText, url: shareUrl }).catch(() => {});
+              } else {
+                navigator.clipboard?.writeText(`${shareText} - ${shareUrl}`);
+                setShortcutToast('Link copied to clipboard!');
+              }
+            }}
+            onTemporaryChat={() => {
+              handleStartTemporaryChat();
+            }}
+            onOpenPersonaStudio={() => setIsPersonaStudioOpen(true)}
+            onOpenGallery={() => setIsGalleryOpen(true)}
+            onOpenAgentsHub={() => setIsAgentsHubOpen(true)}
+          />
+        </div>
+
+      <Suspense fallback={null}>
+        {isCodexMode && <CodexMode onClose={() => setIsCodexMode(false)} user={user} onOpenApiKey={() => setIsApiKeyScreenOpen(true)} />}
+      </Suspense>
+
+      <main
+        className={isCodexMode ? "hidden" : "flex-1 flex flex-col relative h-full main-gradient min-w-0 overflow-hidden"}
+      >
+        {/* Gemini-Inspired Atmospheric Light Background - only visible on Home Screen (Greetings Screen) */}
+        <AnimatePresence>
+          {isHomeScreen && !isCodexMode && (
+            <motion.div
+              key="home-light-bg"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.35, ease: "easeOut" }}
+              className="absolute inset-0 pointer-events-none z-0"
+            >
+              <HomeLightBackground isDarkMode={isDarkMode} />
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Header */}
+        <header
+          className="h-16 flex items-center justify-between px-4 md:px-6 absolute top-0 left-0 right-0 z-30 bg-transparent border-0 pointer-events-none"
+        >
+          <div className="flex items-center gap-2 md:gap-3 pointer-events-auto">
+            <button
+              onClick={() => setIsSidebarOpen((prev) => !prev)}
+              className={`p-2.5 rounded-xl backdrop-blur-md border transition-colors text-premium-text-dim hover:text-premium-text flex items-center justify-center cursor-pointer shadow-sm ${
+                isDarkMode
+                  ? "bg-gray-900/25 hover:bg-gray-900/45 border-white/10"
+                  : "bg-white/30 hover:bg-white/50 border-black/10"
+              }`}
+              title="Toggle Menu"
+              aria-label="Toggle menu"
+            >
+              {/* ChatGPT-style 2-line menu icon: first line is large, second line below is small */}
+              <div className="w-5 h-4 flex flex-col justify-center items-start gap-1.5">
+                <span className="w-5 h-[2.5px] rounded-full bg-current transition-all" />
+                <span className="w-3.5 h-[2.5px] rounded-full bg-current transition-all" />
+              </div>
+            </button>
+            <div className="flex items-center gap-1.5 font-extrabold text-xl md:text-2xl tracking-tighter text-premium-blue relative z-[60] px-0.5 py-0.5 bg-transparent">
+              <motion.div
+                animate={{ rotate: logoRotation }}
+                transition={{ duration: logoSpinDuration, ease: "easeInOut" }}
+                transformTemplate={(_latest, generated) =>
+                  generated === "rotate(0deg)" || generated === "rotate(0deg) translateZ(0)" || generated === "none"
+                    ? "none"
+                    : generated
+                }
+                onClick={() => window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }))}
+                className="w-7 h-7 md:w-8 md:h-8 flex items-center justify-center cursor-pointer drop-shadow-sm select-none shrink-0"
+              >
+                <AdiLogo state="full" className="w-full h-full object-contain" />
+              </motion.div>
+              <button
+                type="button"
+                aria-label="Astra"
+                onClick={() => window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }))}
+                className="cursor-pointer select-none flex items-center bg-transparent border-0 p-0 focus:outline-none shrink-0"
+              >
+                <svg
+                  viewBox="0 12 164 50"
+                  className="h-6 md:h-7 w-auto overflow-visible block"
+                  role="img"
+                  aria-label="Astra"
+                >
+                  <defs>
+                    <linearGradient id="astra-wordmark-grad" gradientUnits="userSpaceOnUse" x1="4" y1="34" x2="152" y2="34">
+                      <stop offset="0%" stopColor="#081e6b" />
+                      <stop offset="22%" stopColor="#004cff" />
+                      <stop offset="46%" stopColor="#8b1fe8" />
+                      <stop offset="68%" stopColor="#ff0084" />
+                      <stop offset="86%" stopColor="#ff6a2b" />
+                      <stop offset="100%" stopColor="#ffe600" />
+                    </linearGradient>
+                    <linearGradient id="astra-spark-grad" gradientUnits="userSpaceOnUse" x1="146" y1="19" x2="160" y2="9">
+                      <stop offset="0%" stopColor="#ff0084" />
+                      <stop offset="50%" stopColor="#ff6a2b" />
+                      <stop offset="100%" stopColor="#ffe600" />
+                    </linearGradient>
+                  </defs>
+                  {/* Stylized slanted swoop-arch 'A' */}
+                  <path
+                    d="M 4 56 C 12 41, 25 22, 34 14 C 39 10, 47 10, 50 16 L 60 56 L 49 56 L 43 24 C 41 25, 35 33, 30 42 C 35 41.5, 41 42, 45 43.5 C 42.5 47, 39 49, 33 49 C 26 49, 19.5 52, 15 56 Z"
+                    fill="url(#astra-wordmark-grad)"
+                  />
+                  {/* Bold italic geometric 'stra' */}
+                  <text
+                    x="63"
+                    y="55"
+                    fill="url(#astra-wordmark-grad)"
+                    fontFamily="'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif"
+                    fontSize="50"
+                    fontWeight="800"
+                    fontStyle="italic"
+                    letterSpacing="-1.6"
+                  >
+                    stra
+                  </text>
+                  {/* Tiny 4-point star spark right above the trailing 'a' */}
+                  <path
+                    d="M 153 7 Q 154 14 161 15 Q 154 16 153 23 Q 152 16 145 15 Q 152 14 153 7 Z"
+                    fill="url(#astra-spark-grad)"
+                  />
+                </svg>
+              </button>
+
+              <div className="relative ml-0.5 md:ml-1 flex items-center self-center">
+                <button 
+                  onClick={() => {
+                     window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
+                     setIsModelDropdownOpen(!isModelDropdownOpen);
+                  }}
+                  className="h-6 md:h-7 px-1.5 text-xs font-medium leading-none text-[var(--text-dim)] opacity-85 rounded-lg hover:opacity-100 transition-opacity inline-flex items-center gap-1 bg-transparent cursor-pointer translate-y-[1px]"
+                >
+                  {adiEngine === "adi_ai"
+                    ? (adiAstraModel === "auto" ? "Auto" : adiAstraModel === "lite" ? "Lite" : adiAstraModel === "flux" ? "Flux" : "Pro")
+                    : (model === "auto" ? "Auto" : model === "flash" ? "Lite" : model === "standard" ? "Flux" : "Pro")}
+                  {thinkingLevel === "deep" && (
+                    <span className="text-[10px] bg-premium-blue/15 text-premium-blue font-semibold px-1.5 py-0.5 rounded-full border border-premium-blue/30 ml-0.5 leading-none">
+                      Deep
+                    </span>
+                  )}
+                  <ChevronDown className="w-3 h-3 shrink-0" />
+                </button>
+                {isModelDropdownOpen && (
+                  <>
+                    <div 
+                      className="fixed inset-0 z-40" 
+                      onClick={() => setIsModelDropdownOpen(false)} 
+                    ></div>
+                    <div
+                      className={`absolute left-0 top-full mt-1 w-64 backdrop-blur-md border rounded-xl p-1.5 shadow-xl transition-all z-50 ${
+                        isDarkMode ? "border-white/15" : "border-black/10"
+                      }`}
+                      style={{
+                        backgroundColor: isDarkMode ? "rgba(17, 24, 39, 0.85)" : "rgba(255, 255, 255, 0.85)",
+                      }}
+                    >
+                      {adiEngine === "adi_ai" ? (
+                        <>
+                          <button onClick={() => { setAdiAstraModel('auto'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'auto' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                            <div className="mt-0.5">{adiAstraModel === 'auto' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4 text-premium-blue" />}</div>
+                            <div>
+                              <div className={adiAstraModel === 'auto' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Auto</div>
+                              <div className="text-xs text-[var(--text-dim)]">Best model for your request</div>
+                            </div>
+                          </button>
+
+                          <div className={`my-1 border-t ${isDarkMode ? "border-white/10" : "border-black/10"}`}></div>
+
+                          <button onClick={() => { setAdiAstraModel('lite'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'lite' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                            <div className="mt-0.5 text-blue-500">{adiAstraModel === 'lite' ? <Check className="w-4 h-4 text-premium-blue" /> : <Zap className="w-4 h-4" />}</div>
+                            <div>
+                              <div className={adiAstraModel === 'lite' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Lite</div>
+                              <div className="text-xs text-[var(--text-dim)]">Very fast and efficient.</div>
+                            </div>
+                          </button>
+
+                          <button onClick={() => { setAdiAstraModel('flux'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'flux' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                            <div className="mt-0.5 text-indigo-500">{adiAstraModel === 'flux' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4" />}</div>
+                            <div>
+                              <div className={adiAstraModel === 'flux' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Flux</div>
+                              <div className="text-xs text-[var(--text-dim)]">Smart and balanced reasoning.</div>
+                            </div>
+                          </button>
+
+                          <button onClick={() => { setAdiAstraModel('pro'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'pro' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                            <div className="mt-0.5 text-purple-500">{adiAstraModel === 'pro' ? <Check className="w-4 h-4 text-premium-blue" /> : <Brain className="w-4 h-4" />}</div>
+                            <div>
+                              <div className={adiAstraModel === 'pro' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Pro</div>
+                              <div className="text-xs text-[var(--text-dim)]">Deep reasoning.</div>
+                            </div>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button onClick={() => { setModel('auto'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'auto' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                            <div className="mt-0.5">{model === 'auto' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4 text-premium-blue" />}</div>
+                            <div>
+                              <div className={model === 'auto' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Auto</div>
+                              <div className="text-xs text-[var(--text-dim)]">Best model for your request</div>
+                            </div>
+                          </button>
+
+                          <div className={`my-1 border-t ${isDarkMode ? "border-white/10" : "border-black/10"}`}></div>
+
+                          <button onClick={() => { setModel('flash'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'flash' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                            <div className="mt-0.5 text-blue-500">{model === 'flash' ? <Check className="w-4 h-4 text-premium-blue" /> : <Zap className="w-4 h-4" />}</div>
+                            <div>
+                              <div className={model === 'flash' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Lite</div>
+                              <div className="text-xs text-[var(--text-dim)]">Very fast and efficient.</div>
+                            </div>
+                          </button>
+
+                          <button onClick={() => { setModel('standard'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'standard' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                            <div className="mt-0.5 text-indigo-500">{model === 'standard' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4" />}</div>
+                            <div>
+                              <div className={model === 'standard' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Flux</div>
+                              <div className="text-xs text-[var(--text-dim)]">Smart and balanced reasoning.</div>
+                            </div>
+                          </button>
+
+                          <button onClick={() => { setModel('pro'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'pro' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                            <div className="mt-0.5 text-purple-500">{model === 'pro' ? <Check className="w-4 h-4 text-premium-blue" /> : <Brain className="w-4 h-4" />}</div>
+                            <div>
+                              <div className={model === 'pro' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Pro</div>
+                              <div className="text-xs text-[var(--text-dim)]">Deep reasoning.</div>
+                            </div>
+                          </button>
+                        </>
+                      )}
+
+                      <div className={`my-1 border-t ${isDarkMode ? "border-white/10" : "border-black/10"}`}></div>
+
+                      <button
+                        onClick={() => {
+                          setThinkingLevel(thinkingLevel === 'deep' ? 'auto' : 'deep');
+                          setIsModelDropdownOpen(false);
+                        }}
+                        className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-center justify-between gap-2 ${
+                          isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"
+                        } ${thinkingLevel === 'deep' ? 'bg-premium-blue/15 text-premium-blue' : 'text-premium-text'}`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <Brain className={`w-4 h-4 ${thinkingLevel === 'deep' ? 'text-premium-blue' : 'text-purple-400'}`} />
+                          <div>
+                            <div className={thinkingLevel === 'deep' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Deep Thinking</div>
+                            <div className="text-xs text-[var(--text-dim)]">Highest reasoning effort</div>
+                          </div>
+                        </div>
+                        <div className={`w-4 h-4 rounded-full flex items-center justify-center border ${
+                          thinkingLevel === 'deep' ? 'border-premium-blue bg-premium-blue text-white' : (isDarkMode ? 'border-white/25' : 'border-black/25')
+                        }`}>
+                          {thinkingLevel === 'deep' && <Check className="w-3 h-3" />}
+                        </div>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="pointer-events-auto relative">
+            {/* Merged header pill border: (Temporary Chat + Profile) OR (New Chat + Three-dot Menu) */}
+            <div
+              className={`flex items-center gap-0.5 p-1 rounded-full backdrop-blur-md border shadow-sm transition-colors ${
+                isDarkMode
+                  ? "bg-gray-900/25 border-white/10"
+                  : "bg-white/30 border-black/10"
+              }`}
+            >
+              {!hasUserSentMessage ? (
+                <>
+                  <button
+                    onClick={toggleTemporaryChat}
+                    className={`p-2 rounded-full transition-all cursor-pointer flex items-center justify-center ${
+                      isTemporaryChat
+                        ? isDarkMode
+                          ? 'bg-white/25 text-white'
+                          : 'bg-black/15 text-black'
+                        : isDarkMode
+                          ? 'hover:bg-white/10 text-premium-text-dim hover:text-premium-text'
+                          : 'hover:bg-black/5 text-premium-text-dim hover:text-premium-text'
+                    }`}
+                    title={isTemporaryChat ? "Exit Temporary Chat" : "Temporary Chat"}
+                    aria-label="Temporary Chat"
+                  >
+                    {/* Temporary Chat symbol matching ChatGPT Screenshot: dashed circle with checkmark */}
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="12" cy="12" r="9" strokeDasharray="3.5 2.5" />
+                      <polyline points="9 12 11.5 14.5 15.5 9.5" />
+                    </svg>
+                  </button>
+                  <div className={`w-px h-4 mx-0.5 ${isDarkMode ? "bg-white/15" : "bg-black/10"}`} />
+                  {user ? (
+                    <div
+                      onClick={() => setIsProfileMenuOpen(true)}
+                      className="w-8 h-8 rounded-full bg-premium-blue/20 text-premium-blue flex items-center justify-center font-bold text-sm overflow-hidden cursor-pointer hover:ring-2 hover:ring-premium-blue transition-all"
+                      title={user.displayName || "User"}
+                    >
+                      {user.photoURL ? <img src={user.photoURL} alt="Avatar" className="w-full h-full object-cover" /> : user.displayName?.charAt(0) || "U"}
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => setIsAuthModalOpen(true)}
+                      className="px-2.5 py-1.5 bg-premium-blue/90 hover:bg-premium-blue text-white rounded-full text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <UserIcon className="w-3.5 h-3.5" />
+                      Sign In
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button
+                    onClick={handleNewChat}
+                    className={`p-2 rounded-full transition-colors text-premium-text-dim hover:text-premium-text cursor-pointer flex items-center justify-center ${
+                      isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"
+                    }`}
+                    title="New Chat"
+                    aria-label="New Chat"
+                  >
+                    <SquarePen className="w-5 h-5" />
+                  </button>
+                  <div className={`w-px h-4 mx-0.5 ${isDarkMode ? "bg-white/15" : "bg-black/10"}`} />
+                  <button
+                    onClick={() => setIsHeaderChatMenuOpen((prev) => !prev)}
+                    className={`p-2 rounded-full transition-colors text-premium-text-dim hover:text-premium-text cursor-pointer flex items-center justify-center ${
+                      isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"
+                    }`}
+                    title="Chat Options"
+                    aria-label="Chat Options"
+                  >
+                    <MoreVertical className="w-5 h-5" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            {hasUserSentMessage && (
+              <>
+                {/* Dropdown Box matching Screenshot_20261103_202646_ChatGPT.jpg */}
+                <AnimatePresence>
+                  {isHeaderChatMenuOpen && (
+                    <>
+                      {/* Click outside to close */}
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setIsHeaderChatMenuOpen(false)}
+                      />
+
+                      <motion.div
+                        initial={{ opacity: 0, scale: 0.95, y: -6 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.95, y: -6 }}
+                        transition={{ duration: 0.15 }}
+                        className={`absolute right-0 top-full mt-2 z-50 backdrop-blur-md rounded-3xl shadow-2xl border p-2 min-w-[230px] w-max select-none ${
+                          isDarkMode
+                            ? "text-gray-100 border-white/15"
+                            : "text-gray-800 border-black/10"
+                        }`}
+                        style={{
+                          backgroundColor: isDarkMode ? "rgba(24, 26, 36, 0.85)" : "rgba(255, 255, 255, 0.85)",
+                        }}
+                      >
+                        {/* Chat Title at top */}
+                        <div className={`px-4 py-2.5 text-sm font-semibold truncate max-w-[240px] ${isDarkMode ? "text-gray-400" : "text-gray-500"}`}>
+                          {(isTemporaryChat || activeSession?.isTemporary) ? "Temporary chat" : (activeSession?.title || "Conversation")}
+                        </div>
+
+                        {(isTemporaryChat || activeSession?.isTemporary) ? (
+                          <div className="space-y-1">
+                            {/* Save this chat */}
+                            <button
+                              onClick={() => {
+                                setIsHeaderChatMenuOpen(false);
+                                handleSaveTemporaryChat();
+                              }}
+                              className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-[15px] font-medium transition-colors text-left cursor-pointer ${
+                                isDarkMode ? "hover:bg-white/10 text-gray-100" : "hover:bg-black/5 text-gray-800"
+                              }`}
+                            >
+                              <BookmarkPlus className={`w-5 h-5 shrink-0 ${isDarkMode ? "text-blue-400" : "text-blue-600"}`} />
+                              <span>Save this chat</span>
+                            </button>
+
+                            {/* Uploaded files */}
+                            <button
+                              onClick={() => {
+                                setIsHeaderChatMenuOpen(false);
+                                setIsUploadedFilesOpen(true);
+                              }}
+                              className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-[15px] font-medium transition-colors text-left cursor-pointer ${
+                                isDarkMode ? "hover:bg-white/10 text-gray-100" : "hover:bg-black/5 text-gray-800"
+                              }`}
+                            >
+                              <Paperclip className={`w-5 h-5 shrink-0 ${isDarkMode ? "text-gray-300" : "text-gray-700"}`} />
+                              <span>Uploaded files</span>
+                            </button>
+
+                            {/* Delete */}
+                            <button
+                              onClick={() => {
+                                setIsHeaderChatMenuOpen(false);
+                                if (activeSession) {
+                                  deleteSession(activeSession.id);
+                                }
+                              }}
+                              className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-[15px] font-medium text-red-500 transition-colors text-left cursor-pointer ${
+                                isDarkMode ? "hover:bg-red-950/30" : "hover:bg-red-50/70"
+                              }`}
+                            >
+                              <Trash2 className="w-5 h-5 text-red-500 shrink-0" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            {/* Share */}
+                            <button
+                              onClick={() => {
+                                setIsHeaderChatMenuOpen(false);
+                                handleShare();
+                              }}
+                              className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-[15px] font-medium transition-colors text-left cursor-pointer ${
+                                isDarkMode ? "hover:bg-white/10 text-gray-100" : "hover:bg-black/5 text-gray-800"
+                              }`}
+                            >
+                              <Share2 className={`w-5 h-5 shrink-0 ${isDarkMode ? "text-gray-300" : "text-gray-700"}`} />
+                              <span>Share</span>
+                            </button>
+
+                            {/* Pin */}
+                            <button
+                              onClick={() => {
+                                setIsHeaderChatMenuOpen(false);
+                                if (activeSession) togglePinSession(activeSession.id);
+                              }}
+                              className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-[15px] font-medium transition-colors text-left cursor-pointer ${
+                                isDarkMode ? "hover:bg-white/10 text-gray-100" : "hover:bg-black/5 text-gray-800"
+                              }`}
+                            >
+                              {activeSession?.isPinned ? (
+                                <PinOff className="w-5 h-5 text-amber-500 shrink-0" />
+                              ) : (
+                                <Pin className={`w-5 h-5 shrink-0 ${isDarkMode ? "text-gray-300" : "text-gray-700"}`} />
+                              )}
+                              <span>{activeSession?.isPinned ? "Unpin" : "Pin"}</span>
+                            </button>
+
+                            {/* Uploaded files */}
+                            <button
+                              onClick={() => {
+                                setIsHeaderChatMenuOpen(false);
+                                setIsUploadedFilesOpen(true);
+                              }}
+                              className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-[15px] font-medium transition-colors text-left cursor-pointer ${
+                                isDarkMode ? "hover:bg-white/10 text-gray-100" : "hover:bg-black/5 text-gray-800"
+                              }`}
+                            >
+                              <Paperclip className={`w-5 h-5 shrink-0 ${isDarkMode ? "text-gray-300" : "text-gray-700"}`} />
+                              <span>Uploaded files</span>
+                            </button>
+
+                            {/* Rename */}
+                            <button
+                              onClick={() => {
+                                setIsHeaderChatMenuOpen(false);
+                                if (activeSession) {
+                                  setRenameModalSession(activeSession);
+                                  setRenameModalInput(activeSession.title || "");
+                                }
+                              }}
+                              className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-[15px] font-medium transition-colors text-left cursor-pointer ${
+                                isDarkMode ? "hover:bg-white/10 text-gray-100" : "hover:bg-black/5 text-gray-800"
+                              }`}
+                            >
+                              <Edit2 className={`w-5 h-5 shrink-0 ${isDarkMode ? "text-gray-300" : "text-gray-700"}`} />
+                              <span>Rename</span>
+                            </button>
+
+                            {/* Archive */}
+                            <button
+                              onClick={() => {
+                                setIsHeaderChatMenuOpen(false);
+                                if (activeSession) {
+                                  handleArchiveSession(activeSession.id);
+                                }
+                              }}
+                              className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-[15px] font-medium transition-colors text-left cursor-pointer ${
+                                isDarkMode ? "hover:bg-white/10 text-gray-100" : "hover:bg-black/5 text-gray-800"
+                              }`}
+                            >
+                              <Archive className={`w-5 h-5 shrink-0 ${isDarkMode ? "text-gray-300" : "text-gray-700"}`} />
+                              <span>Archive</span>
+                            </button>
+
+                            {/* Delete */}
+                            <button
+                              onClick={() => {
+                                setIsHeaderChatMenuOpen(false);
+                                if (activeSession) {
+                                  deleteSession(activeSession.id);
+                                }
+                              }}
+                              className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-[15px] font-medium text-red-500 transition-colors text-left cursor-pointer ${
+                                isDarkMode ? "hover:bg-red-950/30" : "hover:bg-red-50/70"
+                              }`}
+                            >
+                              <Trash2 className="w-5 h-5 text-red-500 shrink-0" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        )}
+                      </motion.div>
+                    </>
+                  )}
+                </AnimatePresence>
+              </>
+            )}
+          </div>
+        </header>
+
+        {/* Floating ChatGPT-style Voice Output Player Bar */}
+        <VoiceOutputPlayer isDarkMode={isDarkMode} />
+
+        {/* Chat Content */}
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="flex-1 overflow-y-auto overflow-x-hidden chat-scroll px-4 md:px-8 pt-20 pb-8 flex flex-col relative z-10 min-w-0"
+        >
+          {/* Network Status Banner */}
+          <AnimatePresence>
+            {(isOffline || isSlowNetwork) && (
+              <motion.div
+                initial={{ opacity: 0, y: -20 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -20 }}
+                className="absolute top-20 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 bg-premium-surface border border-premium-border px-4 py-2 rounded-full shadow-lg"
+              >
+                {isOffline ? (
+                  <>
+                    <WifiOff className="w-4 h-4 text-amber-500" />
+                    <span className="text-sm font-medium text-premium-text">
+                      Offline Mode — Cached app &amp; conversations available
+                    </span>
+                  </>
+                ) : isSlowNetwork ? (
+                  <>
+                    <div className="relative flex items-center justify-center w-5 h-5">
+                       <svg className="absolute inset-0 w-full h-full animate-[spin_1.5s_linear_infinite]" viewBox="0 0 24 24" fill="none">
+                          <circle cx="12" cy="12" r="10" stroke="url(#gradient-spark)" strokeWidth="2" strokeDasharray="16 48" strokeLinecap="round" />
+                          <defs>
+                            <linearGradient id="gradient-spark" x1="0%" y1="0%" x2="100%" y2="100%">
+                              <stop offset="0%" stopColor="#1e3a8a" />
+                              <stop offset="100%" stopColor="#ec4899" />
+                            </linearGradient>
+                          </defs>
+                       </svg>
+                    </div>
+                    <span className="text-sm font-medium text-premium-text">Reconnecting...</span>
+                  </>
+                ) : null}
+              </motion.div>
+            )}
+          </AnimatePresence>
+          {!activeSessionId ||
+          !activeSession ||
+          activeSession.messages.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-between max-w-5xl xl:max-w-6xl mx-auto w-full min-w-0 pb-2">
+              <div className="flex-1 flex flex-col justify-center items-center text-center px-4">
+                <AnimatePresence mode="wait">
+                  {isTemporaryChat ? (
+                    <motion.div
+                      key="temp-chat-greeting"
+                      initial={{ opacity: 0, y: 15 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -15 }}
+                      transition={{ duration: 0.25, ease: "easeOut" }}
+                      transformTemplate={(_latest, generated) =>
+                        generated === "translateY(0px)" || generated === "translateY(0px) translateZ(0)" || generated === "none"
+                          ? "none"
+                          : generated
+                      }
+                      className="flex flex-col items-center justify-center text-center max-w-lg mx-auto select-none px-4"
+                    >
+                      <h1
+                        className="text-3xl sm:text-4xl md:text-5xl font-black tracking-tight leading-tight mb-2.5 animate-shine"
+                        style={{
+                          backgroundImage: isDarkMode
+                            ? 'linear-gradient(90deg, #f4f4f5 0%, #60a5fa 25%, #c084fc 50%, #60a5fa 75%, #f4f4f5 100%)'
+                            : 'linear-gradient(90deg, #18181b 0%, #3b82f6 25%, #a855f7 50%, #3b82f6 75%, #18181b 100%)',
+                          backgroundSize: '200% 100%',
+                          WebkitBackgroundClip: 'text',
+                          WebkitTextFillColor: 'transparent',
+                          color: 'transparent'
+                        }}
+                      >
+                        Temporary chat
+                      </h1>
+                      <p className="text-base sm:text-lg font-medium text-gray-700 dark:text-zinc-300 mb-4">
+                        This chat won't save or appear in history
+                      </p>
+
+                      {/* Selected option showing below this: Personalized / Unpersonalized */}
+                      <button
+                        onClick={() => setIsTempChatSettingsOpen(true)}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-semibold text-black dark:text-white shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-700 transition-all cursor-pointer group"
+                      >
+                        <span className="capitalize">{tempChatMode === "personalized" ? "Personalized" : "Unpersonalized"}</span>
+                        <ChevronDown className="w-4 h-4 text-gray-500 group-hover:text-black dark:group-hover:text-white transition-colors" />
+                      </button>
+                    </motion.div>
+                  ) : (
+                    <motion.div
+                      key={greeting.id}
+                      initial={{ opacity: 0, y: 15 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -15 }}
+                      transition={{ duration: 0.25, ease: "easeOut" }}
+                      transformTemplate={(_latest, generated) =>
+                        generated === "translateY(0px)" || generated === "translateY(0px) translateZ(0)" || generated === "none"
+                          ? "none"
+                          : generated
+                      }
+                      className="flex flex-col items-center justify-center text-center max-w-2xl mx-auto select-none"
+                    >
+                      {/* Adi AI Logo at top middle on screen */}
+                      <div className="w-32 h-32 sm:w-40 sm:h-40 md:w-48 md:h-48 mb-6 sm:mb-8 flex items-center justify-center">
+                        <AdiLogo
+                          state="full"
+                          className="w-full h-full object-contain drop-shadow-md"
+                          title="Adi AI"
+                        />
+                      </div>
+
+                      <h1 
+                        className="text-4xl sm:text-5xl md:text-6xl font-black tracking-tight leading-tight mb-2 pb-1 animate-shine"
+                        style={{ 
+                          backgroundImage: 'linear-gradient(90deg, #1e3a8a 0%, #2563eb 14%, #9333ea 27%, #ec4899 39%, #fb7185 45%, #fef08a 50%, #fb7185 55%, #ec4899 61%, #9333ea 73%, #2563eb 86%, #1e3a8a 100%)',
+                          backgroundSize: '200% 100%',
+                          WebkitBackgroundClip: 'text',
+                          WebkitTextFillColor: 'transparent',
+                          color: 'transparent'
+                        }}
+                      >
+                        {greeting.title}
+                      </h1>
+                      <h3
+                        className={`text-xl sm:text-2xl md:text-3xl font-medium tracking-tight ${
+                          greeting.id === "12" ? "text-black" : "text-premium-text-dim"
+                        }`}
+                        style={greeting.id === "12" ? { color: "#000000" } : undefined}
+                      >
+                        {greeting.subtitle}
+                      </h3>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {/* Flash Cards: Only show to new users who haven't signed in, and not in temporary chat */}
+              {!user && !isTemporaryChat && (
+                <div className="flex overflow-x-auto w-full gap-2 pb-2 no-scrollbar snap-x animate-fadeIn">
+                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                    <PromptCard
+                      icon={
+                        <svg
+                          className="w-4 h-4 text-premium-blue fill-current"
+                          viewBox="0 0 24 24"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <path d="M12 0C12 6.627 17.373 12 24 12C17.373 12 12 17.373 12 24C12 17.373 6.627 12 0 12C6.627 12 12 6.627 12 0Z" />
+                        </svg>
+                      }
+                      title="Explain a concept"
+                      desc="Break down ideas and topics in a simple way"
+                      onClick={() =>
+                        handleSend(
+                          "Explain a concept: Break down ideas and topics in a simple way",
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                    <PromptCard
+                      icon={<svg className="w-4 h-4 text-premium-blue" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3L1 9L12 15L21 10.09V17H23V9M5 13.18V17.18L12 21L19 17.18V13.18L12 17L5 13.18Z" /></svg>}
+                      title="Homework Helper"
+                      desc="Step-by-step guidance and adaptive hints for your assignments"
+                      onClick={() =>
+                        handleSend(
+                          "I need help with my homework. Please act as my Homework Helper. Guide me step-by-step and track my understanding.",
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                    <PromptCard
+                      icon={<svg className="w-4 h-4 text-premium-blue" viewBox="0 0 24 24" fill="currentColor"><path d="M12 20C7.59 20 4 16.41 4 12C4 7.59 7.59 4 12 4C16.41 4 20 7.59 20 12C20 16.41 16.41 20 12 20M12 2A10 10 0 0 0 2 12A10 10 0 0 0 12 22A10 10 0 0 0 22 12A10 10 0 0 0 12 2M13 7H11V13H16.2L15 14.5L11.5 12.5V7Z" /></svg>}
+                      title="Revision Mode"
+                      desc="Review key concepts and take quick quizzes to test your memory"
+                      onClick={() =>
+                        handleSend(
+                          "Let's enter Revision Mode. Give me a quick review of my weak areas and quiz me to test my memory.",
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                    <PromptCard
+                      icon={<svg className="w-4 h-4 text-premium-blue" viewBox="0 0 24 24" fill="currentColor"><path d="M18,22A2,2 0 0,0 20,20V4C20,2.89 19.1,2 18,2H12V9L9.5,7.5L7,9V2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18Z" /></svg>}
+                      title="Chapter-wise Study Helper"
+                      desc="Master topics chapter by chapter with structured learning"
+                      onClick={() =>
+                        handleSend(
+                          "I want to study chapter-wise. Please act as my Chapter-wise Study Helper. Break down the topic into logical chapters and let's go through them one by one.",
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                    <PromptCard
+                      icon={<MessageSquare className="w-4 h-4 text-premium-blue" />}
+                      title="Help me write"
+                      desc="Write stories, emails, blogs and more"
+                      onClick={() =>
+                        handleSend(
+                          "Help me write: Write stories, emails, blogs and more",
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                    <PromptCard
+                      icon={<Lightbulb className="w-4 h-4 text-premium-blue" />}
+                      title="Give me ideas"
+                      desc="Get inspiration and suggestions for any topic"
+                      onClick={() =>
+                        handleSend(
+                          "Give me ideas: Get inspiration and suggestions for any topic",
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                    <PromptCard
+                      icon={<BarChart2 className="w-4 h-4 text-premium-blue" />}
+                      title="Analyze data"
+                      desc="Solve problemo and analyze data"
+                      onClick={() =>
+                        handleSend(
+                          "Analyze data: Solve problemo and analyze data",
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                    <PromptCard
+                      icon={<ImageIcon className="w-4 h-4 text-premium-blue" />}
+                      title="Enhance Images"
+                      desc="Upscale and enhance to ultra HD quality"
+                      onClick={() =>
+                        handleSend(
+                          "I want to enhance an image. Let me upload it to you first, and then you can enhance it to ultra HD quality.",
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="max-w-5xl xl:max-w-6xl mx-auto w-full min-w-0">
+              {activeSession?.messages.map((msg, index) => (
+                <MessageBubble
+                  key={`msg-${msg.id || 'm'}-${index}`}
+                  message={msg}
+                  onEdit={handleEditMessage}
+                  onRegenerate={handleRegenerate}
+                  voiceSetting={voice}
+                  isDarkMode={isDarkMode}
+                  modelType={adiEngine === "adi_ai" ? adiAstraModel : model}
+                  adiEngine={msg.adiEngineUsed || adiEngine}
+                  userQuery={index > 0 ? activeSession.messages[index - 1].content : ""}
+                  userCreationMode={index > 0 ? activeSession.messages[index - 1].creationMode : msg.creationMode}
+                  userAttachments={index > 0 ? activeSession.messages[index - 1].attachments : undefined}
+                  userMediaItems={index > 0 ? activeSession.messages[index - 1].mediaItems : undefined}
+                  userPhotoURL={user?.photoURL}
+                  threeDGenerationEngine={threeDGenerationEngine}
+                  allowThreeDFallback={allowThreeDFallback}
+                  language={language}
+                  accentColor={accentColor}
+                  isLoading={isLoading}
+                  isLatestMessage={index === (activeSession.messages.length - 1)}
+                />
+              ))}
+              {/* Removed redundant indicator as MessageBubble handles it */}
+            </div>
+          )}
+        </div>
+
+        {/* Input Area */}
+        <InputArea
+          accentColor={accentColor}
+          language={language}
+          thinkingLevel={thinkingLevel}
+          onThinkingLevelChange={setThinkingLevel}
+          onSend={(text, imgs, mediaMetas, mode) => handleSend(text, imgs, undefined, undefined, mediaMetas, mode)}
+          onStop={handleStop}
+          isLoading={isLoading}
+          showScrollBottom={showScrollBottom}
+          onScrollToBottom={() => scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })}
+          onLiveModeClick={() => {
+            if (typeof window !== "undefined" && window.speechSynthesis) {
+              window.speechSynthesis.getVoices();
+              const u = new SpeechSynthesisUtterance("");
+              u.volume = 0;
+              window.speechSynthesis.speak(u);
+            }
+            setIsLiveMode(true);
+          }}
+          onOpenPlugins={() => setIsPluginsOpen(true)}
+          isDarkMode={isDarkMode}
+          onOpenQuiz={() => setIsQuizOpen(true)}
+        />
+      </main>
+      <Suspense fallback={null}>
+        <AnimatePresence>
+          {isLiveMode && (
+            <LiveCall
+              onClose={() => setIsLiveMode(false)}
+              activeSessionId={activeSessionId}
+              sessions={sessions}
+              userId={user?.uid || (typeof window !== "undefined" ? localStorage.getItem("adi_current_user_uid") || undefined : undefined)}
+              userDisplayName={user?.displayName || user?.email?.split("@")[0] || ""}
+              voiceSetting={voice}
+              language={language}
+              onVoiceChange={setVoice}
+              onLanguageChange={setLanguage}
+              adiType={adiType}
+              adiEngine={adiEngine}
+              model={adiEngine === "adi_ai" ? adiAstraModel : model}
+              onNewMessage={(msg) => {
+                setSessions((prev) => {
+                  const updated = prev.map((s) =>
+                    s.id === activeSessionId
+                      ? {
+                          ...s,
+                          messages: [...s.messages, msg],
+                          updatedAt: new Date(),
+                        }
+                      : s,
+                  );
+                  return updated;
+                });
+              }}
+            />
+          )}
+        </AnimatePresence>
+      </Suspense>
+
+      <Suspense fallback={null}>
+        {isSettingsOpen && (
+          <SettingsModal
+            isOpen={isSettingsOpen}
+            onClose={() => setIsSettingsOpen(false)}
+            userEmail={user?.email || ""}
+            currentTheme={theme}
+            onThemeChange={setTheme}
+            currentAccent={accentColor}
+            onAccentChange={setAccentColor}
+            selectedModel={model}
+            onModelChange={setModel}
+            adiAstraModel={adiAstraModel}
+            onAdiAstraModelChange={setAdiAstraModel}
+            thinkingLevel={thinkingLevel}
+            onThinkingLevelChange={setThinkingLevel}
+            textColor={textColor}
+            onTextColorChange={setTextColor}
+            language={language}
+            onLanguageChange={setLanguage}
+            voice={voice}
+            onVoiceChange={setVoice}
+            adiType={adiType}
+            onAdiTypeChange={setAdiType}
+            imageApiModel={imageApiModel}
+            onImageApiModelChange={setImageApiModel}
+            videoApiModel={videoApiModel}
+            onVideoApiModelChange={setVideoApiModel}
+            threeDGenerationEngine={threeDGenerationEngine}
+            onThreeDGenerationEngineChange={setThreeDGenerationEngine}
+            allowThreeDFallback={allowThreeDFallback}
+            onAllowThreeDFallbackChange={setAllowThreeDFallback}
+            adiEngine={adiEngine}
+            onAdiEngineChange={(newEngine) => {
+              setAdiEngine(newEngine);
+              if (typeof localStorage !== "undefined") localStorage.setItem("adi_engine", newEngine);
+            }}
+            onOpenPlugins={() => setIsPluginsOpen(true)}
+          />
+        )}
+
+        {isApiKeyScreenOpen && (
+          <ApiKeyScreen
+            isOpen={isApiKeyScreenOpen}
+            onClose={() => setIsApiKeyScreenOpen(false)}
+          />
+        )}
+
+        {isDeveloperModeOpen && (
+          <DeveloperModeScreen
+            isOpen={isDeveloperModeOpen}
+            onClose={() => setIsDeveloperModeOpen(false)}
+            user={user}
+          />
+        )}
+
+        {isCommunityMessageBoxOpen && (
+          <CommunityMessageBox
+            isOpen={isCommunityMessageBoxOpen}
+            onClose={() => setIsCommunityMessageBoxOpen(false)}
+            userFrom={user}
+            userTo={messageBoxTargetUser}
+          />
+        )}
+
+        <AnimatePresence>
+          {showUserMessageModal && userMessage && (
+             <UserMessageModal
+                 message={userMessage}
+                 onClose={handleCloseUserMessageModal}
+                 onReply={handleReplyMessage}
+             />
+          )}
+        </AnimatePresence>
+
+        {isProfileMenuOpen && (
+          <ProfileMenu
+            isOpen={isProfileMenuOpen}
+            onClose={() => setIsProfileMenuOpen(false)}
+            user={user}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+            onOpenDeveloperMode={() => setIsDeveloperModeOpen(true)}
+            isDarkMode={isDarkMode}
+            currentTheme={theme}
+            accentColor={accentColor}
+            adiEngine={adiEngine}
+            onLogout={() => {
+              setIsProfileMenuOpen(false);
+              logout();
+            }}
+          />
+        )}
+      </Suspense>
+      
+      {/* Context Menu for Adi Clone */}
+      <AnimatePresence>
+        {selectionMenu && (
+          <motion.div
+            data-adi-selection-menu="true"
+            initial={{ opacity: 0, scale: 0.9, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.9, y: 10 }}
+            transition={{ duration: 0.15 }}
+            className="fixed z-50 flex items-center shadow-lg"
+            style={{ left: selectionMenu.x, top: selectionMenu.y, transform: 'translate(-50%, -100%)' }}
+          >
+            <button
+              type="button"
+              data-adi-selection-menu="true"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setAdiCloneSelectedText(selectionMenu.text);
+                setSelectionMenu(null);
+                window.getSelection()?.removeAllRanges();
+              }}
+              className="px-4 py-2 bg-white text-gray-800 rounded-full shadow-[0_4px_20px_rgba(0,0,0,0.15)] font-medium text-sm border border-gray-100 flex items-center gap-2 hover:bg-gray-50 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <img src="/spark-logo.svg" alt="" className="w-4 h-4 object-contain shrink-0" />
+              <span>Ask to Adi Clone</span>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <Suspense fallback={null}>
+        {/* Adi Clone Popup */}
+        <AnimatePresence>
+          {adiCloneSelectedText && (
+            <AdiClonePopup 
+              selectedText={adiCloneSelectedText}
+              onClose={() => setAdiCloneSelectedText(null)}
+              onMergeInChat={(text) => {
+                handleSend(text);
+              }}
+              onMergeInNewChat={(text) => {
+                handleNewChat();
+                // use timeout to ensure new chat is setup
+                setTimeout(() => {
+                  handleSend(text);
+                }, 100);
+              }}
+            />
+          )}
+        </AnimatePresence>
+
+        {isBugReportsOpen && (
+          <BugReportsScreen
+            isOpen={isBugReportsOpen}
+            onClose={() => setIsBugReportsOpen(false)}
+          />
+        )}
+
+        {isPluginsOpen && (
+          <PluginsScreen
+            isOpen={isPluginsOpen}
+            onClose={() => {
+              setIsPluginsOpen(false);
+              fetchPluginsWithStatus(user?.uid).then(setPlugins).catch(console.warn);
+            }}
+            userId={user?.uid}
+          />
+        )}
+
+        {pendingPluginConfirmation && (
+          <PluginConfirmationModal
+            request={pendingPluginConfirmation}
+            onConfirm={pendingPluginConfirmation.onConfirm}
+            onCancel={pendingPluginConfirmation.onCancel}
+          />
+        )}
+
+        {isAuthModalOpen && (
+          <AuthModal
+            isOpen={isAuthModalOpen}
+            onClose={() => setIsAuthModalOpen(false)}
+            onSuccess={(signedUser) => {
+              setUser(signedUser);
+            }}
+          />
+        )}
+
+        {isQuizOpen && (
+          <QuizMasterModal
+            isOpen={isQuizOpen}
+            onClose={() => setIsQuizOpen(false)}
+            isDarkMode={isDarkMode}
+            defaultUserName={user?.displayName || "Student"}
+          />
+        )}
+
+        {isPersonaStudioOpen && (
+          <PersonaStudioModal
+            isOpen={isPersonaStudioOpen}
+            onClose={() => setIsPersonaStudioOpen(false)}
+            isDarkMode={isDarkMode}
+          />
+        )}
+
+        {/* Uploaded & Generated Files Workspace Explorer */}
+        {isUploadedFilesOpen && (
+          <UploadedFilesModal
+            isOpen={isUploadedFilesOpen}
+            onClose={() => setIsUploadedFilesOpen(false)}
+            session={activeSession || null}
+            onEnterCodex={() => setIsCodexMode(true)}
+            isDarkMode={isDarkMode}
+          />
+        )}
+
+        {/* Gallery Media Library Modal */}
+        {isGalleryOpen && (
+          <GalleryModal
+            isOpen={isGalleryOpen}
+            onClose={() => setIsGalleryOpen(false)}
+            sessions={sessions}
+            isDarkMode={isDarkMode}
+            onOpenSession={(id) => {
+              setActiveSessionId(id);
+              setIsGalleryOpen(false);
+            }}
+            onUseInChat={(imgUrl) => {
+              handleSend("Analyze and describe this creation:", [imgUrl]);
+              setIsGalleryOpen(false);
+            }}
+          />
+        )}
+
+        {/* Adi Multi-Agent, Automation, File/Data Lab, Memory & Dev Tools Hub */}
+        {isAgentsHubOpen && (
+          <AgentsAndToolsModal
+            isOpen={isAgentsHubOpen}
+            onClose={() => setIsAgentsHubOpen(false)}
+            isDarkMode={isDarkMode}
+          />
+        )}
+      </Suspense>
+
+      {/* Global Shortcut Notification Toast */}
+      <AnimatePresence>
+        {shortcutToast && (
+          <motion.div
+            initial={{ opacity: 0, y: 15, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 15, scale: 0.95 }}
+            className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[250] flex items-center gap-2 px-4 py-2 rounded-full bg-blue-600/90 text-white font-bold text-xs shadow-2xl backdrop-blur-md border border-white/20 pointer-events-none"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-blue-200" />
+            <span>{shortcutToast}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Rename Conversation Modal from Header Menu */}
+      <AnimatePresence>
+        {renameModalSession && (
+          <div className="fixed inset-0 z-[115] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white dark:bg-gray-800 rounded-3xl p-5 max-w-sm w-full shadow-2xl border border-gray-100 dark:border-gray-700"
+            >
+              <h3 className="text-base font-bold text-gray-800 dark:text-gray-100 mb-3">
+                Rename Conversation
+              </h3>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (renameModalSession && renameModalInput.trim()) {
+                    renameSession(renameModalSession.id, renameModalInput.trim());
+                  }
+                  setRenameModalSession(null);
+                  setRenameModalInput("");
+                }}
+                className="space-y-3.5"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={renameModalInput}
+                  onChange={(e) => setRenameModalInput(e.target.value)}
+                  placeholder="Enter new conversation title..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm text-gray-800 dark:text-gray-100 focus:outline-none focus:border-blue-500"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenameModalSession(null);
+                      setRenameModalInput("");
+                    }}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold text-gray-500 hover:text-gray-700 dark:text-gray-400"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Save
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Temporary Chat Settings Bottom Sheet / Modal matching Screenshot_20261104_193231_ChatGPT_98373b24.jpg */}
+      <AnimatePresence>
+        {isTempChatSettingsOpen && (
+          <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-4">
+            {/* Backdrop */}
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsTempChatSettingsOpen(false)}
+              className="absolute inset-0 bg-black/60 backdrop-blur-xs cursor-pointer"
+            />
+
+            {/* Bottom Sheet Box */}
+            <motion.div
+              initial={{ y: "100%", opacity: 0.5 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: "100%", opacity: 0 }}
+              transition={{ type: "spring", damping: 28, stiffness: 320 }}
+              className="relative w-full sm:max-w-md bg-white dark:bg-[#18181b] rounded-t-[32px] sm:rounded-3xl p-6 sm:p-7 shadow-2xl z-10 border-t sm:border border-gray-100 dark:border-zinc-800"
+            >
+              {/* Drag Handle Bar */}
+              <div className="w-10 h-1.5 bg-gray-300 dark:bg-zinc-700 rounded-full mx-auto mb-5" />
+
+              {/* Title */}
+              <h2 className="text-xl sm:text-2xl font-bold text-center text-gray-950 dark:text-white mb-6">
+                Temporary chat settings
+              </h2>
+
+              {/* Radio options container */}
+              <div className="space-y-4">
+                {/* Personalized option */}
+                <div
+                  onClick={() => setTempChatMode("personalized")}
+                  className="flex items-start gap-4 p-3 rounded-2xl cursor-pointer hover:bg-gray-50 dark:hover:bg-zinc-800/50 transition-colors select-none"
+                >
+                  <div
+                    className={`mt-0.5 w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                      tempChatMode === "personalized"
+                        ? "border-black dark:border-white"
+                        : "border-gray-400 dark:border-zinc-600"
+                    }`}
+                  >
+                    {tempChatMode === "personalized" && (
+                      <div className="w-2.5 h-2.5 rounded-full bg-black dark:bg-white" />
+                    )}
+                  </div>
+                  <div className="flex-1">
+                    <div className="font-semibold text-base text-gray-950 dark:text-white leading-tight">
+                      Personalized
+                    </div>
+                    <div className="text-sm text-gray-500 dark:text-gray-400 mt-1 leading-snug">
+                      This can use Memories, Plugins and custom Adi AI instructions.
+                    </div>
+                  </div>
+                </div>
+
+                {/* Unpersonalized option */}
+                <div
+                  onClick={() => setTempChatMode("unpersonalized")}
+                  className="flex items-start gap-4 p-3 rounded-2xl cursor-pointer hover:bg-gray-50 dark:hover:bg-zinc-800/50 transition-colors select-none"
+                >
+                  <div
+                    className={`mt-0.5 w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                      tempChatMode === "unpersonalized"
+                        ? "border-black dark:border-white"
+                        : "border-gray-400 dark:border-zinc-600"
+                    }`}
+                  >
+                    {tempChatMode === "unpersonalized" && (
+                      <div className="w-2.5 h-2.5 rounded-full bg-black dark:bg-white" />
+                    )}
+                  </div>
+                  <div className="flex-1">
+                    <div className="font-semibold text-base text-gray-950 dark:text-white leading-tight">
+                      Unpersonalized
+                    </div>
+                    <div className="text-sm text-gray-500 dark:text-gray-400 mt-1 leading-snug">
+                      This chat will not use Memories, Plugins and custom Adi AI instructions
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Done button */}
+              <button
+                type="button"
+                onClick={() => setIsTempChatSettingsOpen(false)}
+                className="w-full mt-6 py-3.5 px-4 bg-black dark:bg-white text-white dark:text-black font-semibold rounded-full hover:opacity-90 active:scale-[0.99] transition-all cursor-pointer text-base shadow-sm"
+              >
+                Done
+              </button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+    </div>
+    </>
+  );
+}
+
+function PromptCard({
+  icon,
+  title,
+  desc,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  desc: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className="p-3 bg-premium-sidebar border border-premium-border rounded-2xl text-left hover:bg-premium-surface transition-all group active:scale-[0.98] h-[100px] flex flex-col justify-start gap-2 w-full"
+    >
+      <div className="flex items-center gap-2">
+        {icon}
+        <span className="text-[12px] font-semibold text-premium-text">{title}</span>
+      </div>
+      <p className="text-[10px] leading-relaxed text-premium-text-dim transition-colors line-clamp-3">
+        {desc}
+      </p>
+    </button>
+  );
+}
