@@ -8,7 +8,8 @@ export type ApiEndpointPath =
   | "/api/v1/chat/completions"
   | "/api/v1/images/generations"
   | "/api/v1/audio/generations"
-  | "/api/v1/audio/transcriptions";
+  | "/api/v1/audio/transcriptions"
+  | "/api/3d/generate";
 
 export interface AdiAstraToolCapabilities {
   supportsNativeToolCalling: boolean;
@@ -31,7 +32,8 @@ export interface AdiAstraModelSpec {
     | "live"
     | "tts"
     | "stt"
-    | "imagen";
+    | "imagen"
+    | "3d";
   category: AdiAstraCategory;
   shortDescription: string;
   description: string;
@@ -103,7 +105,7 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     supportsDeepThinking: true,
     maxThinkingLevel: "HIGH",
     defaultThinkingLevel: "LOW",
-    providerModelId: "gemini-3.1-flash-lite",
+    providerModelId: "gemini-3.5-flash-lite",
   },
   {
     publicId: "adi-astra-1.8-lite",
@@ -127,7 +129,7 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     supportsDeepThinking: true,
     maxThinkingLevel: "HIGH",
     defaultThinkingLevel: "LOW",
-    providerModelId: "gemini-3.5-flash-lite",
+    providerModelId: "gemini-3.1-flash-lite",
   },
 
   // B. Adi Astra Flux — Smart and balanced reasoning
@@ -153,7 +155,7 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     supportsDeepThinking: true,
     maxThinkingLevel: "HIGH",
     defaultThinkingLevel: "MEDIUM",
-    providerModelId: "gemini-3-flash-preview",
+    providerModelId: "gemini-3.5-flash-lite",
   },
   {
     publicId: "adi-astra-2.5-flux",
@@ -201,7 +203,7 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     supportsDeepThinking: true,
     maxThinkingLevel: "HIGH",
     defaultThinkingLevel: "LOW",
-    providerModelId: "gemini-3.5-flash-lite",
+    providerModelId: "gemini-3-flash-preview",
   },
 
   // C. Adi Astra Pro — Deep reasoning
@@ -227,7 +229,7 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     supportsDeepThinking: true,
     maxThinkingLevel: "HIGH",
     defaultThinkingLevel: "HIGH",
-    providerModelId: "gemini-3-flash-preview",
+    providerModelId: "gemini-4-hydrogen",
   },
   {
     publicId: "adi-astra-3.1-pro",
@@ -251,7 +253,7 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     supportsDeepThinking: true,
     maxThinkingLevel: "XHIGH",
     defaultThinkingLevel: "HIGH",
-    providerModelId: "gemini-4-hydrogen",
+    providerModelId: "gemini-3.5-flash-lite",
   },
 
   // D. Adi Astra Ultra — Coming Soon
@@ -465,6 +467,30 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     maxThinkingLevel: "LOW",
     defaultThinkingLevel: "LOW",
   },
+  {
+    publicId: "adi-astra-3d-ultra",
+    displayName: "Adi Astra 3D Ultra",
+    family: "3d",
+    category: "specialized",
+    shortDescription: "Gemini Multi-Tool AI 3D Creation Engine — Local Procedural, Blender bpy & Cloud 3D",
+    description:
+      "Dedicated Gemini-powered multi-tool AI 3D creation engine developed by Adi Studios orchestrating Astra 3D Planner, Procedural Generator, Geometry Builder, AST-sandboxed Blender Generator, Texture Studio, Mesh Inspector & Repair, Export Studio, plus optional fal.ai and Tripo cloud synthesis.",
+    capabilities: [
+      "Gemini multi-tool planning, inspection & 3-pass auto-repair",
+      "Local $0 Procedural, CAD Geometry & Blender bpy synthesis",
+      "Procedural PBR textures, UV mapping & GLB/GLTF/OBJ/STL export",
+      "Optional fal.ai & Tripo cloud Image-to-3D, Multi-view & Enhancement",
+    ],
+    availability: "available",
+    isSelectableInChat: false,
+    isAvailableInApi: false,
+    isMediaApiAvailable: true,
+    apiEndpoints: ["/api/3d/generate"],
+    statusBadge: "Available",
+    supportsDeepThinking: true,
+    maxThinkingLevel: "HIGH",
+    defaultThinkingLevel: "MEDIUM",
+  },
 ];
 
 export interface AdiAstraChatFamilyOption {
@@ -550,6 +576,15 @@ export function getAdiAstraToolCapabilities(spec: AdiAstraModelSpec): AdiAstraTo
         supportsWebSearch: false,
         supportsVision: true,
         toolCallingNote: "Specialized visual inspection capability; tool orchestration is handled by paired chat models.",
+      };
+    case "3d":
+      return {
+        supportsNativeToolCalling: true,
+        supportsParallelToolCalls: true,
+        supportsAgentToolLoop: true,
+        supportsWebSearch: false,
+        supportsVision: true,
+        toolCallingNote: "Dedicated Gemini-orchestrated Multi-Tool 3D Engine (Planner, Procedural, Geometry Builder, Blender bpy, Texture Studio, Mesh Inspector & Repair, Export Studio, plus fal.ai / Tripo cloud).",
       };
     case "voice":
     case "tts":

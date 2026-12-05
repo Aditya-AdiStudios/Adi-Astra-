@@ -7,6 +7,7 @@ import {
   getAdiAstraModelByPublicId,
   getGatewayCallableModels,
 } from "../config/adiAstraRegistry.ts";
+import { getPersistentDataDir } from "./storage/persistentStore.ts";
 
 export type ApiKeyStatus = "active" | "revoked" | "expired";
 export type UsageGranularity = "daily" | "weekly" | "monthly";
@@ -124,7 +125,7 @@ let lastSchemaProbeAt = 0;
 let legacyMigrationPromise: Promise<void> | null = null;
 let kvToDedicatedMigrationDone = false;
 
-const LOCAL_API_KEY_STORE_DIR = path.resolve(process.cwd(), ".adi_api_keys");
+const LOCAL_API_KEY_STORE_DIR = path.resolve(getPersistentDataDir(), ".adi_api_keys");
 const LOCAL_API_KEY_STORE_FILE = path.join(LOCAL_API_KEY_STORE_DIR, "store.json");
 
 interface LocalApiKeyStoreData {

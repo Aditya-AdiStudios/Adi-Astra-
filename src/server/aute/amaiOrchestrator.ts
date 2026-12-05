@@ -126,6 +126,13 @@ function getServerGeminiKey(): string {
   return (process.env.ADI_GEMINI_API_KEY || process.env.GEMINI_API_KEY || "").trim();
 }
 
+const AMAI_GEMINI_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash",
+];
+
 export interface AmaiRunParams {
   objective: string;
   history?: Array<{ role: "user" | "assistant"; content: string }>;
@@ -375,11 +382,16 @@ export class AmaiSupervisorOrchestrator {
     parts.push({
       text: `You are the Adi Vision Agent. Extract all visible text (OCR), UI elements, tables, numbers, or defects relevant to: ${params.objective}`,
     });
-    const res = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: [{ role: "user", parts }],
-    });
-    return String(res?.text || "Vision analysis completed with empty output.");
+    for (const model of AMAI_GEMINI_MODELS) {
+      try {
+        const res = await ai.models.generateContent({
+          model,
+          contents: [{ role: "user", parts }],
+        });
+        if (res?.text) return String(res.text);
+      } catch {}
+    }
+    return "Vision analysis completed with empty output.";
   }
 
   private async runSingleSpecialist(params: {
@@ -533,14 +545,21 @@ ${upstreamStr ? `\nUpstream Specialist Outputs:\n${upstreamStr}` : ""}`,
       let specialistText = "";
       for (let step = 0; step < spec.maxSteps; step++) {
         if (ctx.signal?.aborted) break;
-        const response = await ai.models.generateContent({
-          model: "gemini-2.5-flash",
-          contents,
-          config: {
-            systemInstruction,
-            tools: [{ functionDeclarations: declarations as any }],
-          },
-        });
+        let response: any = null;
+        for (const model of AMAI_GEMINI_MODELS) {
+          try {
+            response = await ai.models.generateContent({
+              model,
+              contents,
+              config: {
+                systemInstruction,
+                tools: [{ functionDeclarations: declarations as any }],
+              },
+            });
+            break;
+          } catch {}
+        }
+        if (!response) break;
 
         const parts = response?.candidates?.[0]?.content?.parts || [];
         const fnCalls = parts.filter((p: any) => p.functionCall);
@@ -753,16 +772,18 @@ ${upstreamStr ? `\nUpstream Specialist Outputs:\n${upstreamStr}` : ""}`,
       .join("\n\n");
 
     if (apiKey && !pendingConfirmation) {
-      try {
-        const ai = new GoogleGenAI({ apiKey });
-        const stream = await ai.models.generateContentStream({
-          model: "gemini-2.5-flash",
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  text: `Synthesize a single, clear, helpful, well-structured response for the user based strictly on these verified specialist agent outputs. Do NOT mention missing tools as succeeded; accurately note any blocked confirmations or missing credentials.
+      const ai = new GoogleGenAI({ apiKey });
+      for (const model of AMAI_GEMINI_MODELS) {
+        if (params.ctx.signal?.aborted || finalText) break;
+        try {
+          const stream = await ai.models.generateContentStream({
+            model,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    text: `Synthesize a single, clear, helpful, well-structured response for the user based strictly on these verified specialist agent outputs. Do NOT mention missing tools as succeeded; accurately note any blocked confirmations or missing credentials.
 
 User Objective: ${params.objective}
 
@@ -770,20 +791,22 @@ Specialist Outputs:
 ${synthesisPayload}
 
 ${conflictsDetected.length > 0 ? `Conflicts Detected:\n${conflictsDetected.join("\n")}` : ""}`,
-                },
-              ],
-            },
-          ],
-        });
-        for await (const chunk of stream) {
-          if (params.ctx.signal?.aborted) break;
-          const piece = chunk?.text || "";
-          if (piece) {
-            finalText += piece;
-            params.onTextDelta?.(piece);
+                  },
+                ],
+              },
+            ],
+          });
+          for await (const chunk of stream) {
+            if (params.ctx.signal?.aborted) break;
+            const piece = chunk?.text || "";
+            if (piece) {
+              finalText += piece;
+              params.onTextDelta?.(piece);
+            }
           }
-        }
-      } catch {}
+          if (finalText) break;
+        } catch {}
+      }
     }
 
     if (!finalText) {

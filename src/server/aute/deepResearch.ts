@@ -71,23 +71,32 @@ function decomposeSubtopicsDeterministically(topic: string): string[] {
   ];
 }
 
+const RESEARCH_GEMINI_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash",
+];
+
 async function planSubtopics(topic: string): Promise<string[]> {
   const fallback = decomposeSubtopicsDeterministically(topic);
   const ai = getResearchGeminiClient();
   if (!ai) return fallback;
 
-  try {
-    const res = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: `Break this research objective into 3 to 4 distinct, web-searchable subtopic queries. Return ONLY a JSON array of strings.\nObjective: ${topic}`,
-      config: { responseMimeType: "application/json" },
-    });
-    const text = res.text || "";
-    const parsed = JSON.parse(text);
-    if (Array.isArray(parsed) && parsed.length >= 2) {
-      return parsed.map((x) => String(x).trim()).filter(Boolean).slice(0, 4);
-    }
-  } catch {}
+  for (const model of RESEARCH_GEMINI_MODELS) {
+    try {
+      const res = await ai.models.generateContent({
+        model,
+        contents: `Break this research objective into 3 to 4 distinct, web-searchable subtopic queries. Return ONLY a JSON array of strings.\nObjective: ${topic}`,
+        config: { responseMimeType: "application/json" },
+      });
+      const text = res.text || "";
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed) && parsed.length >= 2) {
+        return parsed.map((x) => String(x).trim()).filter(Boolean).slice(0, 4);
+      }
+    } catch {}
+  }
   return fallback;
 }
 
@@ -179,15 +188,17 @@ async function synthesizeResearchReport(params: {
     `</untrusted_external_data>`,
   ].join("\n");
 
-  try {
-    const res = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: prompt,
-    });
-    const text = res.text?.trim();
-    if (text && text.length > 200) return text;
-  } catch (err) {
-    console.warn("[DeepResearch] Synthesis fallback due to Gemini error:", err);
+  for (const model of RESEARCH_GEMINI_MODELS) {
+    try {
+      const res = await ai.models.generateContent({
+        model,
+        contents: prompt,
+      });
+      const text = res.text?.trim();
+      if (text && text.length > 200) return text;
+    } catch (err) {
+      console.warn(`[DeepResearch] Model ${model} fallback:`, err);
+    }
   }
   return buildFallbackResearchReport(params);
 }

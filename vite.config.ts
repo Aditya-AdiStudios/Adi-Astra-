@@ -60,10 +60,7 @@ export default defineConfig(({mode}) => {
           'logo.svg',
           'spark-logo.svg',
           'Codex.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
+          'Astra icon.jpeg',
         ],
         manifest: {
           id: '/',
@@ -78,21 +75,15 @@ export default defineConfig(({mode}) => {
           scope: '/',
           icons: [
             {
-              src: '/pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
+              src: '/Astra%20icon.jpeg',
+              sizes: '1024x1024',
+              type: 'image/jpeg',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
+              src: '/Astra%20icon.jpeg',
+              sizes: '1024x1024',
+              type: 'image/jpeg',
               purpose: 'maskable',
             },
             {
@@ -104,7 +95,7 @@ export default defineConfig(({mode}) => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2}'],
           globIgnores: ['**/version.json'],
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           cleanupOutdatedCaches: true,
@@ -186,9 +177,7 @@ export default defineConfig(({mode}) => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
-          navigateFallback: 'index.html',
+          enabled: false,
         },
       }),
     ],

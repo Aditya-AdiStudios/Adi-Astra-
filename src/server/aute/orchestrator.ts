@@ -106,20 +106,23 @@ function resolveGeminiProviderModel(requestedModel?: string, discoveryIntents: s
 }
 
 function normalizeUpstreamGeminiModel(m: string): string {
-  if (!m) return "gemini-2.5-flash";
+  if (!m) return "gemini-3.5-flash-lite";
   const lower = m.toLowerCase();
-  if (
-    lower.includes("gemini-3.5") ||
-    lower.includes("gemini-3.6") ||
-    lower.includes("gemini-3.7") ||
-    lower.includes("gemini-3.8") ||
-    lower.includes("gemini-3.1-flash-lite") ||
-    lower.includes("gemini-4-hydrogen")
-  ) {
-    if (lower.includes("pro") || lower.includes("hydrogen")) return "gemini-2.5-pro";
-    return "gemini-2.5-flash";
+  if (lower.includes("gemini-3.6") || lower.includes("gemini-3.7") || lower.includes("gemini-3.8")) {
+    return lower.includes("pro") ? "gemini-4-hydrogen" : "gemini-3.5-flash-lite";
   }
   return m;
+}
+
+function getAuteFallbackChain(primary: string): string[] {
+  const candidates = [
+    primary,
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-flash",
+  ];
+  return Array.from(new Set(candidates.filter(Boolean)));
 }
 
 export class AuteOrchestrator {
@@ -414,14 +417,33 @@ export class AuteOrchestrator {
       }
 
       const iteration = ctxMgr.incrementIteration();
-      const response = await ai.models.generateContent({
-        model: modelChoice.providerModel,
-        contents,
-        config: {
-          systemInstruction: systemPrompt,
-          ...(toolsConfig ? { tools: toolsConfig } : {}),
-        },
-      });
+      const modelCandidates = getAuteFallbackChain(modelChoice.providerModel);
+      let response: any = null;
+      let lastModelErr: any = null;
+      for (const candModel of modelCandidates) {
+        if (params.ctx.signal?.aborted) break;
+        try {
+          response = await Promise.race([
+            ai.models.generateContent({
+              model: candModel,
+              contents,
+              config: {
+                systemInstruction: systemPrompt,
+                ...(toolsConfig ? { tools: toolsConfig } : {}),
+              },
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`AUTE model timeout (${candModel})`)), 18_000)
+            ),
+          ]);
+          break;
+        } catch (mErr: any) {
+          lastModelErr = mErr;
+        }
+      }
+      if (!response) {
+        throw lastModelErr || new Error("All AUTE Gemini models failed to respond.");
+      }
 
       const rawModelContent = geminiToolAdapter.extractRawModelContent(response);
       const calls: AuteToolCall[] = geminiToolAdapter.extractToolCalls(response);

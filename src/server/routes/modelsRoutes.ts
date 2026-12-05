@@ -1,0 +1,116 @@
+import { Router } from "express";
+import {
+  ADI_ASTRA_MODELS,
+  getPublicAdiAstraModels,
+  getUpcomingAdiAstraModels,
+} from "../../config/adiAstraRegistry.ts";
+import { adiAstraRuntimeAvailability, getAI } from "../core/aiClients.ts";
+
+export function createModelsRoutes(): Router {
+  const router = Router();
+
+  router.get("/api/models", (_req, res) => {
+    const allPublic = getPublicAdiAstraModels().map((m) => {
+      const cached = adiAstraRuntimeAvailability.get(m.publicId);
+      const effectiveAvailability =
+        m.availability === "coming_soon"
+          ? "coming_soon"
+          : cached && !cached.available && cached.statusCode === 404
+          ? "unavailable"
+          : m.availability;
+      return {
+        ...m,
+        availability: effectiveAvailability,
+        isAvailableInApi: m.isAvailableInApi && effectiveAvailability === "available",
+        statusBadge:
+          effectiveAvailability === "coming_soon"
+            ? "Coming Soon"
+            : effectiveAvailability === "available"
+            ? "Available"
+            : "Unavailable",
+      };
+    });
+
+    res.json({
+      object: "adi_model_catalog",
+      architecture:
+        "Adi Studios Combined Architecture (Adi Astra orchestration, reasoning, safety, tools & UI integrated with underlying foundation infrastructure)",
+      totalModels: allPublic.length,
+      models: allPublic,
+      apiModels: allPublic.filter((m) => m.isAvailableInApi),
+      upcomingModels: getUpcomingAdiAstraModels(),
+    });
+  });
+
+  router.get("/api/models/health", async (_req, res) => {
+    const coreChatSpecs = ADI_ASTRA_MODELS.filter((m) => m.category === "chat" && Boolean(m.providerModelId));
+
+    const results = await Promise.all(
+      coreChatSpecs.map(async (spec) => {
+        const start = Date.now();
+        try {
+          const probeRes: any = await Promise.race([
+            getAI().models.generateContent({
+              model: spec.providerModelId!,
+              contents: "Reply with OK.",
+              config: { maxOutputTokens: 8 },
+            }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("Health probe timeout (10s)")), 10000)),
+          ]);
+          const latencyMs = Date.now() - start;
+          const ok = Boolean(probeRes);
+          adiAstraRuntimeAvailability.set(spec.publicId, {
+            available: ok,
+            latencyMs,
+            statusCode: 200,
+            checkedAt: Date.now(),
+          });
+          return {
+            publicId: spec.publicId,
+            displayName: spec.displayName,
+            family: spec.family,
+            available: ok,
+            latencyMs,
+            statusCode: 200,
+          };
+        } catch (err: any) {
+          const latencyMs = Date.now() - start;
+          const msg = typeof err?.message === "string" ? err.message : String(err || "");
+          const statusCode =
+            err?.status === 404 || msg.includes("404") || msg.includes("NOT_FOUND")
+              ? 404
+              : err?.status === 503 || msg.includes("503") || msg.includes("UNAVAILABLE")
+              ? 503
+              : err?.status === 429 || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")
+              ? 429
+              : 500;
+          adiAstraRuntimeAvailability.set(spec.publicId, {
+            available: false,
+            latencyMs,
+            statusCode,
+            message: msg.slice(0, 140),
+            checkedAt: Date.now(),
+          });
+          return {
+            publicId: spec.publicId,
+            displayName: spec.displayName,
+            family: spec.family,
+            available: false,
+            latencyMs,
+            statusCode,
+            transient: statusCode === 429 || statusCode === 503 || msg.includes("Timeout"),
+          };
+        }
+      })
+    );
+
+    res.json({
+      checkedAt: new Date().toISOString(),
+      availableCount: results.filter((r) => r.available).length,
+      totalProbed: results.length,
+      models: results,
+    });
+  });
+
+  return router;
+}

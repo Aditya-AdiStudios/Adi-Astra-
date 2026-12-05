@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
@@ -45,6 +46,9 @@ export function getPersistentDataDir(): string {
   const custom = (process.env.ADI_PERSISTENT_DATA_DIR || "").trim();
   if (custom) {
     return path.resolve(custom);
+  }
+  if (process.env.VERCEL === "1" || process.env.VERCEL_ENV) {
+    return path.join(os.tmpdir(), "adi-store");
   }
   return process.cwd();
 }

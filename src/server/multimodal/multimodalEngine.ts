@@ -5,10 +5,13 @@ import crypto from "crypto";
 import { execFile, spawnSync } from "child_process";
 import { promisify } from "util";
 import { GoogleGenAI } from "@google/genai";
+import { getPersistentDataDir } from "../storage/persistentStore.ts";
 
 const execFileAsync = promisify(execFile);
 
-const MEDIA_VAULT_DIR = path.resolve(process.cwd(), ".adi_user_media");
+const MEDIA_VAULT_DIR = (process.env.ADI_MEDIA_DIR || "").trim()
+  ? path.resolve(process.env.ADI_MEDIA_DIR!.trim())
+  : path.resolve(getPersistentDataDir(), ".adi_user_media");
 
 function getMediaSigningSecret(): string {
   const envSecret = String(

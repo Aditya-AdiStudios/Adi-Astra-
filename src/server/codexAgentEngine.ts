@@ -30,30 +30,70 @@ import { resolveAdiAstraPublicByProviderModel } from "../config/adiAstraRegistry
 import { extractVideoFramesFfmpeg } from "./multimodal/multimodalEngine.ts";
 
 // Per-(model, keyLabel) cooldown map so 429 quota/overload failures skip straight to healthy models
-const codexModelKeyCooldowns = new Map<string, number>();
+interface CodexCooldownEntry {
+  until: number;
+  hardQuota: boolean;
+}
+const codexModelKeyCooldowns = new Map<string, CodexCooldownEntry>();
 
 function getCooldownKey(model: string, keyLabel: string): string {
   return `${model}::${keyLabel}`;
 }
 
-function isCodexTargetInCooldown(model: string, keyLabel: string): boolean {
+function isCodexTargetInCooldown(model: string, keyLabel: string, ignoreTransient = false): boolean {
   const key = getCooldownKey(model, keyLabel);
-  const until = codexModelKeyCooldowns.get(key);
-  if (!until) return false;
-  if (Date.now() >= until) {
+  const entry = codexModelKeyCooldowns.get(key);
+  if (!entry) return false;
+  if (Date.now() >= entry.until) {
     codexModelKeyCooldowns.delete(key);
+    return false;
+  }
+  if (ignoreTransient && !entry.hardQuota) {
     return false;
   }
   return true;
 }
 
-function markCodexTargetCooldown(model: string, keyLabel: string, durationMs: number): void {
+function markCodexTargetCooldown(
+  model: string,
+  keyLabel: string,
+  durationMs: number,
+  hardQuota = false
+): void {
   const key = getCooldownKey(model, keyLabel);
   const until = Date.now() + Math.max(5000, durationMs);
-  const existing = codexModelKeyCooldowns.get(key) || 0;
-  if (until > existing) {
-    codexModelKeyCooldowns.set(key, until);
+  const existing = codexModelKeyCooldowns.get(key);
+  if (!existing || until > existing.until || (hardQuota && !existing.hardQuota)) {
+    codexModelKeyCooldowns.set(key, {
+      until: Math.max(existing?.until || 0, until),
+      hardQuota: Boolean(existing?.hardQuota || hardQuota),
+    });
   }
+}
+
+function summarizeCodexUpstreamError(rawErr: string): string {
+  const msg = String(rawErr || "").replace(/\s+/g, " ").trim();
+  if (!msg) return "Model unavailable";
+  if (/timed out/i.test(msg)) {
+    const match = msg.match(/timed out[^.]{0,60}/i);
+    return match ? match[0] : "Request timed out";
+  }
+  if (/\b503\b|UNAVAILABLE|high demand|overloaded/i.test(msg)) {
+    return "503 High Demand";
+  }
+  if (/\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+    return /limit:\s*0\b/i.test(msg) ? "429 Quota Limit 0" : "429 Rate Limit";
+  }
+  if (/\b404\b|NOT_FOUND/i.test(msg)) {
+    return "404 Model Not Found";
+  }
+  if (/\b403\b|PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+    return "403 Auth/Permission Error";
+  }
+  if (/\b400\b|INVALID_ARGUMENT/i.test(msg)) {
+    return msg.slice(0, 120);
+  }
+  return msg.slice(0, 120);
 }
 
 function parseRetryDelayMs(errMsg: string, defaultMs: number): number {
@@ -103,7 +143,11 @@ function resolveThinkingLevel(
 ): ThinkingLevel | undefined {
   if (!level || level === "none") return undefined;
   const isGemini4 = modelId.startsWith("gemini-4");
-  if (level === "low") return ThinkingLevel.LOW;
+  const is31FlashLite = modelId === "gemini-3.1-flash-lite";
+  if (level === "low") {
+    // Per Gemini API guide, gemini-3.1-flash-lite uses MINIMAL as its fast low-latency default
+    return is31FlashLite ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+  }
   if (level === "medium") return ThinkingLevel.MEDIUM;
   if (level === "very_high") {
     return isGemini4 ? ThinkingLevel.XHIGH : ThinkingLevel.HIGH;
@@ -133,33 +177,26 @@ function buildModelCandidates(modelNameRaw?: string): {
   const info = CODEX_MODEL_MAPPINGS[canonical];
 
   const extraChain: ModelAttemptTarget[] = [];
-  if (info.family === "codex") {
+  if (info.family === "codex" || info.family === "flux") {
     extraChain.push(
-      { model: "gemini-3-flash-preview", thinking: "medium" },
       { model: "gemini-3.5-flash-lite", thinking: "low" },
       { model: "gemini-3.1-flash-lite", thinking: "low" },
-      { model: "gemini-4-hydrogen", thinking: "low" }
-    );
-  } else if (info.family === "flux") {
-    extraChain.push(
-      { model: "gemini-3-flash-preview", thinking: "medium" },
-      { model: "gemini-3.5-flash-lite", thinking: "low" },
-      { model: "gemini-3.1-flash-lite", thinking: "low" },
-      { model: "gemini-4-hydrogen", thinking: "low" }
+      { model: "gemini-4-hydrogen", thinking: "low" },
+      { model: "gemini-3-flash-preview", thinking: "low" }
     );
   } else if (info.family === "pro") {
     extraChain.push(
-      { model: "gemini-3-flash-preview", thinking: "medium" },
-      { model: "gemini-4-hydrogen", thinking: "low" },
       { model: "gemini-3.5-flash-lite", thinking: "low" },
-      { model: "gemini-3.1-flash-lite", thinking: "low" }
+      { model: "gemini-4-hydrogen", thinking: "low" },
+      { model: "gemini-3.1-flash-lite", thinking: "low" },
+      { model: "gemini-3-flash-preview", thinking: "low" }
     );
   } else {
     extraChain.push(
       { model: "gemini-3.5-flash-lite", thinking: "low" },
       { model: "gemini-3.1-flash-lite", thinking: "low" },
-      { model: "gemini-3-flash-preview", thinking: "low" },
-      { model: "gemini-4-hydrogen", thinking: "low" }
+      { model: "gemini-4-hydrogen", thinking: "low" },
+      { model: "gemini-3-flash-preview", thinking: "low" }
     );
   }
 
@@ -748,40 +785,33 @@ async function generateTurnWithFallback({
 }): Promise<{ response: any; modelUsed: string; targetIndex: number; thoughtSummary: string }> {
   let lastErr: any = null;
 
-  // Order targets dynamically per turn: healthy targets (at least 1 non-cooled-down key) first, preserving priority order
-  const orderedIndices = targets
-    .map((t, idx) => ({
-      idx,
-      hasHealthyKey: keyPool.some((k) => !isCodexTargetInCooldown(t.model, k.label)),
-    }))
-    .sort((a, b) => Number(b.hasHealthyKey) - Number(a.hasHealthyKey) || a.idx - b.idx)
-    .map((x) => x.idx);
-
-  for (let ordPos = 0; ordPos < orderedIndices.length; ordPos++) {
-    if (signal?.aborted) {
-      throw new Error("Agent cancelled by user");
-    }
-
-    const i = orderedIndices[ordPos];
-    const target = targets[i];
+  const attemptTargetModel = async (
+    target: ModelAttemptTarget,
+    targetIndex: number,
+    hasRemainingTargets: boolean,
+    ignoreTransientCooldown: boolean,
+    forceFastMode: boolean
+  ): Promise<{ response: any; modelUsed: string; targetIndex: number; thoughtSummary: string } | null> => {
     const isGemini4 = target.model.startsWith("gemini-4");
     const isVerifiedFast = VERIFIED_FAST_CODEX_MODELS.has(target.model);
-    const hasRemainingTargets = ordPos + 1 < orderedIndices.length;
-    let effectiveThinking = adjustTurnThinking(target.thinking, target.model, turn, elapsedMs, {
-      canonical,
-      mode,
-      taskProfile,
-      isRepairTurn,
-    });
+    let effectiveThinking = forceFastMode
+      ? ("low" as const)
+      : adjustTurnThinking(target.thinking, target.model, turn, elapsedMs, {
+          canonical,
+          mode,
+          taskProfile,
+          isRepairTurn,
+        });
 
-    // Skip keys currently in cooldown for this model unless none are healthy
-    const healthyKeys = keyPool.filter((k) => !isCodexTargetInCooldown(target.model, k.label));
+    const healthyKeys = keyPool.filter((k) => !isCodexTargetInCooldown(target.model, k.label, ignoreTransientCooldown));
     if (healthyKeys.length === 0) {
-      continue;
+      return null;
     }
 
     let includeThinking = true;
-    let includeThoughtStream = true;
+    let includeThoughtStream =
+      !forceFastMode &&
+      (effectiveThinking === "medium" || effectiveThinking === "high" || effectiveThinking === "very_high");
     let includeMaxOutput = !isGemini4;
     let keyOffset = 0;
     const maxAttemptsForTarget = Math.min(3, 1 + healthyKeys.length);
@@ -792,7 +822,7 @@ async function generateTurnWithFallback({
       }
 
       const activeKey = healthyKeys[keyOffset % healthyKeys.length];
-      if (isCodexTargetInCooldown(target.model, activeKey.label)) {
+      if (!ignoreTransientCooldown && isCodexTargetInCooldown(target.model, activeKey.label)) {
         keyOffset++;
         continue;
       }
@@ -820,23 +850,31 @@ async function generateTurnWithFallback({
       }
 
       // Google AI Studio-like responsive deadlines:
-      // - Cut unverified/dead aliases fast (7s) and secondary models at 16s
-      // - Give proven primary models (3-flash-preview / 3.5-flash-lite) 35s for first packet
-      //   so long 400+ line functionCall JSON payloads finish without aborting mid-buffer.
-      const isPrimaryFast =
-        target.model === "gemini-3.5-flash-lite" || target.model === "gemini-3-flash-preview";
+      // - Fast Lite targets (`3.5-flash-lite`, `3.1-flash-lite`) get 24s first-packet room
+      // - `gemini-4-hydrogen` gets 22s when fallbacks remain, 30s if last
+      // - `gemini-3-flash-preview` fails over in 18s when remaining targets exist (preventing 35s stalls)
+      const isLiteModel =
+        target.model === "gemini-3.5-flash-lite" || target.model === "gemini-3.1-flash-lite";
       const firstPacketDeadlineMs = !isVerifiedFast && hasRemainingTargets
         ? 7000
-        : isPrimaryFast
-        ? 35000
+        : isLiteModel
+        ? 24000
+        : isGemini4
+        ? hasRemainingTargets
+          ? 22000
+          : 30000
+        : target.model === "gemini-3-flash-preview"
+        ? hasRemainingTargets
+          ? 18000
+          : 28000
         : hasRemainingTargets
-        ? 16000
+        ? 18000
         : 28000;
       const activeThinkPayloadDeadlineMs = !isVerifiedFast && hasRemainingTargets
         ? 12000
-        : isPrimaryFast
-        ? 55000
-        : 40000;
+        : isLiteModel
+        ? 45000
+        : 48000;
       const chunkInactivityMs = 45000;
       const maxStreamTurnMs = 140000;
 
@@ -1007,8 +1045,8 @@ async function generateTurnWithFallback({
           const rawThoughts = thoughtSegments.join("").trim();
           const thoughtSummary =
             rawThoughts.length > 1400 ? `${rawThoughts.slice(0, 1400)}...` : rawThoughts;
-          const modelUsed = formatPublicCodexModelUsed(canonical, publicId, family, target.model, i);
-          return { response: syntheticResponse, modelUsed, targetIndex: i, thoughtSummary };
+          const modelUsed = formatPublicCodexModelUsed(canonical, publicId, family, target.model, targetIndex);
+          return { response: syntheticResponse, modelUsed, targetIndex, thoughtSummary };
         }
 
         throw new Error(`Model ${target.model} returned an empty response.`);
@@ -1017,21 +1055,20 @@ async function generateTurnWithFallback({
         lastErr = synthesizedErr;
         if (signal?.aborted) throw new Error("Agent cancelled by user");
         const errMsg = synthesizedErr?.message || String(synthesizedErr);
-        console.warn(
-          `[CodexAgent] Model ${target.model} (${activeKey.label}, thinking=${effectiveThinking}) attempt ${retry + 1} failed:`,
-          errMsg.slice(0, 260)
+        console.log(
+          `[CodexAgent] Attempt ${retry + 1} for ${target.model} (${activeKey.label}, thinking=${effectiveThinking}): ${summarizeCodexUpstreamError(errMsg)}`
         );
 
         if (isQuotaOrAuthError(errMsg)) {
           if (/limit:\s*0\b/i.test(errMsg)) {
             // Free-tier limit: 0 is hard disabled across keys; cool down for 12h and move on immediately
             for (const k of keyPool) {
-              markCodexTargetCooldown(target.model, k.label, 43200000);
+              markCodexTargetCooldown(target.model, k.label, 43200000, true);
             }
             break;
           }
           const cooldownMs = parseRetryDelayMs(errMsg, 55000);
-          markCodexTargetCooldown(target.model, activeKey.label, cooldownMs);
+          markCodexTargetCooldown(target.model, activeKey.label, cooldownMs, false);
           if (keyOffset + 1 < healthyKeys.length) {
             keyOffset++;
             continue;
@@ -1055,7 +1092,7 @@ async function generateTurnWithFallback({
 
         if (isModelNotFoundError(errMsg)) {
           for (const k of keyPool) {
-            markCodexTargetCooldown(target.model, k.label, 600000);
+            markCodexTargetCooldown(target.model, k.label, 600000, true);
           }
           break;
         }
@@ -1067,20 +1104,21 @@ async function generateTurnWithFallback({
             retry + 1 < maxAttemptsForTarget &&
             isVerifiedFast &&
             !hasRemainingTargets &&
-            (effectiveThinking === "very_high" || effectiveThinking === "high")
+            (effectiveThinking === "very_high" || effectiveThinking === "high" || effectiveThinking === "medium")
           ) {
             effectiveThinking = stepDownThinking(effectiveThinking);
+            includeThoughtStream = false;
             continue;
           }
           // Cool down slow/stalling target so healthy fast model runs immediately
-          markCodexTargetCooldown(target.model, activeKey.label, 45000);
+          markCodexTargetCooldown(target.model, activeKey.label, 45000, false);
           break;
         }
 
         if (isTransientUpstreamError(errMsg)) {
-          // Cool down 503/high-demand model for 60s across keys and fail over immediately instead of retrying 3x
+          // Cool down 503/high-demand model for 35s across keys and fail over immediately
           for (const k of keyPool) {
-            markCodexTargetCooldown(target.model, k.label, 60000);
+            markCodexTargetCooldown(target.model, k.label, 35000, false);
           }
           break;
         }
@@ -1093,12 +1131,82 @@ async function generateTurnWithFallback({
       }
     }
 
+    return null;
+  };
+
+  // Order targets dynamically per turn: healthy targets (at least 1 non-cooled-down key) first, preserving priority order
+  const orderedIndices = targets
+    .map((t, idx) => ({
+      idx,
+      hasHealthyKey: keyPool.some((k) => !isCodexTargetInCooldown(t.model, k.label)),
+    }))
+    .sort((a, b) => Number(b.hasHealthyKey) - Number(a.hasHealthyKey) || a.idx - b.idx)
+    .map((x) => x.idx);
+
+  for (let ordPos = 0; ordPos < orderedIndices.length; ordPos++) {
+    if (signal?.aborted) {
+      throw new Error("Agent cancelled by user");
+    }
+
+    const i = orderedIndices[ordPos];
+    const target = targets[i];
+    const hasRemainingTargets = ordPos + 1 < orderedIndices.length;
+    const result = await attemptTargetModel(target, i, hasRemainingTargets, false, false);
+    if (result) {
+      return result;
+    }
+
     if (ordPos + 1 < orderedIndices.length) {
       const nextTarget = targets[orderedIndices[ordPos + 1]];
       onFallback?.(target.model, nextTarget.model, lastErr?.message || "Model unavailable");
     }
   }
 
+  // Compact jittered rescue pass for transient 503 high-demand waves / timeouts
+  const lastErrMsg = String(lastErr?.message || "");
+  if (!signal?.aborted && (isTransientUpstreamError(lastErrMsg) || /timed out|timeout|aborted/i.test(lastErrMsg))) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1200);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true }
+      );
+    });
+    if (signal?.aborted) {
+      throw new Error("Agent cancelled by user");
+    }
+
+    const rescueModels: ModelAttemptTarget[] = [
+      { model: "gemini-3.5-flash-lite", thinking: "low" },
+      { model: "gemini-3.1-flash-lite", thinking: "low" },
+      { model: "gemini-4-hydrogen", thinking: "low" },
+    ];
+    for (let rIdx = 0; rIdx < rescueModels.length; rIdx++) {
+      if (signal?.aborted) throw new Error("Agent cancelled by user");
+      const rTarget = rescueModels[rIdx];
+      const mappedIdx = Math.max(
+        0,
+        targets.findIndex((t) => t.model === rTarget.model)
+      );
+      const rescued = await attemptTargetModel(
+        rTarget,
+        mappedIdx,
+        rIdx + 1 < rescueModels.length,
+        true,
+        true
+      );
+      if (rescued) {
+        return rescued;
+      }
+    }
+  }
+
+  const finalErrSummary = summarizeCodexUpstreamError(lastErrMsg || "All configured Gemini coding models failed.");
+  console.error(`[CodexAgent] All model attempts exhausted: ${finalErrSummary}`);
   throw new Error(lastErr?.message || "All configured Gemini coding models failed.");
 }
 
@@ -1471,7 +1579,7 @@ export async function runCodexAgentEngine(params: {
           signal,
           onProgressStatus: (statusEvt) => onEvent(statusEvt),
           onFallback: (fromM, toM, reason) => {
-            console.warn(`[CodexAgent] Switching model ${fromM} -> ${toM}: ${reason.slice(0, 180)}`);
+            console.log(`[CodexAgent] Failover ${fromM} -> ${toM}: ${summarizeCodexUpstreamError(reason)}`);
           },
         });
         lastModelUsed = modelUsed;

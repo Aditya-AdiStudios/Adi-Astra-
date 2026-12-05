@@ -71,6 +71,7 @@ const PersonaStudioModal = lazy(() => import("./components/PersonaStudioModal").
 const GalleryModal = lazy(() => import("./components/GalleryModal").then((m) => ({ default: m.GalleryModal })));
 const QuizMasterModal = lazy(() => import("./components/QuizMasterModal").then((m) => ({ default: m.QuizMasterModal })));
 const AgentsAndToolsModal = lazy(() => import("./components/AgentsAndToolsModal").then((m) => ({ default: m.AgentsAndToolsModal })));
+const ThreeDStudioModal = lazy(() => import("./components/ThreeDStudioModal").then((m) => ({ default: m.ThreeDStudioModal })));
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -83,11 +84,29 @@ export default function App() {
   const [isPluginsOpen, setIsPluginsOpen] = useState(false);
   const [isAgentsHubOpen, setIsAgentsHubOpen] = useState(false);
   const [isQuizOpen, setIsQuizOpen] = useState(false);
+  const [isThreeDStudioOpen, setIsThreeDStudioOpen] = useState(false);
+  const [threeDStudioContext, setThreeDStudioContext] = useState<any>(null);
 
   useEffect(() => {
     const onOpenHub = () => setIsAgentsHubOpen(true);
+    const onOpenThreeDStudio = (e: any) => {
+      setThreeDStudioContext(e?.detail || null);
+      setIsThreeDStudioOpen(true);
+    };
     window.addEventListener("adi-open-agents-hub", onOpenHub);
-    return () => window.removeEventListener("adi-open-agents-hub", onOpenHub);
+    window.addEventListener("adi-open-3d-studio", onOpenThreeDStudio);
+
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("astraShare")) {
+        setIsThreeDStudioOpen(true);
+      }
+    } catch {}
+
+    return () => {
+      window.removeEventListener("adi-open-agents-hub", onOpenHub);
+      window.removeEventListener("adi-open-3d-studio", onOpenThreeDStudio);
+    };
   }, []);
   const [plugins, setPlugins] = useState<PluginWithConnection[]>([]);
   const [pendingPluginConfirmation, setPendingPluginConfirmation] = useState<PluginConfirmationRequest | null>(null);
@@ -2258,6 +2277,10 @@ export default function App() {
             onOpenPersonaStudio={() => setIsPersonaStudioOpen(true)}
             onOpenGallery={() => setIsGalleryOpen(true)}
             onOpenAgentsHub={() => setIsAgentsHubOpen(true)}
+            onOpenThreeDStudio={() => {
+              setThreeDStudioContext(null);
+              setIsThreeDStudioOpen(true);
+            }}
           />
         </div>
 
@@ -3341,6 +3364,30 @@ export default function App() {
           <AgentsAndToolsModal
             isOpen={isAgentsHubOpen}
             onClose={() => setIsAgentsHubOpen(false)}
+            isDarkMode={isDarkMode}
+          />
+        )}
+
+        {isThreeDStudioOpen && (
+          <ThreeDStudioModal
+            isOpen={isThreeDStudioOpen}
+            onClose={() => setIsThreeDStudioOpen(false)}
+            defaultProvider={
+              threeDGenerationEngine === "gemini-procedural"
+                ? "gemini-procedural"
+                : threeDGenerationEngine === "gemini-blender"
+                ? "gemini-blender"
+                : threeDGenerationEngine === "gemini-tripo"
+                ? "gemini-tripo"
+                : threeDGenerationEngine === "tripo"
+                ? "tripo"
+                : threeDGenerationEngine === "fal"
+                ? "fal"
+                : threeDGenerationEngine === "gemini-fal" || threeDGenerationEngine === "adi3d"
+                ? "gemini-fal"
+                : "auto"
+            }
+            initialContext={threeDStudioContext}
             isDarkMode={isDarkMode}
           />
         )}

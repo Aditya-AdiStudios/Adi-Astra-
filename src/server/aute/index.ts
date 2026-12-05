@@ -130,7 +130,10 @@ export function initializeAuteRegistry(registry: AuteToolRegistry = globalToolRe
 
   if (registry === globalToolRegistry) {
     initialized = true;
-    startAuteAutomationScheduler();
+    const isServerless = Boolean(process.env.VERCEL === "1" || process.env.VERCEL_ENV);
+    if (!isServerless) {
+      startAuteAutomationScheduler();
+    }
   }
   return registry;
 }

@@ -10,8 +10,11 @@ import type {
   AuteToolDefinition,
   AuteToolHandlerResult,
 } from "../../types/aute.ts";
+import { getPersistentDataDir } from "../storage/persistentStore.ts";
 
-const FILES_DIR = path.join(process.cwd(), ".adi_files_store");
+const FILES_DIR = (process.env.ADI_FILES_DIR || "").trim()
+  ? path.resolve(process.env.ADI_FILES_DIR!.trim())
+  : path.join(getPersistentDataDir(), ".adi_files_store");
 const INDEX_FILE = path.join(FILES_DIR, "index.json");
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
 

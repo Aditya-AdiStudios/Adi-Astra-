@@ -137,8 +137,8 @@ function resolveCodexPreviewSecret(): string {
   ).trim();
   if (configured) return configured;
   if (process.env.NODE_ENV === "production") {
-    throw new Error(
-      "CODEX_PREVIEW_SECRET (or OAUTH_STATE_SECRET) must be set in production."
+    console.warn(
+      "[CodexSandbox] CODEX_PREVIEW_SECRET (or OAUTH_STATE_SECRET/ADI_VAULT_SECRET) is not set; using ephemeral per-process preview signing secret."
     );
   }
   const keyFile = path.join(SANDBOX_BASE_DIR, ".codex_preview.key");

@@ -1155,6 +1155,24 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
     }
   });
 
+  const codexPreviewMemoryCache = new Map<string, string>();
+  router.get("/api/codex/preview/:id", (req, res) => {
+    try {
+      const id = req.params.id;
+      const cached = codexPreviewMemoryCache.get(id);
+      if (cached) {
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        return res.send(cached);
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.send(
+        "<!DOCTYPE html><html><body style='background:#090d1a;color:#94a3b8;font-family:sans-serif;padding:32px;text-align:center;'><h2>Preview not found or expired</h2><p>Please open or refresh the project in Adi Codex.</p></body></html>"
+      );
+    } catch {
+      res.status(500).send("Error rendering preview");
+    }
+  });
+
   return router;
 }
 

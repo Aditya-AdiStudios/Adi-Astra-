@@ -29,8 +29,8 @@ const firestoreDbId = (firebaseConfig as any).firestoreDatabaseId;
 function initFirestoreClient() {
   try {
     return firestoreDbId && firestoreDbId !== "(default)"
-      ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, firestoreDbId)
-      : initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+      ? initializeFirestore(app, { experimentalForceLongPolling: true }, firestoreDbId)
+      : initializeFirestore(app, { experimentalForceLongPolling: true });
   } catch {
     return firestoreDbId && firestoreDbId !== "(default)"
       ? getFirestore(app, firestoreDbId)

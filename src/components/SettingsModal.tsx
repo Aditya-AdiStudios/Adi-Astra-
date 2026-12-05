@@ -1244,42 +1244,48 @@ export default function SettingsModal({
                     ))}
 
                     <div className="pt-2">
-                      <h4 className="text-xs font-semibold text-premium-text-dim uppercase tracking-wider mb-2">3D Generation Engine</h4>
-                      <p className="text-[10px] text-premium-text-dim mb-2 leading-relaxed">Adi 3d 3.5 pro provides high-quality AI-generated 3D models with detailed geometry, textures and PBR materials.</p>
-                      
+                      <h4 className="text-xs font-semibold text-premium-text-dim uppercase tracking-wider mb-1">Adi Astra 3D Ultra Engine</h4>
+                      <p className="text-[10px] text-premium-text-dim mb-2 leading-relaxed">Engine ID: <code className="text-premium-blue">adi-astra-3d-ultra</code> · Multi-tool Gemini 3D pipeline (Planner, Procedural, Geometry Builder, Blender bpy, Texture Studio, Mesh Inspector &amp; Repair, Cloud AI).</p>
+
                       <button onClick={() => onThreeDGenerationEngineChange('auto')} className={`w-full text-left px-3 py-3 rounded-lg flex flex-col gap-1 transition-colors relative overflow-hidden ${threeDGenerationEngine === 'auto' ? 'bg-premium-blue/10 border border-premium-blue' : 'hover:bg-premium-border/50 border border-transparent'}`}>
                         <div className="flex items-center justify-between">
-                          <span className={`font-bold ${threeDGenerationEngine === 'auto' ? 'text-premium-blue' : 'text-premium-text'}`}>Auto</span>
+                          <span className={`font-bold ${threeDGenerationEngine === 'auto' ? 'text-premium-blue' : 'text-premium-text'}`}>Automatic 3D (Gemini Multi-Tool Router)</span>
                           {threeDGenerationEngine === 'auto' && <span className="text-[10px] font-bold text-green-500 bg-green-500/10 px-2 py-0.5 rounded-full">Active</span>}
                         </div>
+                        <span className="text-[10px] text-premium-text-dim">Selects $0 local Gemini multi-tool synthesis when viable or routes to cloud AI when needed.</span>
                       </button>
 
-                      <button onClick={() => onThreeDGenerationEngineChange('adi3d')} className={`w-full text-left px-3 py-3 rounded-lg flex flex-col gap-1 transition-colors relative overflow-hidden mt-2 ${threeDGenerationEngine === 'adi3d' ? 'bg-premium-blue/10 border border-premium-blue' : 'hover:bg-premium-border/50 border border-transparent'}`}>
+                      <button onClick={() => onThreeDGenerationEngineChange('gemini-procedural')} className={`w-full text-left px-3 py-3 rounded-lg flex flex-col gap-1 transition-colors relative overflow-hidden mt-2 ${threeDGenerationEngine === 'gemini-procedural' ? 'bg-premium-blue/10 border border-premium-blue' : 'hover:bg-premium-border/50 border border-transparent'}`}>
                         <div className="flex items-center justify-between">
-                          <span className={`font-bold ${threeDGenerationEngine === 'adi3d' ? 'text-premium-blue' : 'text-premium-text'}`}>Adi 3D — Free</span>
-                          {threeDGenerationEngine === 'adi3d' && <span className="text-[10px] font-bold text-green-500 bg-green-500/10 px-2 py-0.5 rounded-full">Active</span>}
+                          <span className={`font-bold ${threeDGenerationEngine === 'gemini-procedural' ? 'text-premium-blue' : 'text-premium-text'}`}>Gemini Procedural 3D ($0 Local Multi-Tool)</span>
+                          {threeDGenerationEngine === 'gemini-procedural' && <span className="text-[10px] font-bold text-green-500 bg-green-500/10 px-2 py-0.5 rounded-full">Active</span>}
                         </div>
+                        <span className="text-[10px] text-premium-text-dim">Planner + Geometry Builder + Procedural PBR + Mesh Inspector &amp; Auto-Repair.</span>
                       </button>
 
-                      <button onClick={() => onThreeDGenerationEngineChange('tripo')} className={`w-full text-left px-3 py-3 rounded-lg flex flex-col gap-1 transition-colors relative overflow-hidden mt-2 ${threeDGenerationEngine === 'tripo' ? 'bg-premium-blue/10 border border-premium-blue' : 'hover:bg-premium-border/50 border border-transparent'}`}>
+                      <button onClick={() => onThreeDGenerationEngineChange('gemini-blender')} className={`w-full text-left px-3 py-3 rounded-lg flex flex-col gap-1 transition-colors relative overflow-hidden mt-2 ${threeDGenerationEngine === 'gemini-blender' ? 'bg-premium-blue/10 border border-premium-blue' : 'hover:bg-premium-border/50 border border-transparent'}`}>
                         <div className="flex items-center justify-between">
-                          <span className={`font-bold ${threeDGenerationEngine === 'tripo' ? 'text-premium-blue' : 'text-premium-text'}`}>Tripo V3.1 — High Quality (Adi 3d v3.5 pro)</span>
-                          {threeDGenerationEngine === 'tripo' && <span className="text-[10px] font-bold text-green-500 bg-green-500/10 px-2 py-0.5 rounded-full">Active</span>}
+                          <span className={`font-bold ${threeDGenerationEngine === 'gemini-blender' ? 'text-premium-blue' : 'text-premium-text'}`}>Gemini + Blender 3D ($0 bpy Script + Mesh)</span>
+                          {threeDGenerationEngine === 'gemini-blender' && <span className="text-[10px] font-bold text-green-500 bg-green-500/10 px-2 py-0.5 rounded-full">Active</span>}
                         </div>
+                        <span className="text-[10px] text-premium-text-dim">Generates AST-validated Blender Python script + multi-part validated GLB mesh.</span>
                       </button>
 
-                      <div className="mt-4 flex items-center justify-between bg-premium-surface border border-premium-border/60 p-3 rounded-lg">
-                        <span className="text-sm text-premium-text font-medium">Allow automatic 3D fallback</span>
-                        <div
-                          onClick={() => onAllowThreeDFallbackChange(!allowThreeDFallback)}
-                          className={`w-12 h-6 rounded-full p-1 cursor-pointer transition-colors flex items-center ${allowThreeDFallback ? "bg-premium-blue" : "bg-premium-border"}`}
-                        >
-                          <motion.div
-                            animate={{ x: allowThreeDFallback ? 24 : 0 }}
-                            className="w-4 h-4 bg-white rounded-full shadow-md"
-                          />
+                      <button onClick={() => onThreeDGenerationEngineChange('gemini-fal')} className={`w-full text-left px-3 py-3 rounded-lg flex flex-col gap-1 transition-colors relative overflow-hidden mt-2 ${threeDGenerationEngine === 'gemini-fal' || threeDGenerationEngine === 'fal' || threeDGenerationEngine === 'adi3d' ? 'bg-premium-blue/10 border border-premium-blue' : 'hover:bg-premium-border/50 border border-transparent'}`}>
+                        <div className="flex items-center justify-between">
+                          <span className={`font-bold ${threeDGenerationEngine === 'gemini-fal' || threeDGenerationEngine === 'fal' || threeDGenerationEngine === 'adi3d' ? 'text-premium-blue' : 'text-premium-text'}`}>Gemini + fal.ai 3D (Meshy v6 / Hunyuan3D / Trellis)</span>
+                          {(threeDGenerationEngine === 'gemini-fal' || threeDGenerationEngine === 'fal' || threeDGenerationEngine === 'adi3d') && <span className="text-[10px] font-bold text-green-500 bg-green-500/10 px-2 py-0.5 rounded-full">Active</span>}
                         </div>
-                      </div>
+                        <span className="text-[10px] text-premium-text-dim">Cloud organic &amp; photo-realistic 3D synthesis with Gemini planning.</span>
+                      </button>
+
+                      <button onClick={() => onThreeDGenerationEngineChange('gemini-tripo')} className={`w-full text-left px-3 py-3 rounded-lg flex flex-col gap-1 transition-colors relative overflow-hidden mt-2 ${threeDGenerationEngine === 'gemini-tripo' || threeDGenerationEngine === 'tripo' ? 'bg-premium-blue/10 border border-premium-blue' : 'hover:bg-premium-border/50 border border-transparent'}`}>
+                        <div className="flex items-center justify-between">
+                          <span className={`font-bold ${threeDGenerationEngine === 'gemini-tripo' || threeDGenerationEngine === 'tripo' ? 'text-premium-blue' : 'text-premium-text'}`}>Gemini + Tripo 3D (Tripo V3.1 PBR Cloud)</span>
+                          {(threeDGenerationEngine === 'gemini-tripo' || threeDGenerationEngine === 'tripo') && <span className="text-[10px] font-bold text-green-500 bg-green-500/10 px-2 py-0.5 rounded-full">Active</span>}
+                        </div>
+                        <span className="text-[10px] text-premium-text-dim">Cloud Tripo V3.1 PBR mesh engine + multi-view &amp; remesh enhancement.</span>
+                      </button>
                     </div>
                   </div>
                 )}

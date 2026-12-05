@@ -672,4 +672,55 @@ CREATE POLICY "Users can view own custom tools"
     ON public.adi_custom_tools FOR SELECT TO authenticated
     USING (auth.uid()::text = user_id);
 
+-- ============================================================================
+-- 10. ADI AI 3D STUDIO MODELS TABLE
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.adi_3d_models (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '3D Asset',
+    prompt TEXT NOT NULL DEFAULT '',
+    enhanced_prompt TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT 'fal.ai',
+    model_id TEXT NOT NULL DEFAULT '',
+    quality TEXT NOT NULL DEFAULT 'high',
+    mode TEXT NOT NULL DEFAULT 'text-to-3d',
+    format TEXT NOT NULL DEFAULT 'glb',
+    storage_path TEXT NOT NULL,
+    thumbnail_path TEXT,
+    file_size BIGINT NOT NULL DEFAULT 0,
+    vertex_count INTEGER,
+    face_count INTEGER,
+    gemini_spec JSONB DEFAULT '{}'::jsonb,
+    metadata JSONB DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
+);
+
+DROP TRIGGER IF EXISTS trigger_adi_3d_models_updated_at ON public.adi_3d_models;
+CREATE TRIGGER trigger_adi_3d_models_updated_at
+    BEFORE UPDATE ON public.adi_3d_models
+    FOR EACH ROW EXECUTE FUNCTION public.set_current_timestamp_updated_at();
+
+CREATE INDEX IF NOT EXISTS idx_adi_3d_models_user_created ON public.adi_3d_models(user_id, created_at DESC);
+
+ALTER TABLE public.adi_3d_models ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can view own 3d models" ON public.adi_3d_models;
+CREATE POLICY "Users can view own 3d models"
+    ON public.adi_3d_models FOR SELECT TO authenticated
+    USING (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can insert own 3d models" ON public.adi_3d_models;
+CREATE POLICY "Users can insert own 3d models"
+    ON public.adi_3d_models FOR INSERT TO authenticated
+    WITH CHECK (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can delete own 3d models" ON public.adi_3d_models;
+CREATE POLICY "Users can delete own 3d models"
+    ON public.adi_3d_models FOR DELETE TO authenticated
+    USING (auth.uid()::text = user_id);
+
+
 

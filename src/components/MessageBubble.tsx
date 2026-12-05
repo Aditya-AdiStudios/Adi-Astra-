@@ -2075,20 +2075,24 @@ const MessageBubble = ({
         const codeString = displayString.replace(/\n$/, "");
 
         if (language === "3d-scene") {
-          let sceneData;
+          let sceneData: any;
           try {
             sceneData = JSON.parse(codeString);
           } catch (e) {
             return (
               <div className="my-6 rounded-xl overflow-hidden shadow-lg border border-premium-border/50">
-                <div className="w-full h-[400px] bg-[#111] flex flex-col items-center justify-center">
+                <div className="w-full h-[400px] bg-[#090d16] flex flex-col items-center justify-center">
                   <div className="w-10 h-10 border-4 border-cyan-400 border-t-transparent rounded-full animate-spin mb-4" />
-                  <p className="text-cyan-200 font-medium animate-pulse">Creating your 3D model...</p>
-                  <p className="text-gray-500 text-sm mt-2">Adjusting lighting, processing shapes</p>
+                  <p className="text-cyan-200 font-medium">Preparing your 3D model...</p>
+                  <p className="text-gray-500 text-sm mt-2">Parsing 3D specification</p>
                 </div>
               </div>
             );
           }
+          const resolved3DPrompt =
+            (typeof sceneData?.prompt === "string" && sceneData.prompt.trim()) ||
+            (typeof sceneData?.description === "string" && sceneData.description.trim()) ||
+            userQuery;
           return (
             <div 
               className="my-6 rounded-xl overflow-hidden shadow-lg border border-premium-border/50"
@@ -2096,9 +2100,9 @@ const MessageBubble = ({
               onPointerDown={(e) => e.stopPropagation()}
             >
               <div className="bg-premium-surface px-4 py-2 flex justify-between items-center text-xs text-premium-text-dim border-b border-premium-border/50">
-                <span>Adi AI 3D Viewer</span>
+                <span>Adi Astra 3D Ultra Viewer</span>
               </div>
-              <ThreeDViewer scene={sceneData} prompt={userQuery} modelType={modelType} engine={threeDGenerationEngine} allowFallback={allowThreeDFallback} />
+              <ThreeDViewer scene={sceneData} prompt={resolved3DPrompt} modelType={modelType} engine={threeDGenerationEngine} allowFallback={allowThreeDFallback} />
             </div>
           );
         }

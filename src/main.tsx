@@ -8,22 +8,31 @@ import "./index.css";
 
 installVersionAndChunkRecovery();
 
-const updateSW = registerSW({
-  immediate: true,
-  onNeedRefresh() {
-    if (typeof navigator === "undefined" || navigator.onLine) {
-      updateSW(true).catch(() => {});
-    }
-  },
-  onRegisteredSW(_swUrl, registration) {
-    if (!registration) return;
-    window.setInterval(() => {
-      if (typeof navigator !== "undefined" && navigator.onLine && document.visibilityState === "visible") {
-        registration.update().catch(() => {});
+if (import.meta.env.DEV) {
+  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+  }
+} else {
+  const updateSW = registerSW({
+    immediate: true,
+    onNeedRefresh() {
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        updateSW(true).catch(() => {});
       }
-    }, 5 * 60_000);
-  },
-});
+    },
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      window.setInterval(() => {
+        if (typeof navigator !== "undefined" && navigator.onLine && document.visibilityState === "visible") {
+          registration.update().catch(() => {});
+        }
+      }, 5 * 60_000);
+    },
+  });
+}
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

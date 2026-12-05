@@ -36,7 +36,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       >
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2.5">
-            <img src="/pwa-192x192.png" alt="Adi AI" className="w-8 h-8 rounded-lg" />
+            <img src="/Astra%20icon.jpeg" alt="Adi AI" className="w-8 h-8 rounded-lg object-cover" />
             <h3 className="text-base font-bold text-gray-900 dark:text-white">
               Install Adi AI
             </h3>

@@ -1,9 +1,187 @@
 {
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "functions": {
+    "api/*.ts": {
+      "includeFiles": "{firebase-applet-config.json,supabase_schema.sql}",
+      "maxDuration": 60
+    }
+  },
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/api/deployment/health",
+      "destination": "/api/health?__adi_path=/api/deployment/health"
+    },
+    {
+      "source": "/api/models/:path*",
+      "destination": "/api/models?__adi_path=/api/models/:path*"
+    },
+    {
+      "source": "/api/gemini/3d",
+      "destination": "/api/creative?__adi_path=/api/gemini/3d"
+    },
+    {
+      "source": "/api/puter/3d",
+      "destination": "/api/creative?__adi_path=/api/puter/3d"
+    },
+    {
+      "source": "/api/image/:path*",
+      "destination": "/api/creative?__adi_path=/api/image/:path*"
+    },
+    {
+      "source": "/api/creative/:path*",
+      "destination": "/api/creative?__adi_path=/api/creative/:path*"
+    },
+    {
+      "source": "/api/multimodal/:path*",
+      "destination": "/api/creative?__adi_path=/api/multimodal/:path*"
+    },
+    {
+      "source": "/api/media",
+      "destination": "/api/creative?__adi_path=/api/media"
+    },
+    {
+      "source": "/api/media/:path*",
+      "destination": "/api/creative?__adi_path=/api/media/:path*"
+    },
+    {
+      "source": "/api/3d/:path*",
+      "destination": "/api/creative?__adi_path=/api/3d/:path*"
+    },
+    {
+      "source": "/api/generate-video",
+      "destination": "/api/creative?__adi_path=/api/generate-video"
+    },
+    {
+      "source": "/api/generate-music",
+      "destination": "/api/creative?__adi_path=/api/generate-music"
+    },
+    {
+      "source": "/api/gemini/:path*",
+      "destination": "/api/gemini?__adi_path=/api/gemini/:path*"
+    },
+    {
+      "source": "/api/generate",
+      "destination": "/api/gemini?__adi_path=/api/generate"
+    },
+    {
+      "source": "/api/web-search",
+      "destination": "/api/gemini?__adi_path=/api/web-search"
+    },
+    {
+      "source": "/api/voice/:path*",
+      "destination": "/api/gemini?__adi_path=/api/voice/:path*"
+    },
+    {
+      "source": "/api/tts",
+      "destination": "/api/gemini?__adi_path=/api/tts"
+    },
+    {
+      "source": "/api/tts/:path*",
+      "destination": "/api/gemini?__adi_path=/api/tts/:path*"
+    },
+    {
+      "source": "/api/puter/:path*",
+      "destination": "/api/puter?__adi_path=/api/puter/:path*"
+    },
+    {
+      "source": "/api/supabase/:path*",
+      "destination": "/api/supabase?__adi_path=/api/supabase/:path*"
+    },
+    {
+      "source": "/api/plugins",
+      "destination": "/api/plugins?__adi_path=/api/plugins"
+    },
+    {
+      "source": "/api/plugins/:path*",
+      "destination": "/api/plugins?__adi_path=/api/plugins/:path*"
+    },
+    {
+      "source": "/api/aute/:path*",
+      "destination": "/api/aute?__adi_path=/api/aute/:path*"
+    },
+    {
+      "source": "/api/research/:path*",
+      "destination": "/api/aute?__adi_path=/api/research/:path*"
+    },
+    {
+      "source": "/api/memories",
+      "destination": "/api/aute?__adi_path=/api/memories"
+    },
+    {
+      "source": "/api/memories/:path*",
+      "destination": "/api/aute?__adi_path=/api/memories/:path*"
+    },
+    {
+      "source": "/api/automations",
+      "destination": "/api/aute?__adi_path=/api/automations"
+    },
+    {
+      "source": "/api/automations/:path*",
+      "destination": "/api/aute?__adi_path=/api/automations/:path*"
+    },
+    {
+      "source": "/api/custom-tools",
+      "destination": "/api/aute?__adi_path=/api/custom-tools"
+    },
+    {
+      "source": "/api/custom-tools/:path*",
+      "destination": "/api/aute?__adi_path=/api/custom-tools/:path*"
+    },
+    {
+      "source": "/api/amai/:path*",
+      "destination": "/api/amai?__adi_path=/api/amai/:path*"
+    },
+    {
+      "source": "/api/automation/:path*",
+      "destination": "/api/amai?__adi_path=/api/automation/:path*"
+    },
+    {
+      "source": "/api/memory",
+      "destination": "/api/amai?__adi_path=/api/memory"
+    },
+    {
+      "source": "/api/memory/:path*",
+      "destination": "/api/amai?__adi_path=/api/memory/:path*"
+    },
+    {
+      "source": "/api/codex/:path*",
+      "destination": "/api/codex?__adi_path=/api/codex/:path*"
+    },
+    {
+      "source": "/api/files",
+      "destination": "/api/files-data?__adi_path=/api/files"
+    },
+    {
+      "source": "/api/files/:path*",
+      "destination": "/api/files-data?__adi_path=/api/files/:path*"
+    },
+    {
+      "source": "/api/data/:path*",
+      "destination": "/api/files-data?__adi_path=/api/data/:path*"
+    },
+    {
+      "source": "/api/developer/:path*",
+      "destination": "/api/files-data?__adi_path=/api/developer/:path*"
+    },
+    {
+      "source": "/api/v1/:path*",
+      "destination": "/api/gateway?__adi_path=/api/v1/:path*"
+    },
+    {
+      "source": "/api/keys",
+      "destination": "/api/gateway?__adi_path=/api/keys"
+    },
+    {
+      "source": "/api/keys/:path*",
+      "destination": "/api/gateway?__adi_path=/api/keys/:path*"
+    },
+    {
+      "source": "/v1/:path*",
+      "destination": "/api/gateway?__adi_path=/v1/:path*"
+    },
+    {
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]

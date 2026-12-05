@@ -20,6 +20,7 @@ import {
   Plus,
   Image as ImageIcon,
   Bot,
+  Box,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { ChatSession, SavedAnswer, AdiPersona } from "../types";
@@ -60,6 +61,7 @@ interface SidebarProps {
   onOpenPersonaStudio?: () => void;
   onOpenGallery?: () => void;
   onOpenAgentsHub?: () => void;
+  onOpenThreeDStudio?: () => void;
 }
 
 function Sidebar({
@@ -85,6 +87,7 @@ function Sidebar({
   onOpenPersonaStudio,
   onOpenGallery,
   onOpenAgentsHub,
+  onOpenThreeDStudio,
 }: SidebarProps) {
   // Personas state
   const [personas, setPersonas] = useState<AdiPersona[]>(() => getAllPersonas());
@@ -462,6 +465,30 @@ function Sidebar({
                 </span>
                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-pink-500/15 text-pink-600 dark:text-pink-400 border border-pink-500/20">
                   Library
+                </span>
+              </div>
+            </button>
+
+            {/* 3D Studio Button */}
+            <button
+              onClick={() => {
+                if (onOpenThreeDStudio) onOpenThreeDStudio();
+                else window.dispatchEvent(new CustomEvent("adi-open-3d-studio"));
+                if (!isLargeScreen) onClose();
+              }}
+              className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-gray-200/50 dark:hover:bg-gray-800/60 transition-colors text-left cursor-pointer group"
+            >
+              <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-cyan-500 to-blue-600 p-[1.5px] flex items-center justify-center text-white shadow-md shadow-cyan-500/20 group-hover:scale-105 transition-transform shrink-0">
+                <div className="w-full h-full rounded-[10px] bg-[#fbfbfe] dark:bg-[#12141a] flex items-center justify-center">
+                  <Box className="w-3.5 h-3.5 text-cyan-500" />
+                </div>
+              </div>
+              <div className="flex-1 min-w-0 flex items-center justify-between">
+                <span className="text-[15px] font-medium text-gray-800 dark:text-gray-200">
+                  Astra 3D Ultra
+                </span>
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20">
+                  3D Ultra
                 </span>
               </div>
             </button>

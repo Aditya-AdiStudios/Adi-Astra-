@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Terminal,
   RefreshCw,
+  Box,
 } from "lucide-react";
 import {
   getPublicAdiAstraModels,
@@ -132,6 +133,8 @@ export const ModelsCatalogSection: React.FC<ModelsCatalogSectionProps> = ({
         return <Mic className="w-4 h-4 text-teal-400" />;
       case "imagen":
         return <ImageIcon className="w-4 h-4 text-amber-400" />;
+      case "3d":
+        return <Box className="w-4 h-4 text-cyan-400" />;
       default:
         return <Cpu className="w-4 h-4 text-blue-400" />;
     }
@@ -436,10 +439,10 @@ export const ModelsCatalogSection: React.FC<ModelsCatalogSectionProps> = ({
                   <td className={`py-3 ${dimText}`}>Powered &amp; supported by Adi Astra 1.0 Voice</td>
                 </tr>
                 <tr>
-                  <td className={`py-3 pr-4 font-semibold ${titleText}`}>Specialized Suite (6 models)</td>
-                  <td className={`py-3 pr-4 ${dimText}`}>Codex 2.0, Vision 1.0, Astra 1.0 Voice, TTS 1.0, STT 1.0, Imagen 1.0</td>
-                  <td className={`py-3 pr-4 ${dimText}`}>Codex &amp; Voice Deep</td>
-                  <td className={`py-3 ${dimText}`}>Astra 1.0 Voice powers Live, TTS &amp; STT</td>
+                  <td className={`py-3 pr-4 font-semibold ${titleText}`}>Specialized Suite (7 models)</td>
+                  <td className={`py-3 pr-4 ${dimText}`}>Codex 2.0, Vision 1.0, Astra 1.0 Voice, TTS 1.0, STT 1.0, Imagen 1.0, Astra 3D Ultra</td>
+                  <td className={`py-3 pr-4 ${dimText}`}>Codex, Voice &amp; 3D Ultra</td>
+                  <td className={`py-3 ${dimText}`}>Astra 1.0 Voice powers Live/TTS/STT; Astra 3D Ultra powers 3D Studio</td>
                 </tr>
               </tbody>
             </table>
