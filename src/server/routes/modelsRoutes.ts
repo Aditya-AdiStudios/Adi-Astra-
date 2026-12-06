@@ -4,7 +4,7 @@ import {
   getPublicAdiAstraModels,
   getUpcomingAdiAstraModels,
 } from "../../config/adiAstraRegistry.ts";
-import { adiAstraRuntimeAvailability, getAI } from "../core/aiClients.ts";
+import { adiAstraRuntimeAvailability, getAI, hasGeminiApiKey } from "../core/aiClients.ts";
 
 export function createModelsRoutes(): Router {
   const router = Router();
@@ -43,6 +43,16 @@ export function createModelsRoutes(): Router {
   });
 
   router.get("/api/models/health", async (_req, res) => {
+    if (!hasGeminiApiKey()) {
+      return res.status(503).json({
+        checkedAt: new Date().toISOString(),
+        availableCount: 0,
+        totalProbed: 0,
+        code: "GEMINI_API_KEY_MISSING",
+        error: "Gemini API key is not configured on the server.",
+        models: [],
+      });
+    }
     const coreChatSpecs = ADI_ASTRA_MODELS.filter((m) => m.category === "chat" && Boolean(m.providerModelId));
 
     const results = await Promise.all(

@@ -14,7 +14,11 @@ import {
 } from "../src/server/core/voiceProfiles.ts";
 
 export default createVercelApiHandler((app) => {
-  initializeAuteRegistry();
+  try {
+    initializeAuteRegistry();
+  } catch (err: any) {
+    console.warn("[Gateway] Optional AUTE registry init warning:", err?.message || err);
+  }
   app.use(
     createApiGatewayRouter({
       getAI,

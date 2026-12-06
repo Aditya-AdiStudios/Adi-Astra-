@@ -91,7 +91,7 @@ async function startServer() {
     { globalToolRegistry },
     { buildAdiSystemInstructionSync },
     { authAdmin, dbAdmin, getAuthAdmin },
-    { adiAstraRuntimeAvailability, getAI, getLiveAI, initPuter },
+    { adiAstraRuntimeAvailability, getAI, getLiveAI, loadInitPuter },
     { ADI_VOICE_PROFILES, resolveCanonicalAdiVoice, resolveIndianLanguageMeta },
     { isSearchQuotaExhausted, markSearchQuotaExhausted, performLiveWebSearch },
     { configureBodyParsers, configureCorsMiddleware },
@@ -147,8 +147,8 @@ async function startServer() {
     throw err;
   });
 
-  // Keep reference to initPuter for module parity across runtimes
-  void initPuter;
+  // Keep reference to loadInitPuter for module parity across runtimes
+  void loadInitPuter;
 
   configureBodyParsers(app);
   configureCorsMiddleware(app);

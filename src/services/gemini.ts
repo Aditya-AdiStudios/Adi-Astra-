@@ -275,13 +275,23 @@ async function* streamFromSSE(url: string, params: any) {
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     let errMsg = `Server stream request failed (${res.status})`;
+    let errCode: string | number = res.status;
     try {
       const parsed = JSON.parse(errText);
       if (parsed.error?.message || parsed.error) errMsg = parsed.error.message || parsed.error;
+      if (parsed.code) errCode = parsed.code;
     } catch {}
     const err: any = new Error(errMsg);
     err.status = res.status;
-    err.code = res.status;
+    err.code = errCode;
+    err.nonRetryable =
+      res.status === 400 ||
+      res.status === 401 ||
+      res.status === 403 ||
+      errCode === "GEMINI_API_KEY_MISSING" ||
+      errCode === "GEMINI_AUTH_ERROR" ||
+      errCode === "GEMINI_BAD_REQUEST" ||
+      errCode === "MISSING_CONTENTS";
     throw err;
   }
 
@@ -301,7 +311,14 @@ async function* streamFromSSE(url: string, params: any) {
       if (payload.type === "error") {
         const err: any = new Error(payload.error || "Streaming error from model");
         err.status = payload.status || 500;
-        err.code = payload.status || 500;
+        err.code = payload.code || payload.status || 500;
+        err.nonRetryable =
+          err.status === 400 ||
+          err.status === 401 ||
+          err.status === 403 ||
+          err.code === "GEMINI_API_KEY_MISSING" ||
+          err.code === "GEMINI_AUTH_ERROR" ||
+          err.code === "GEMINI_BAD_REQUEST";
         throw err;
       }
       if (payload.type === "switched") {
@@ -362,7 +379,13 @@ async function* streamFromSSE(url: string, params: any) {
       const parsed = parseAndYieldEvent(evt);
       if (parsed) yield parsed;
     }
-    if (done) break;
+    if (done) {
+      if (buffer.trim()) {
+        const parsed = parseAndYieldEvent(buffer);
+        if (parsed) yield parsed;
+      }
+      break;
+    }
   }
 }
 
@@ -380,9 +403,9 @@ export const getAI = () => {
         });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
-          const err: any = new Error(errData.error || `Server request failed with status ${res.status}`);
+          const err: any = new Error(errData.error?.message || errData.error || `Server request failed with status ${res.status}`);
           err.status = res.status;
-          err.code = res.status;
+          err.code = errData.code || res.status;
           throw err;
         }
         return await res.json();
@@ -3388,8 +3411,13 @@ export async function chatWithAdi(
                   continue;
                 }
 
-                // Switch to fallback only once if server didn't already exhaust the chain (avoid 3x duplicate server retries)
-                if (attempt === 0 && attempt < targetModels.length - 1 && !/All streaming models failed|quota|Timeout/i.test(errMessage)) {
+                // Switch to fallback only once if server didn't already exhaust the chain or return a non-retryable error
+                if (
+                  attempt === 0 &&
+                  attempt < targetModels.length - 1 &&
+                  !err?.nonRetryable &&
+                  !/All streaming models failed|quota|Timeout/i.test(errMessage)
+                ) {
                     console.warn(`[Adi AI] Model ${targetModel} issue (${errMessage.slice(0, 100)}). Switching to fallback model...`);
                     fallbackTriggered = true;
                     continue;
@@ -4425,7 +4453,20 @@ export async function chatWithAdi(
         const serverAlreadyExhaustedAll =
           streamErrMsg.includes("All model endpoints") ||
           streamErrMsg.includes("Quota reached across Gemini endpoints");
-        if (fullText.trim().length === 0 && !abortSignal?.aborted && !serverAlreadyExhaustedAll) {
+        const isFatalServerConfigOrClientErr =
+          Boolean(streamErr?.nonRetryable) ||
+          streamErr?.code === "GEMINI_API_KEY_MISSING" ||
+          streamErr?.code === "GEMINI_AUTH_ERROR" ||
+          streamErr?.status === 400 ||
+          streamErr?.status === 401 ||
+          streamErr?.status === 403 ||
+          (streamErr?.status === 503 && streamErrMsg.toLowerCase().includes("not configured"));
+        if (
+          fullText.trim().length === 0 &&
+          !abortSignal?.aborted &&
+          !serverAlreadyExhaustedAll &&
+          !isFatalServerConfigOrClientErr
+        ) {
           const strictAstraOnly = activeEngine === "adi_ai" && modelType !== "codex" && adiType !== "codex";
           const emergencyFallbackModels = strictAstraOnly
             ? Array.from(new Set([...getProviderModelsForFamily(astraFamily), "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"]))
