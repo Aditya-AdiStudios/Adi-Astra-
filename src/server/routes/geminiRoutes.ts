@@ -3,9 +3,7 @@ import { sanitizeGeminiFunctionDeclarations } from "../aute/adapters/providerAda
 import {
   ALL_ROBUST_FALLBACK_MODELS,
   CONTINUITY_RESCUE_MODELS,
-  classifyGeminiError,
   getAI,
-  hasGeminiApiKey,
   isModelExhausted,
   markModelExhausted,
   tryServerPuterFallback,
@@ -46,37 +44,7 @@ export function createGeminiRoutes(): Router {
         strictFamilyOnly = false,
       } = req.body;
       let requestContents = contents || prompt;
-      if (!requestContents) {
-        return res.status(400).json({
-          success: false,
-          error: "Missing contents or prompt",
-          code: "MISSING_CONTENTS",
-          requestId: req.requestId,
-        });
-      }
-
-      if (!hasGeminiApiKey()) {
-        const puterRescue = await tryServerPuterFallback({
-          req,
-          contents: requestContents,
-          systemInstruction,
-        });
-        if (puterRescue?.text) {
-          return res.json({
-            success: true,
-            text: puterRescue.text,
-            model: `puter:${puterRescue.model}`,
-            candidates: [],
-          });
-        }
-        return res.status(503).json({
-          success: false,
-          code: "GEMINI_API_KEY_MISSING",
-          error:
-            "Gemini API key is not configured on the server. Set GEMINI_API_KEY or ADI_GEMINI_API_KEY in Vercel Environment Variables.",
-          requestId: req.requestId,
-        });
-      }
+      if (!requestContents) return res.status(400).json({ error: "Missing contents or prompt" });
 
       const reqModel = (model || "").toLowerCase();
       let targetModel = "gemini-3.5-flash-lite";
@@ -236,22 +204,6 @@ export function createGeminiRoutes(): Router {
           const msg = e.message || String(e || "");
           attemptErrors.push({ model: m, error: msg.slice(0, 220) });
 
-          const classified = classifyGeminiError(e);
-          if (classified.category === "missing_key" || classified.category === "auth_invalid") {
-            console.error(
-              `[Gemini /api/gemini/generate Auth/Config Error] requestId=${req.requestId || "unknown"} model=${m}:`,
-              msg,
-              { stack: e?.stack }
-            );
-            return res.status(classified.statusCode).json({
-              success: false,
-              code: classified.code,
-              error: classified.message,
-              model: m,
-              requestId: req.requestId,
-            });
-          }
-
           const hasSearchInReq = Array.isArray(reqConfig.tools) && reqConfig.tools.some((t: any) => t.googleSearch);
           const isSearchErr =
             msg.includes("429") ||
@@ -277,20 +229,6 @@ export function createGeminiRoutes(): Router {
             continue;
           }
 
-          if (classified.category === "bad_request") {
-            console.warn(
-              `[Gemini /api/gemini/generate Bad Request] requestId=${req.requestId || "unknown"} model=${m}:`,
-              msg.slice(0, 240)
-            );
-            return res.status(400).json({
-              success: false,
-              code: classified.code,
-              error: classified.message,
-              model: m,
-              requestId: req.requestId,
-            });
-          }
-
           if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("Quota exceeded")) {
             markModelExhausted(m, /limit:\s*0\b/i.test(msg) ? 43200000 : 300000);
           } else if (msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("404") || msg.includes("NOT_FOUND")) {
@@ -298,7 +236,7 @@ export function createGeminiRoutes(): Router {
           } else if (msg.includes("Timeout")) {
             markModelExhausted(m, m.includes("3.8-flash") || m.includes("3.7-flash") || m.includes("3.6-flash") ? 180000 : 30000);
           }
-          console.log(`[server.ts /api/gemini/generate] requestId=${req.requestId || "unknown"} Failover from ${m}: ${msg.split("\n")[0].slice(0, 140)}`);
+          console.log(`[server.ts /api/gemini/generate] Failover from ${m}: ${msg.split("\n")[0].slice(0, 140)}`);
         }
       }
 
@@ -381,57 +319,13 @@ export function createGeminiRoutes(): Router {
         candidates: finalCandidates,
       });
     } catch (error: any) {
-      console.error(`[/api/gemini/generate error] requestId=${req.requestId || "unknown"}:`, error?.message || error, {
-        stack: error?.stack,
-      });
-      const classified = classifyGeminiError(error);
-      res.status(classified.statusCode || 500).json({
-        success: false,
-        code: classified.code,
-        error: error?.message || "Failed to generate content.",
-        requestId: req.requestId,
-      });
+      console.error("[/api/gemini/generate error]", error.message);
+      res.status(500).json({ error: error.message });
     }
   });
 
   router.post(["/api/gemini/chat/stream", "/api/gemini/stream"], optionalApiKey, async (req, res) => {
-    const {
-      model = "gemini-3.1-flash-lite",
-      candidateModels = [],
-      targetModels = [],
-      strictFamilyOnly = false,
-      contents,
-      config = {},
-    } = req.body || {};
-
-    if (!contents) {
-      return res.status(400).json({
-        error: "Missing contents in request",
-        code: "MISSING_CONTENTS",
-        requestId: req.requestId,
-      });
-    }
-
-    const hasPuterFallbackToken = Boolean(
-      String(
-        req.headers["x-puter-auth-token"] ||
-          req.body?.puterAuthToken ||
-          process.env.PUTER_AUTH_TOKEN ||
-          process.env.PUTER_API_KEY ||
-          ""
-      ).trim()
-    );
-
-    if (!hasGeminiApiKey() && !hasPuterFallbackToken) {
-      return res.status(503).json({
-        error:
-          "Gemini API key is not configured on the server. Set GEMINI_API_KEY or ADI_GEMINI_API_KEY in Vercel Environment Variables.",
-        code: "GEMINI_API_KEY_MISSING",
-        requestId: req.requestId,
-      });
-    }
-
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
@@ -455,28 +349,17 @@ export function createGeminiRoutes(): Router {
     };
 
     try {
-      if (!hasGeminiApiKey() && hasPuterFallbackToken) {
-        const puterStreamed = await tryServerPuterFallback({
-          req,
-          contents,
-          systemInstruction: config?.systemInstruction,
-          onChunk: (chunkText, puterModelName) => {
-            if (!isClientDisconnected && !res.writableEnded) {
-              sendSSE({ type: "chunk", text: chunkText, model: `puter:${puterModelName}` });
-            }
-          },
-        });
-        if (puterStreamed?.text) {
-          sendSSE({ type: "done", model: `puter:${puterStreamed.model}`, finishReason: "STOP", truncated: false });
-          return res.end();
-        }
-        sendSSE({
-          type: "error",
-          status: 503,
-          code: "GEMINI_API_KEY_MISSING",
-          error: "Gemini API key is not configured on the server.",
-          requestId: req.requestId,
-        });
+      const {
+        model = "gemini-3.1-flash-lite",
+        candidateModels = [],
+        targetModels = [],
+        strictFamilyOnly = false,
+        contents,
+        config = {},
+      } = req.body;
+
+      if (!contents) {
+        sendSSE({ type: "error", error: "Missing contents in request" });
         return res.end();
       }
 
@@ -690,23 +573,6 @@ export function createGeminiRoutes(): Router {
         } catch (err: any) {
           lastError = err;
           const errMessage = typeof err?.message === "string" ? err.message : JSON.stringify(err || "");
-          const classified = classifyGeminiError(err);
-          if (classified.category === "missing_key" || classified.category === "auth_invalid") {
-            console.error(
-              `[Gemini chat/stream Auth/Config Error] requestId=${req.requestId || "unknown"} model=${m}:`,
-              errMessage,
-              { stack: err?.stack }
-            );
-            sendSSE({
-              type: "error",
-              status: classified.statusCode,
-              code: classified.code,
-              error: classified.message,
-              requestId: req.requestId,
-            });
-            return res.end();
-          }
-
           const isQuotaErr =
             errMessage.includes("429") ||
             errMessage.includes("RESOURCE_EXHAUSTED") ||
@@ -729,9 +595,9 @@ export function createGeminiRoutes(): Router {
           attemptFailureReasons.set(m, reasonTag);
 
           if (i < modelsToTry.length - 1) {
-            console.info(`[server.ts chat/stream] requestId=${req.requestId || "unknown"} Failover from ${m} (${reasonTag}) -> next candidate`);
+            console.info(`[server.ts chat/stream] Failover from ${m} (${reasonTag}) -> next candidate`);
           } else {
-            console.info(`[server.ts chat/stream] requestId=${req.requestId || "unknown"} Final streaming candidate ${m} stopped (${reasonTag})`);
+            console.info(`[server.ts chat/stream] Final streaming candidate ${m} stopped (${reasonTag})`);
           }
 
           if (!droppedMaxOutputTokens && /maxOutputTokens|max_output_tokens/i.test(errMessage)) {
@@ -784,17 +650,6 @@ export function createGeminiRoutes(): Router {
             droppedFuncDeclsForSearch = true;
             i--;
             continue;
-          }
-
-          if (classified.category === "bad_request") {
-            sendSSE({
-              type: "error",
-              status: 400,
-              code: classified.code,
-              error: classified.message,
-              requestId: req.requestId,
-            });
-            return res.end();
           }
 
           await new Promise((r) => setTimeout(r, 20));
@@ -1199,18 +1054,9 @@ export function createGeminiRoutes(): Router {
         res.end();
       }
     } catch (err: any) {
-      console.error(`[server.ts chat/stream error] requestId=${req.requestId || "unknown"}:`, err?.message || err, {
-        stack: err?.stack,
-      });
-      const classified = classifyGeminiError(err);
+      console.error("[server.ts chat/stream error]", err.message);
       if (!res.writableEnded && !isClientDisconnected) {
-        sendSSE({
-          type: "error",
-          status: classified.statusCode,
-          code: classified.code,
-          error: err?.message || "Streaming failed.",
-          requestId: req.requestId,
-        });
+        sendSSE({ type: "error", error: err.message });
         res.end();
       }
     }
@@ -1218,17 +1064,8 @@ export function createGeminiRoutes(): Router {
 
   router.post("/api/gemini/music", optionalApiKey, async (req, res) => {
     try {
-      const { prompt, length = "clip" } = req.body || {};
-      if (!prompt) {
-        return res.status(400).json({ error: "Missing prompt", code: "MISSING_PROMPT", requestId: req.requestId });
-      }
-      if (!hasGeminiApiKey()) {
-        return res.status(503).json({
-          error: "Gemini API key is not configured on the server.",
-          code: "GEMINI_API_KEY_MISSING",
-          requestId: req.requestId,
-        });
-      }
+      const { prompt, length = "clip" } = req.body;
+      if (!prompt) return res.status(400).json({ error: "Missing prompt" });
       const isFullLength = length === "full_length";
       const model = isFullLength ? "lyria-3-pro-preview" : "lyria-3-clip-preview";
 
@@ -1254,20 +1091,13 @@ export function createGeminiRoutes(): Router {
       }
 
       if (!audioBase64) {
-        return res.status(500).json({ error: "No music audio was generated", requestId: req.requestId });
+        return res.status(500).json({ error: "No music audio was generated" });
       }
 
       res.json({ success: true, audioBase64, mimeType });
     } catch (err: any) {
-      console.error(`[/api/gemini/music error] requestId=${req.requestId || "unknown"}:`, err?.message || err, {
-        stack: err?.stack,
-      });
-      const classified = classifyGeminiError(err);
-      res.status(classified.statusCode || 500).json({
-        error: err?.message || "Music generation failed.",
-        code: classified.code,
-        requestId: req.requestId,
-      });
+      console.error("[/api/gemini/music error]", err.message);
+      res.status(500).json({ error: err.message });
     }
   });
 

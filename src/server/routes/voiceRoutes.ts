@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { getLiveAI } from "../core/aiClients.ts";
 import {
   ADI_VOICE_PROFILES,
   INDIAN_LANGUAGE_TTS_CATALOG,
@@ -10,16 +11,12 @@ export function createVoiceRoutes(): Router {
   const router = Router();
 
   router.get("/api/voice/config", (_req, res) => {
-    const profileList = Object.values(ADI_VOICE_PROFILES);
     res.json({
-      available: true,
       ttsModel: "gemini-3.8-flash-lite-tts",
       ttsFallbackModel: "gemini-3.8-flash-tts",
       liveModel: "gemini-3.8-live",
       liveExtendedModel: "gemini-3.8-live-extended-thinking",
       voiceFoundationModel: "adi-astra-1.0-voice",
-      prebuiltTtsVoices: profileList.map((vp) => vp.modelName),
-      prebuiltLiveVoices: profileList.map((vp) => vp.modelName),
       astraLiveModels: [
         {
           id: "adi-astra-2.2-live",
@@ -32,7 +29,7 @@ export function createVoiceRoutes(): Router {
           supportedBy: "adi-astra-1.0-voice",
         },
       ],
-      voices: profileList.map((vp) => ({
+      voices: Object.values(ADI_VOICE_PROFILES).map((vp) => ({
         id: vp.adiName,
         name: vp.adiName,
         gender: vp.gender,
@@ -58,15 +55,6 @@ export function createVoiceRoutes(): Router {
       const cleanText = typeof text === "string" ? text.trim() : "";
       if (!cleanText) {
         return res.status(400).json({ error: "Text is required for speech synthesis." });
-      }
-
-      const { classifyGeminiError, getLiveAI, hasGeminiApiKey } = await import("../core/aiClients.ts");
-      if (!hasGeminiApiKey()) {
-        return res.status(503).json({
-          error: "Voice synthesis requires a configured server Gemini API key.",
-          code: "GEMINI_API_KEY_MISSING",
-          requestId: req.requestId,
-        });
       }
 
       const indianMeta = resolveIndianLanguageMeta(language) || resolveIndianLanguageMeta(languageCode);
@@ -164,14 +152,6 @@ export function createVoiceRoutes(): Router {
           }
         } catch (err: any) {
           lastErr = err;
-          const classified = classifyGeminiError(err);
-          if (classified.category === "missing_key" || classified.category === "auth_invalid") {
-            return res.status(classified.statusCode).json({
-              error: classified.message,
-              code: classified.code,
-              requestId: req.requestId,
-            });
-          }
         }
       }
 
@@ -196,14 +176,9 @@ export function createVoiceRoutes(): Router {
         languageCode: resolvedBcp47,
       });
     } catch (err: any) {
-      console.error(`[Server] /api/tts error requestId=${req.requestId || "unknown"}:`, err?.message || err, {
-        stack: err?.stack,
-      });
-      const status = Number(err?.status || err?.statusCode || 500);
-      res.status(status >= 400 && status < 600 ? status : 500).json({
+      console.error("[Server] /api/tts error:", err?.message || err);
+      res.status(err?.status || 500).json({
         error: err?.message || "Failed to synthesize speech.",
-        code: err?.code || "TTS_ERROR",
-        requestId: req.requestId,
       });
     }
   });
@@ -221,15 +196,6 @@ export function createVoiceRoutes(): Router {
       const cleanText = typeof text === "string" ? text.trim() : "";
       if (!cleanText) {
         return res.status(400).json({ error: "Text is required for speech synthesis." });
-      }
-
-      const { classifyGeminiError, getLiveAI, hasGeminiApiKey } = await import("../core/aiClients.ts");
-      if (!hasGeminiApiKey()) {
-        return res.status(503).json({
-          error: "Voice synthesis requires a configured server Gemini API key.",
-          code: "GEMINI_API_KEY_MISSING",
-          requestId: req.requestId,
-        });
       }
 
       const indianMeta = resolveIndianLanguageMeta(language) || resolveIndianLanguageMeta(languageCode);
@@ -327,23 +293,13 @@ export function createVoiceRoutes(): Router {
           if (streamedAnyChunk) break;
         } catch (err: any) {
           lastErr = err;
-          const classified = classifyGeminiError(err);
-          if (classified.category === "missing_key" || classified.category === "auth_invalid") {
-            break;
-          }
           if (streamedAnyChunk) break;
         }
       }
 
       if (!clientClosed) {
         if (!streamedAnyChunk) {
-          res.write(
-            JSON.stringify({
-              error: lastErr?.message || "TTS stream produced no audio.",
-              code: lastErr?.code || "TTS_STREAM_FAILED",
-              requestId: req.requestId,
-            }) + "\n"
-          );
+          res.write(JSON.stringify({ error: lastErr?.message || "TTS stream produced no audio." }) + "\n");
         } else {
           res.write(
             JSON.stringify({
@@ -358,18 +314,11 @@ export function createVoiceRoutes(): Router {
         res.end();
       }
     } catch (err: any) {
-      console.error(`[Server] /api/tts/stream error requestId=${req.requestId || "unknown"}:`, err?.message || err, {
-        stack: err?.stack,
-      });
+      console.error("[Server] /api/tts/stream error:", err?.message || err);
       if (!res.headersSent) {
-        const status = Number(err?.status || err?.statusCode || 500);
-        res.status(status >= 400 && status < 600 ? status : 500).json({
-          error: err?.message || "Failed to stream speech.",
-          code: err?.code || "TTS_STREAM_ERROR",
-          requestId: req.requestId,
-        });
+        res.status(err?.status || 500).json({ error: err?.message || "Failed to stream speech." });
       } else if (!clientClosed) {
-        res.write(JSON.stringify({ error: err?.message || "Stream failed.", requestId: req.requestId }) + "\n");
+        res.write(JSON.stringify({ error: err?.message || "Stream failed." }) + "\n");
         res.end();
       }
     }

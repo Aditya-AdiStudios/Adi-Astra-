@@ -1,25 +1,6 @@
-import crypto from "crypto";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type { IncomingMessage, ServerResponse } from "http";
-
-declare global {
-  namespace Express {
-    interface Request {
-      requestId?: string;
-      apiKeyRecord?: any;
-    }
-  }
-}
-
-export function attachRequestIdMiddleware(app: Express): void {
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    const incomingId = String(req.headers["x-request-id"] || "").trim();
-    const requestId = incomingId || crypto.randomBytes(6).toString("hex");
-    req.requestId = requestId;
-    res.setHeader("X-Request-Id", requestId);
-    next();
-  });
-}
+import { isApiKeyAuthError, verifyAndAuthorizeApiKey } from "../apiKeyService.ts";
 
 export function configureCorsMiddleware(app: Express): void {
   const configuredCorsOrigins = new Set(
@@ -63,7 +44,6 @@ export function configureCorsMiddleware(app: Express): void {
       req.path === "/api/health" ||
       req.path === "/healthz" ||
       req.path === "/_health" ||
-      req.path === "/api/voice/config" ||
       req.path === "/api/image/proxy" ||
       req.path.startsWith("/api/codex/preview/");
 
@@ -87,43 +67,15 @@ export function configureCorsMiddleware(app: Express): void {
 }
 
 export function configureBodyParsers(app: Express): void {
-  // Vercel Node runtime may pre-parse req.body or pass Buffer/string; guard against body-parser stalling
-  app.use((req: any, res: Response, next: NextFunction) => {
+  // Vercel Node runtime may pre-parse req.body; guard against body-parser hanging on an ended stream
+  app.use((req: any, _res: Response, next: NextFunction) => {
     if (req.body !== undefined) {
-      const contentType = String(req.headers["content-type"] || "").toLowerCase();
-      if (Buffer.isBuffer(req.body)) {
-        if (contentType.includes("application/json")) {
-          const rawStr = req.body.toString("utf8").trim();
-          try {
-            req.body = rawStr ? JSON.parse(rawStr) : {};
-          } catch {
-            return res.status(400).json({
-              error: "Malformed JSON request body.",
-              code: "INVALID_JSON",
-              requestId: req.requestId,
-            });
-          }
-          req._body = true;
-        } else if (req.readableEnded) {
-          req._body = true;
-        }
-      } else if (typeof req.body === "string") {
-        if (contentType.includes("application/json")) {
-          const rawStr = req.body.trim();
-          try {
-            req.body = rawStr ? JSON.parse(rawStr) : {};
-          } catch {
-            return res.status(400).json({
-              error: "Malformed JSON request body.",
-              code: "INVALID_JSON",
-              requestId: req.requestId,
-            });
-          }
-          req._body = true;
-        } else if (req.readableEnded) {
-          req._body = true;
-        }
-      } else if (typeof req.body === "object" || req.readableEnded) {
+      if (typeof req.body === "string" && String(req.headers["content-type"] || "").includes("application/json")) {
+        try {
+          req.body = req.body ? JSON.parse(req.body) : {};
+        } catch {}
+      }
+      if (req._body === undefined && (req.readableEnded || Buffer.isBuffer(req.body) || typeof req.body === "object")) {
         req._body = true;
       }
     }
@@ -133,50 +85,9 @@ export function configureBodyParsers(app: Express): void {
   app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 }
 
-export function attachJsonErrorHandler(app: Express): void {
-  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
-    const requestId = req.requestId || "unknown";
-    const status = Number(err?.status || err?.statusCode || 500);
-    const safeStatus = status >= 400 && status < 600 ? status : 500;
-    const message = err?.message || "Internal server error";
-    const code = err?.code || (err?.type === "entity.parse.failed" ? "INVALID_JSON" : "INTERNAL_ERROR");
-
-    console.error(`[API Error] requestId=${requestId} ${req.method} ${req.path} status=${safeStatus}: ${message}`, {
-      code,
-      stack: err?.stack,
-    });
-
-    if (res.writableEnded || (res as any).destroyed) {
-      return;
-    }
-
-    const contentType = String(res.getHeader("Content-Type") || "");
-    if (res.headersSent) {
-      if (contentType.includes("text/event-stream")) {
-        try {
-          res.write(`data: ${JSON.stringify({ type: "error", status: safeStatus, code, error: message, requestId })}\n\n`);
-          res.end();
-        } catch {}
-      } else {
-        try {
-          res.end();
-        } catch {}
-      }
-      return;
-    }
-
-    res.status(safeStatus).json({
-      error: message,
-      code,
-      requestId,
-    });
-  });
-}
-
 export function createBaseExpressApp(): Express {
   const app = express();
   app.disable("x-powered-by");
-  attachRequestIdMiddleware(app);
   configureBodyParsers(app);
   configureCorsMiddleware(app);
   return app;
@@ -187,7 +98,6 @@ export const optionalApiKey = async (req: any, res: any, next: any) => {
     const authHeader = String(req.headers.authorization || req.headers["x-api-key"] || "");
     const apiKey = authHeader.replace(/^Bearer\s+/i, "").trim();
     if (apiKey.startsWith("astra_") || apiKey.startsWith("adi_live_")) {
-      const { isApiKeyAuthError, verifyAndAuthorizeApiKey } = await import("../apiKeyService.ts");
       const check = await verifyAndAuthorizeApiKey({
         rawKey: apiKey,
         endpoint: req.path,
@@ -216,95 +126,35 @@ export function createVercelApiHandler(configureApp: (app: Express) => void | Pr
         await configureApp(app);
         app.use((req: Request, res: Response) => {
           if (!res.headersSent) {
-            res.status(404).json({
-              error: `API route not found: ${req.method} ${req.path}`,
-              code: "API_ROUTE_NOT_FOUND",
-              requestId: req.requestId,
-            });
+            res.status(404).json({ error: `API route not found: ${req.method} ${req.path}` });
           }
         });
-        attachJsonErrorHandler(app);
         return app;
-      })().catch((initErr) => {
-        cachedAppPromise = null;
-        throw initErr;
-      });
+      })();
     }
     return cachedAppPromise;
   };
 
-  return async function vercelHandler(
-    req: IncomingMessage & { url?: string; originalUrl?: string; query?: Record<string, any> },
-    res: ServerResponse
-  ) {
-    const requestId =
-      String(req.headers["x-request-id"] || "").trim() || crypto.randomBytes(6).toString("hex");
+  return async function vercelHandler(req: IncomingMessage & { url?: string; query?: any }, res: ServerResponse) {
     try {
-      if (!res.headersSent) {
-        res.setHeader("X-Request-Id", requestId);
-      }
       const rawUrl = String(req.url || "/");
       const parsed = new URL(rawUrl, "http://localhost");
-      const queryPathRaw = req.query?.__adi_path;
-      const rewrittenPath =
-        parsed.searchParams.get("__adi_path") ||
-        (Array.isArray(queryPathRaw) ? queryPathRaw[0] : typeof queryPathRaw === "string" ? queryPathRaw : "");
-
+      const rewrittenPath = parsed.searchParams.get("__adi_path");
       if (rewrittenPath) {
         parsed.searchParams.delete("__adi_path");
         const normalizedTarget = rewrittenPath.startsWith("/") ? rewrittenPath : `/${rewrittenPath}`;
         const qs = parsed.searchParams.toString();
-        const finalUrl = qs ? `${normalizedTarget}?${qs}` : normalizedTarget;
-        req.url = finalUrl;
-        req.originalUrl = finalUrl;
+        req.url = qs ? `${normalizedTarget}?${qs}` : normalizedTarget;
       }
 
       const app = await getApp();
-      await new Promise<void>((resolve) => {
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          res.removeListener("finish", finish);
-          res.removeListener("close", finish);
-          resolve();
-        };
-        res.once("finish", finish);
-        res.once("close", finish);
-        try {
-          (app as any)(req, res);
-        } catch (dispatchErr: any) {
-          console.error(`[Vercel Dispatch Error] requestId=${requestId}:`, dispatchErr?.message || dispatchErr, {
-            stack: dispatchErr?.stack,
-          });
-          if (!res.headersSent && !res.writableEnded) {
-            res.statusCode = 500;
-            res.setHeader("Content-Type", "application/json; charset=utf-8");
-            res.end(
-              JSON.stringify({
-                error: dispatchErr?.message || "Internal server error",
-                code: "DISPATCH_ERROR",
-                requestId,
-              })
-            );
-          }
-          finish();
-        }
-      });
+      return (app as any)(req, res);
     } catch (err: any) {
-      console.error(`[Vercel API Handler Error] requestId=${requestId}:`, err?.message || err, {
-        stack: err?.stack,
-      });
-      if (!res.headersSent && !res.writableEnded) {
+      console.error("[Vercel API Handler Error]:", err?.message || err);
+      if (!res.headersSent) {
         res.statusCode = 500;
         res.setHeader("Content-Type", "application/json; charset=utf-8");
-        res.end(
-          JSON.stringify({
-            error: err?.message || "Internal server error",
-            code: "SERVER_INIT_ERROR",
-            requestId,
-          })
-        );
+        res.end(JSON.stringify({ error: err?.message || "Internal server error" }));
       }
     }
   };

@@ -1,5 +1,4 @@
 import { createClient } from "@supabase/supabase-js";
-import { hasGeminiApiKey } from "../core/aiClients.ts";
 import {
   ensureFirebaseAdminInitialized,
   getAuthAdmin,
@@ -46,30 +45,14 @@ export interface FirebaseHealthReport {
 export interface BackendHealthSummary {
   status: "ok" | "degraded" | "error";
   ok: boolean;
-  apiStatus: "ok" | "error";
   timestamp: string;
   uptimeSec: number;
   runtime: {
     platform: "vercel" | "render" | "node";
-    nodeVersion: string;
     nodeEnv: string;
     region?: string;
   };
-  availability: {
-    gemini: boolean;
-    firebase: boolean;
-    supabase: boolean;
-    voiceRoutes: boolean;
-    serverInitialized: boolean;
-  };
   checks: {
-    gemini: {
-      configured: boolean;
-    };
-    voice: {
-      available: boolean;
-      configEndpoint: string;
-    };
     supabase: SupabaseHealthReport;
     firebase: FirebaseHealthReport;
   };
@@ -405,12 +388,9 @@ export async function checkFirebaseHealth(): Promise<FirebaseHealthReport> {
 
 export async function runFullHealthCheck(): Promise<BackendHealthSummary> {
   const [supabase, firebase] = await Promise.all([checkSupabaseHealth(), checkFirebaseHealth()]);
-  const geminiConfigured = hasGeminiApiKey();
-
-  const supabaseHealthyOrUnused = !supabase.configured || supabase.connected;
-  const firebaseHealthyOrUnused = !firebase.configured || firebase.connected;
-  const status: BackendHealthSummary["status"] =
-    geminiConfigured && supabaseHealthyOrUnused && firebaseHealthyOrUnused ? "ok" : "degraded";
+  const allOk = supabase.connected && firebase.connected;
+  const partialOk = supabase.connected || firebase.connected;
+  const status: BackendHealthSummary["status"] = allOk ? "ok" : partialOk ? "degraded" : "error";
 
   const platform: BackendHealthSummary["runtime"]["platform"] =
     process.env.VERCEL === "1" || process.env.VERCEL_ENV
@@ -421,31 +401,15 @@ export async function runFullHealthCheck(): Promise<BackendHealthSummary> {
 
   return {
     status,
-    ok: true,
-    apiStatus: "ok",
+    ok: allOk,
     timestamp: new Date().toISOString(),
     uptimeSec: Math.round(process.uptime()),
     runtime: {
       platform,
-      nodeVersion: process.version,
       nodeEnv: process.env.NODE_ENV || "development",
       ...(process.env.VERCEL_REGION ? { region: process.env.VERCEL_REGION } : {}),
     },
-    availability: {
-      gemini: geminiConfigured,
-      firebase: Boolean(firebase.configured && firebase.connected),
-      supabase: Boolean(supabase.configured && supabase.connected),
-      voiceRoutes: true,
-      serverInitialized: true,
-    },
     checks: {
-      gemini: {
-        configured: geminiConfigured,
-      },
-      voice: {
-        available: true,
-        configEndpoint: "/api/voice/config",
-      },
       supabase,
       firebase,
     },

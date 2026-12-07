@@ -9,16 +9,8 @@
   },
   "rewrites": [
     {
-      "source": "/api/health",
-      "destination": "/api/health?__adi_path=/api/health"
-    },
-    {
       "source": "/api/deployment/health",
       "destination": "/api/health?__adi_path=/api/deployment/health"
-    },
-    {
-      "source": "/api/models",
-      "destination": "/api/models?__adi_path=/api/models"
     },
     {
       "source": "/api/models/:path*",
@@ -78,15 +70,15 @@
     },
     {
       "source": "/api/voice/:path*",
-      "destination": "/api/voice?__adi_path=/api/voice/:path*"
+      "destination": "/api/gemini?__adi_path=/api/voice/:path*"
     },
     {
       "source": "/api/tts",
-      "destination": "/api/voice?__adi_path=/api/tts"
+      "destination": "/api/gemini?__adi_path=/api/tts"
     },
     {
       "source": "/api/tts/:path*",
-      "destination": "/api/voice?__adi_path=/api/tts/:path*"
+      "destination": "/api/gemini?__adi_path=/api/tts/:path*"
     },
     {
       "source": "/api/puter/:path*",
@@ -189,7 +181,7 @@
       "destination": "/api/gateway?__adi_path=/v1/:path*"
     },
     {
-      "source": "/((?!api(?:/|$)|v1(?:/|$)).*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]

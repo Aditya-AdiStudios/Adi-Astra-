@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { createPuterClient, getAI, sanitizePromptForImage } from "../core/aiClients.ts";
+import { getAI, initPuter, sanitizePromptForImage } from "../core/aiClients.ts";
 import { optionalApiKey } from "../core/expressFactory.ts";
 
 let providerStatusCache: any = null;
@@ -262,7 +262,7 @@ export function createImageRoutes(): Router {
         req.headers["x-puter-auth-token"] || req.body.puterAuthToken || process.env.PUTER_AUTH_TOKEN || process.env.PUTER_API_KEY || "";
       if (!isVectorReq && typeof customPuterToken === "string" && customPuterToken.trim().length > 0) {
         try {
-          const puter = await createPuterClient(customPuterToken.trim());
+          const puter = initPuter(customPuterToken.trim());
           if (puter?.ai?.txt2img) {
             const requestedModel = req.body.model;
             const puterTimeout = (ms: number) =>

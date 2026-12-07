@@ -2,9 +2,9 @@ import crypto from "crypto";
 import { Router } from "express";
 import { sanitizeGeminiFunctionDeclarations } from "../aute/adapters/providerAdapters.ts";
 import {
-  createPuterClient,
   getAI,
   getServerPuterCreditsExhaustedUntil,
+  initPuter,
   markServerPuterCreditsExhausted,
   sanitizePromptForImage,
 } from "../core/aiClients.ts";
@@ -23,7 +23,7 @@ export function createPuterRoutes(): Router {
       }
 
       const token = req.headers["x-puter-auth-token"] || process.env.PUTER_AUTH_TOKEN || process.env.PUTER_API_KEY || "";
-      const puter = await createPuterClient(typeof token === "string" ? token : "");
+      const puter = initPuter(typeof token === "string" ? token : "");
       if (puter?.ai?.listModels) {
         const rawModels = await puter.ai.listModels();
         if (Array.isArray(rawModels) && rawModels.length > 0) {
@@ -48,7 +48,7 @@ export function createPuterRoutes(): Router {
         process.env.PUTER_AUTH_TOKEN ||
         process.env.PUTER_API_KEY ||
         "";
-      const puter = await createPuterClient(typeof token === "string" ? token : "");
+      const puter = initPuter(typeof token === "string" ? token : "");
       if (puter?.ai?.listModels) {
         const rawModels = await puter.ai.listModels();
         if (Array.isArray(rawModels)) {
@@ -77,10 +77,7 @@ export function createPuterRoutes(): Router {
           .status(400)
           .json({ success: false, error: "No Puter auth token provided. You can obtain your token from puter.com/dashboard" });
       }
-      const puter = await createPuterClient(typeof token === "string" ? token : "");
-      if (!puter?.ai?.chat) {
-        return res.status(503).json({ success: false, error: "Puter server SDK is unavailable in this runtime." });
-      }
+      const puter = initPuter(typeof token === "string" ? token : "");
       const response = await puter.ai.chat("Hello from Node.js!");
       return res.json({ success: true, message: response ? response.toString() : "Connected successfully to Puter.js" });
     } catch (err: any) {
@@ -101,7 +98,7 @@ export function createPuterRoutes(): Router {
       const skipServerPuterForCredits = usingServerEnvToken && Date.now() < getServerPuterCreditsExhaustedUntil();
       if (!skipServerPuterForCredits && token && typeof token === "string" && token.trim().length > 0) {
         try {
-          puter = await createPuterClient(token.trim());
+          puter = initPuter(token.trim());
         } catch (initErr: any) {
           console.warn("[Server Puter Init notice]:", initErr?.message);
         }
@@ -626,7 +623,7 @@ export function createPuterRoutes(): Router {
         refImg && (refImg.startsWith("data:") || refImg.startsWith("http://") || refImg.startsWith("https://"))
       );
 
-      const puter = await createPuterClient(token);
+      const puter = initPuter(token);
       if (typeof puter?.ai?.txt2vid !== "function") {
         return res.status(400).json({ success: false, error: "Puter txt2vid is unavailable in server SDK" });
       }
@@ -745,10 +742,7 @@ export function createPuterRoutes(): Router {
 
       const cleanPrompt = sanitizePromptForImage(prompt, 700) || prompt.trim();
       const isFullLength = length === "full_length";
-      const puter = await createPuterClient(token);
-      if (!puter?.ai) {
-        return res.status(503).json({ success: false, error: "Puter server SDK is unavailable in this runtime." });
-      }
+      const puter = initPuter(token);
       const timeoutPromise = (ms: number) =>
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Puter music generation timed out")), ms));
 
@@ -871,8 +865,7 @@ export function createPuterRoutes(): Router {
       const hasToken = typeof token === "string" && token.trim().length > 0;
       if (hasToken) {
         try {
-          const puter = await createPuterClient(token.trim());
-          if (!puter?.ai?.txt2img) throw new Error("Puter txt2img unavailable in this runtime");
+          const puter = initPuter(token.trim());
           const timeoutPromise = new Promise((_, reject) =>
             setTimeout(() => reject(new Error("Puter image generation timed out")), 20000)
           );
