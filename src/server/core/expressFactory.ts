@@ -1,6 +1,6 @@
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type { IncomingMessage, ServerResponse } from "http";
-import { isApiKeyAuthError, verifyAndAuthorizeApiKey } from "../apiKeyService.ts";
+import { isApiKeyAuthError, verifyAndAuthorizeApiKey } from "../apiKeyService.js";
 
 export function configureCorsMiddleware(app: Express): void {
   const configuredCorsOrigins = new Set(

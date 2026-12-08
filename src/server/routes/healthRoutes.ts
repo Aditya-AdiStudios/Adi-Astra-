@@ -1,17 +1,17 @@
 import { Router } from "express";
-import { AMAI_AGENT_PROFILES } from "../amai/agents.ts";
+import { AMAI_AGENT_PROFILES } from "../amai/agents.js";
 import {
   isAutomationExecutorRegistered,
   isAuteAutomationSchedulerRunning,
-} from "../aute/automationEngine.ts";
-import { globalToolRegistry } from "../aute/toolRegistry.ts";
-import { probeBrowserRuntimeHealth } from "../aute/tools/browserAgent.ts";
-import { probeComputerUseHealth } from "../aute/tools/computerUse.ts";
-import { isWorkflowSchedulerRunning } from "../automation/automationEngine.ts";
-import { getActiveSandboxProviderStatus } from "../codexSandboxManager.ts";
-import { getAllOAuthConfigurationReport } from "../plugins/oauthConfig.ts";
-import { getPersistenceStatus } from "../storage/persistentStore.ts";
-import { runFullHealthCheck } from "./healthService.ts";
+} from "../aute/automationEngine.js";
+import { globalToolRegistry } from "../aute/toolRegistry.js";
+import { probeBrowserRuntimeHealth } from "../aute/tools/browserAgent.js";
+import { probeComputerUseHealth } from "../aute/tools/computerUse.js";
+import { isWorkflowSchedulerRunning } from "../automation/automationEngine.js";
+import { getActiveSandboxProviderStatus } from "../codexSandboxManager.js";
+import { getAllOAuthConfigurationReport } from "../plugins/oauthConfig.js";
+import { getPersistenceStatus } from "../storage/persistentStore.js";
+import { runFullHealthCheck } from "./healthService.js";
 
 export function createHealthRoutes(): Router {
   const router = Router();

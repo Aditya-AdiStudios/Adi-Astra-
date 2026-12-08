@@ -12,22 +12,22 @@ import {
   type CodexStreamChunk,
   CODEX_MODEL_MAPPINGS,
   normalizeCodexModelName,
-} from "../types/codex.ts";
-import { codexSandboxManager, getActiveSandboxProviderStatus } from "./codexSandboxManager.ts";
-import { detectProjectFramework, getFrameworkAdapter } from "./codexAdapters.ts";
+} from "../types/codex.js";
+import { codexSandboxManager, getActiveSandboxProviderStatus } from "./codexSandboxManager.js";
+import { detectProjectFramework, getFrameworkAdapter } from "./codexAdapters.js";
 import {
   buildProjectIndex,
   formatProjectIndexSummary,
   retrieveRelevantFiles,
-} from "./codexProjectIndex.ts";
+} from "./codexProjectIndex.js";
 import {
   executeCodexTool,
   getCodexToolDeclarations,
   resolveCodexToolStatus,
   type CodexAgentState,
-} from "./codexTools.ts";
-import { resolveAdiAstraPublicByProviderModel } from "../config/adiAstraRegistry.ts";
-import { extractVideoFramesFfmpeg } from "./multimodal/multimodalEngine.ts";
+} from "./codexTools.js";
+import { resolveAdiAstraPublicByProviderModel } from "../config/adiAstraRegistry.js";
+import { extractVideoFramesFfmpeg } from "./multimodal/multimodalEngine.js";
 
 // Per-(model, keyLabel) cooldown map so 429 quota/overload failures skip straight to healthy models
 interface CodexCooldownEntry {

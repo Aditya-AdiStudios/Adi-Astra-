@@ -2,7 +2,7 @@ import type {
   AuteToolDefinition,
   AuteToolHandlerResult,
   ComputerUseRuntimeStatus,
-} from "../../../types/aute.ts";
+} from "../../../types/aute.js";
 
 function validateSandboxUrl(rawUrl: string): URL {
   const parsed = new URL(rawUrl);

@@ -2,8 +2,8 @@ import fs from "fs";
 import path from "path";
 import esbuild from "esbuild";
 import { spawn, spawnSync } from "child_process";
-import type { CodexFramework, CodexRuntimeStatus } from "../types/codex.ts";
-import { codexSandboxManager, type SandboxCommandResult } from "./codexSandboxManager.ts";
+import type { CodexFramework, CodexRuntimeStatus } from "../types/codex.js";
+import { codexSandboxManager, type SandboxCommandResult } from "./codexSandboxManager.js";
 
 const runtimeCacheInflight = new Map<string, Promise<{ ok: boolean; runtimeDir: string; error?: string }>>();
 

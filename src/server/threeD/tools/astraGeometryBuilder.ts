@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { ProceduralComponentSpec } from "../types.ts";
+import type { ProceduralComponentSpec } from "../types.js";
 
 /**
  * Tool 4: Astra Geometry Builder

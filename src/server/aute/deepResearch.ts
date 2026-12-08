@@ -3,14 +3,14 @@ import type {
   AuteExecutionTraceEvent,
   AuteToolDefinition,
   AuteToolHandlerResult,
-} from "../../types/aute.ts";
-import { AuteActivityTracker } from "./activityTracker.ts";
+} from "../../types/aute.js";
+import { AuteActivityTracker } from "./activityTracker.js";
 import {
   advancedWebSearch,
   openWebpage,
   type ExtractedWebPage,
   type SearchHit,
-} from "./tools/webSearchTools.ts";
+} from "./tools/webSearchTools.js";
 
 export interface DeepResearchInput {
   topic: string;

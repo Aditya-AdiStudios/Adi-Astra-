@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { sanitizeGeminiFunctionDeclarations } from "../aute/adapters/providerAdapters.ts";
+import { sanitizeGeminiFunctionDeclarations } from "../aute/adapters/providerAdapters.js";
 import {
   ALL_ROBUST_FALLBACK_MODELS,
   CONTINUITY_RESCUE_MODELS,
@@ -7,15 +7,15 @@ import {
   isModelExhausted,
   markModelExhausted,
   tryServerPuterFallback,
-} from "../core/aiClients.ts";
-import { optionalApiKey } from "../core/expressFactory.ts";
+} from "../core/aiClients.js";
+import { optionalApiKey } from "../core/expressFactory.js";
 import {
   appendSearchContextToContents,
   extractLatestUserText,
   isSearchQuotaExhausted,
   markSearchQuotaExhausted,
   performLiveWebSearch,
-} from "../core/webSearch.ts";
+} from "../core/webSearch.js";
 
 export function createGeminiRoutes(): Router {
   const router = Router();

@@ -1,9 +1,9 @@
-import { createAuteRoutes } from "../src/server/aute/auteRoutes.ts";
-import { initializeAuteRegistry } from "../src/server/aute/index.ts";
-import { hydrateAllSavedMcpToolsIntoRegistry } from "../src/server/aute/mcpClient.ts";
-import { globalToolRegistry } from "../src/server/aute/toolRegistry.ts";
-import { createVercelApiHandler } from "../src/server/core/expressFactory.ts";
-import { getAuthAdmin } from "../src/server/core/firebaseAdmin.ts";
+import { createAuteRoutes } from "../src/server/aute/auteRoutes.js";
+import { initializeAuteRegistry } from "../src/server/aute/index.js";
+import { hydrateAllSavedMcpToolsIntoRegistry } from "../src/server/aute/mcpClient.js";
+import { globalToolRegistry } from "../src/server/aute/toolRegistry.js";
+import { createVercelApiHandler } from "../src/server/core/expressFactory.js";
+import { getAuthAdmin } from "../src/server/core/firebaseAdmin.js";
 
 export default createVercelApiHandler(async (app) => {
   initializeAuteRegistry();

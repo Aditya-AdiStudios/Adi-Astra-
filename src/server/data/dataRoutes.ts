@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { Router } from 'express';
-import { getUserFileRecord, resolveUserFilePath } from '../files/fileIntelligenceEngine.ts';
-import { requireAuthenticatedCaller } from '../security/firebaseAuth.ts';
+import { getUserFileRecord, resolveUserFilePath } from '../files/fileIntelligenceEngine.js';
+import { requireAuthenticatedCaller } from '../security/firebaseAuth.js';
 import {
   analyzeTabularData,
   cleanTabularDataset,
@@ -10,7 +10,7 @@ import {
   getPythonCapabilities,
   loadTabularDataset,
   runSandboxedPythonAnalysis,
-} from './dataAnalystEngine.ts';
+} from './dataAnalystEngine.js';
 
 export interface DataRoutesOptions {
   authAdmin?: any;

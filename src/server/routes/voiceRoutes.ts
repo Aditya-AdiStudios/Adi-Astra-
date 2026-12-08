@@ -1,11 +1,11 @@
 import { Router } from "express";
-import { getLiveAI } from "../core/aiClients.ts";
+import { getLiveAI } from "../core/aiClients.js";
 import {
   ADI_VOICE_PROFILES,
   INDIAN_LANGUAGE_TTS_CATALOG,
   resolveCanonicalAdiVoice,
   resolveIndianLanguageMeta,
-} from "../core/voiceProfiles.ts";
+} from "../core/voiceProfiles.js";
 
 export function createVoiceRoutes(): Router {
   const router = Router();

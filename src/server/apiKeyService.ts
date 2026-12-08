@@ -6,8 +6,8 @@ import {
   ADI_ASTRA_MODELS,
   getAdiAstraModelByPublicId,
   getGatewayCallableModels,
-} from "../config/adiAstraRegistry.ts";
-import { getPersistentDataDir } from "./storage/persistentStore.ts";
+} from "../config/adiAstraRegistry.js";
+import { getPersistentDataDir } from "./storage/persistentStore.js";
 
 export type ApiKeyStatus = "active" | "revoked" | "expired";
 export type UsageGranularity = "daily" | "weekly" | "monthly";

@@ -5,7 +5,7 @@ import {
   getDbAdmin,
   getFirebaseAdminInitError,
   getFirebaseRuntimeConfig,
-} from "../core/firebaseAdmin.ts";
+} from "../core/firebaseAdmin.js";
 
 export interface SupabaseHealthReport {
   configured: boolean;

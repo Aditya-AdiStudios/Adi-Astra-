@@ -3,8 +3,8 @@ import {
   ADI_ASTRA_MODELS,
   getPublicAdiAstraModels,
   getUpcomingAdiAstraModels,
-} from "../../config/adiAstraRegistry.ts";
-import { adiAstraRuntimeAvailability, getAI } from "../core/aiClients.ts";
+} from "../../config/adiAstraRegistry.js";
+import { adiAstraRuntimeAvailability, getAI } from "../core/aiClients.js";
 
 export function createModelsRoutes(): Router {
   const router = Router();

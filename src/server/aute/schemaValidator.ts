@@ -1,4 +1,4 @@
-import type { AuteJsonSchema, AuteJsonSchemaProperty } from "../../types/aute.ts";
+import type { AuteJsonSchema, AuteJsonSchemaProperty } from "../../types/aute.js";
 
 export interface SchemaValidationResult {
   valid: boolean;

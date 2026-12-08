@@ -1,11 +1,11 @@
-import type { AuteToolDefinition } from "../../../types/aute.ts";
+import type { AuteToolDefinition } from "../../../types/aute.js";
 import {
   analyzeAudioWithGemini,
   analyzeImageWithGemini,
   analyzeVideoWithGemini,
   getMultimodalCapabilities,
-} from "../../multimodal/multimodalEngine.ts";
-import { getUserFileRecord, sanitizeUserNamespace } from "../../files/fileIntelligenceEngine.ts";
+} from "../../multimodal/multimodalEngine.js";
+import { getUserFileRecord, sanitizeUserNamespace } from "../../files/fileIntelligenceEngine.js";
 
 export function createMultimodalTools(): AuteToolDefinition[] {
   return [

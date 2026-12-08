@@ -1,7 +1,7 @@
 import { ThinkingLevel, Type } from "@google/genai";
-import { getAI, isModelExhausted, markModelCooldownFromError } from "../core/aiClients.ts";
-import { classifyObjectCategory, getCategoryTemplateDefinition } from "./tools/astraObjectTemplates.ts";
-import type { Gemini3DSpec, ThreeDGenerationMode, ThreeDQualityLevel } from "./types.ts";
+import { getAI, isModelExhausted, markModelCooldownFromError } from "../core/aiClients.js";
+import { classifyObjectCategory, getCategoryTemplateDefinition } from "./tools/astraObjectTemplates.js";
+import type { Gemini3DSpec, ThreeDGenerationMode, ThreeDQualityLevel } from "./types.js";
 
 const ANALYZER_CANDIDATE_MODELS = [
   "gemini-3.5-flash-lite",

@@ -4,7 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
-import { parseCsvRecords } from '../files/fileIntelligenceEngine.ts';
+import { parseCsvRecords } from '../files/fileIntelligenceEngine.js';
 
 const execFileAsync = promisify(execFile);
 

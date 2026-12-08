@@ -1,6 +1,6 @@
-import { initializeAuteRegistry } from "../src/server/aute/index.ts";
-import { createVercelApiHandler } from "../src/server/core/expressFactory.ts";
-import { createHealthRoutes } from "../src/server/routes/healthRoutes.ts";
+import { initializeAuteRegistry } from "../src/server/aute/index.js";
+import { createVercelApiHandler } from "../src/server/core/expressFactory.js";
+import { createHealthRoutes } from "../src/server/routes/healthRoutes.js";
 
 export default createVercelApiHandler((app) => {
   initializeAuteRegistry();

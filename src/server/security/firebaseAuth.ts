@@ -4,7 +4,7 @@ import type { Request, Response } from "express";
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 
-import { verifyLocalSessionToken } from "../apiKeyService.ts";
+import { verifyLocalSessionToken } from "../apiKeyService.js";
 
 export interface VerifiedFirebaseUser {
   uid: string;
