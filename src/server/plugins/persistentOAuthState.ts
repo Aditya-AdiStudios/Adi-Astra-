@@ -7,7 +7,7 @@ import {
   kvGet,
   kvSet,
   withStoreMutex,
-} from "../storage/persistentStore.ts";
+} from "../storage/persistentStore.js";
 
 export interface PersistentOAuthStateRecord {
   nonce: string;

@@ -1,10 +1,10 @@
 import { ThinkingLevel, Type, type FunctionDeclaration } from "@google/genai";
-import { getAI, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.ts";
+import { getAI, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.js";
 import {
   classifyObjectCategory,
   getCategoryTemplateDefinition,
   synthesizeTemplateBlueprint,
-} from "./astraObjectTemplates.ts";
+} from "./astraObjectTemplates.js";
 import type {
   AstraCostTier,
   AstraPipelineMethod,
@@ -21,8 +21,8 @@ import type {
   SemanticValidationReport,
   ThreeDGenerationMode,
   ThreeDQualityLevel,
-} from "../types.ts";
-import type { Gemini3DReferenceImageInput } from "../gemini3DOrchestrator.ts";
+} from "../types.js";
+import type { Gemini3DReferenceImageInput } from "../gemini3DOrchestrator.js";
 
 const PLANNER_MODELS = [
   "gemini-3.5-flash-lite",

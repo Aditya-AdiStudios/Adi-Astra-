@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { AuteToolDefinition, AuteToolHandlerResult } from '../../../types/aute.ts';
+import type { AuteToolDefinition, AuteToolHandlerResult } from '../../../types/aute.js';
 import {
   compareDocuments,
   convertUserFile,
@@ -11,7 +11,7 @@ import {
   sanitizeUserNamespace,
   searchInsideDocument,
   type StoredFileRecord,
-} from '../../files/fileIntelligenceEngine.ts';
+} from '../../files/fileIntelligenceEngine.js';
 
 const TEXT_FORMATS = new Set(['csv', 'txt', 'json', 'xml', 'md']);
 

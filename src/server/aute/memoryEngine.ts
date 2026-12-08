@@ -4,7 +4,7 @@ import path from "path";
 import type {
   AuteToolDefinition,
   AuteToolHandlerResult,
-} from "../../types/aute.ts";
+} from "../../types/aute.js";
 import {
   atomicWriteFileSync,
   detectPersistentBackendMode,
@@ -13,7 +13,7 @@ import {
   kvGet,
   kvSet,
   withStoreMutex,
-} from "../storage/persistentStore.ts";
+} from "../storage/persistentStore.js";
 
 const LEGACY_MEMORY_STORE_PATH = path.join(process.cwd(), ".adi_memories_store.json");
 

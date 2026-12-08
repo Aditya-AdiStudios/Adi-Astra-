@@ -1,9 +1,9 @@
-import { createVercelApiHandler } from "../src/server/core/expressFactory.ts";
-import { getAuthAdmin } from "../src/server/core/firebaseAdmin.ts";
-import { createDataRoutes } from "../src/server/data/dataRoutes.ts";
-import { createCustomToolsRoutes } from "../src/server/developer/customToolsRoutes.ts";
-import { createFileRoutes } from "../src/server/files/fileRoutes.ts";
-import { createDeveloperUsersRoutes } from "../src/server/routes/developerUsersRoutes.ts";
+import { createVercelApiHandler } from "../src/server/core/expressFactory.js";
+import { getAuthAdmin } from "../src/server/core/firebaseAdmin.js";
+import { createDataRoutes } from "../src/server/data/dataRoutes.js";
+import { createCustomToolsRoutes } from "../src/server/developer/customToolsRoutes.js";
+import { createFileRoutes } from "../src/server/files/fileRoutes.js";
+import { createDeveloperUsersRoutes } from "../src/server/routes/developerUsersRoutes.js";
 
 export default createVercelApiHandler((app) => {
   const resolvedAuthAdmin = getAuthAdmin();

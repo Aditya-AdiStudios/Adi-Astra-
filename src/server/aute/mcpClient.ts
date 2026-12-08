@@ -8,10 +8,10 @@ import type {
   McpResourceInfo,
   McpServerConfig,
   McpToolInfo,
-} from "../../types/aute.ts";
-import { decryptSecret, encryptSecret } from "../plugins/pluginBackend.ts";
-import { assertSafePublicUrl } from "../security/ssrfGuard.ts";
-import { AuteToolRegistry, globalToolRegistry } from "./toolRegistry.ts";
+} from "../../types/aute.js";
+import { decryptSecret, encryptSecret } from "../plugins/pluginBackend.js";
+import { assertSafePublicUrl } from "../security/ssrfGuard.js";
+import { AuteToolRegistry, globalToolRegistry } from "./toolRegistry.js";
 import {
   atomicWriteFileSync,
   detectPersistentBackendMode,
@@ -21,7 +21,7 @@ import {
   kvListByPrefix,
   kvSet,
   withStoreMutex,
-} from "../storage/persistentStore.ts";
+} from "../storage/persistentStore.js";
 
 const LEGACY_MCP_STORE_PATH = path.join(process.cwd(), ".adi_mcp_servers.json");
 

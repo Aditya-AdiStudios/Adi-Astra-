@@ -2,12 +2,12 @@ import type {
   AuteToolDefinition,
   AuteToolHandlerResult,
   AuteToolResult,
-} from "../../types/aute.ts";
+} from "../../types/aute.js";
 import {
   redactSensitiveData,
   validateJsonSchema,
   wrapUntrustedExternalOutput,
-} from "./schemaValidator.ts";
+} from "./schemaValidator.js";
 
 export class ToolResultProcessor {
   process(params: {

@@ -5,8 +5,8 @@ import path from "path";
 import type {
   AuteToolDefinition,
   AuteToolHandlerResult,
-} from "../../types/aute.ts";
-import { extractFileIntelligence, getUserStoredFile, storeUserFileBuffer } from "./fileIntelligence.ts";
+} from "../../types/aute.js";
+import { extractFileIntelligence, getUserStoredFile, storeUserFileBuffer } from "./fileIntelligence.js";
 
 export interface ColumnStats {
   column: string;

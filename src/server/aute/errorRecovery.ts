@@ -1,4 +1,4 @@
-import type { AuteRetryPolicy } from "../../types/aute.ts";
+import type { AuteRetryPolicy } from "../../types/aute.js";
 
 const DEFAULT_TRANSIENT_PATTERNS = [
   /ECONNRESET/i,

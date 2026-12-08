@@ -4,8 +4,8 @@ import type {
   ProceduralComponentSpec,
   ProceduralMaterialSpec,
   ProceduralSymmetryMode,
-} from "../types.ts";
-import { buildGeometryForComponent, performMeshBoolean } from "./astraGeometryBuilder.ts";
+} from "../types.js";
+import { buildGeometryForComponent, performMeshBoolean } from "./astraGeometryBuilder.js";
 
 /**
  * Tool 2: Astra Procedural Generator

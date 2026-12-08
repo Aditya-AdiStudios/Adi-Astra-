@@ -1,4 +1,4 @@
-import type { Plugin } from '../types.ts';
+import type { Plugin } from '../types.js';
 
 export const OFFICIAL_PLUGINS: Plugin[] = [
   {

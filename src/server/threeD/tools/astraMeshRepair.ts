@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import type { MeshInspectionReport, ProceduralComponentSpec } from "../types.ts";
-import { buildGeometryForComponent, ensureBoxProjectedUVs } from "./astraGeometryBuilder.ts";
-import { computeSignedVolume } from "./astraMeshInspector.ts";
+import type { MeshInspectionReport, ProceduralComponentSpec } from "../types.js";
+import { buildGeometryForComponent, ensureBoxProjectedUVs } from "./astraGeometryBuilder.js";
+import { computeSignedVolume } from "./astraMeshInspector.js";
 
 /**
  * Tool 7: Astra Mesh Repair

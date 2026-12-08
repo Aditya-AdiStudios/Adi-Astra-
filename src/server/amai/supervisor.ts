@@ -8,20 +8,20 @@ import type {
   AmaiSubtask,
   AmaiSubtaskResult,
   AmaiTimelineCard,
-} from "../../types/amai.ts";
-import type { AuteToolContext, AuteToolDefinition } from "../../types/aute.ts";
-import type { AgentCardCategory, AgentEventType, FileArtifact, PluginProvenanceSource, WebSource } from "../../types.ts";
-import { ToolExecutionEngine } from "../aute/executionEngine.ts";
-import { createUserScopedRegistry } from "../aute/index.ts";
-import { hydrateUserCustomTools } from "../aute/customTools.ts";
-import { hydrateUserMcpServers, syncMcpServerToolsInRegistry } from "../aute/mcpClient.ts";
-import { hydrateUserPermissionPolicy } from "../aute/permissionManager.ts";
-import { globalToolRegistry } from "../aute/toolRegistry.ts";
-import { hydrateDeveloperTools } from "../developer/customToolsEngine.ts";
-import { buildRelevantMemoryContext, hydrateUserMemoriesV2 } from "../memory/memoryEngine.ts";
-import { getGeminiKey } from "../multimodal/multimodalEngine.ts";
-import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.ts";
-import { AMAI_AGENT_PROFILES, buildAgentScopedRegistry } from "./agents.ts";
+} from "../../types/amai.js";
+import type { AuteToolContext, AuteToolDefinition } from "../../types/aute.js";
+import type { AgentCardCategory, AgentEventType, FileArtifact, PluginProvenanceSource, WebSource } from "../../types.js";
+import { ToolExecutionEngine } from "../aute/executionEngine.js";
+import { createUserScopedRegistry } from "../aute/index.js";
+import { hydrateUserCustomTools } from "../aute/customTools.js";
+import { hydrateUserMcpServers, syncMcpServerToolsInRegistry } from "../aute/mcpClient.js";
+import { hydrateUserPermissionPolicy } from "../aute/permissionManager.js";
+import { globalToolRegistry } from "../aute/toolRegistry.js";
+import { hydrateDeveloperTools } from "../developer/customToolsEngine.js";
+import { buildRelevantMemoryContext, hydrateUserMemoriesV2 } from "../memory/memoryEngine.js";
+import { getGeminiKey } from "../multimodal/multimodalEngine.js";
+import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.js";
+import { AMAI_AGENT_PROFILES, buildAgentScopedRegistry } from "./agents.js";
 
 const PLANNER_MODELS = [
   "gemini-3.5-flash-lite",

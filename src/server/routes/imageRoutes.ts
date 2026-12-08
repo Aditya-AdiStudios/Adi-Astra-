@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { getAI, initPuter, sanitizePromptForImage } from "../core/aiClients.ts";
-import { optionalApiKey } from "../core/expressFactory.ts";
+import { getAI, initPuter, sanitizePromptForImage } from "../core/aiClients.js";
+import { optionalApiKey } from "../core/expressFactory.js";
 
 let providerStatusCache: any = null;
 let providerStatusCacheTime = 0;

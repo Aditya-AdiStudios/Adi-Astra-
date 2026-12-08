@@ -2,14 +2,14 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { CronExpressionParser } from "cron-parser";
-import type { AuteToolContext } from "../../types/aute.ts";
-import { ToolExecutionEngine } from "../aute/executionEngine.ts";
-import { createUserScopedRegistry } from "../aute/index.ts";
-import { hydrateUserPermissionPolicy } from "../aute/permissionManager.ts";
-import { hydrateUserCustomTools } from "../aute/customTools.ts";
-import { hydrateDeveloperTools } from "../developer/customToolsEngine.ts";
-import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.ts";
-import { assertSafePublicUrl, safeFetch } from "../security/ssrfGuard.ts";
+import type { AuteToolContext } from "../../types/aute.js";
+import { ToolExecutionEngine } from "../aute/executionEngine.js";
+import { createUserScopedRegistry } from "../aute/index.js";
+import { hydrateUserPermissionPolicy } from "../aute/permissionManager.js";
+import { hydrateUserCustomTools } from "../aute/customTools.js";
+import { hydrateDeveloperTools } from "../developer/customToolsEngine.js";
+import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.js";
+import { assertSafePublicUrl, safeFetch } from "../security/ssrfGuard.js";
 import {
   acquireWorkflowLease,
   atomicWriteFileSync,
@@ -23,7 +23,7 @@ import {
   upsertWorkflowEnvelope,
   withStoreMutex,
   type StoredWorkflowEnvelope,
-} from "../storage/persistentStore.ts";
+} from "../storage/persistentStore.js";
 
 export type AutomationTriggerType = "one_time" | "scheduled" | "recurring" | "event" | "conditional";
 export type AutomationStatus = "active" | "paused" | "cancelled" | "completed" | "failed";

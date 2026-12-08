@@ -1,10 +1,10 @@
 import crypto from "crypto";
 import { Router } from "express";
-import { getAI, sanitizePromptForImage } from "../core/aiClients.ts";
-import { authAdmin } from "../core/firebaseAdmin.ts";
-import { resolveCallerIdentity } from "../security/firebaseAuth.ts";
-import { createThreeDRoutes } from "../threeD/threeDRoutes.ts";
-import { startThreeDGenerationJob } from "../threeD/threeDJobService.ts";
+import { getAI, sanitizePromptForImage } from "../core/aiClients.js";
+import { authAdmin } from "../core/firebaseAdmin.js";
+import { resolveCallerIdentity } from "../security/firebaseAuth.js";
+import { createThreeDRoutes } from "../threeD/threeDRoutes.js";
+import { startThreeDGenerationJob } from "../threeD/threeDJobService.js";
 
 export function createCreativeRoutes(): Router {
   const router = Router();

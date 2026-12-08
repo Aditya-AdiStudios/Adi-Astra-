@@ -1,6 +1,6 @@
-import { createVercelApiHandler } from "../src/server/core/expressFactory.ts";
-import { createGeminiRoutes } from "../src/server/routes/geminiRoutes.ts";
-import { createVoiceRoutes } from "../src/server/routes/voiceRoutes.ts";
+import { createVercelApiHandler } from "../src/server/core/expressFactory.js";
+import { createGeminiRoutes } from "../src/server/routes/geminiRoutes.js";
+import { createVoiceRoutes } from "../src/server/routes/voiceRoutes.js";
 
 export default createVercelApiHandler((app) => {
   app.use(createGeminiRoutes());

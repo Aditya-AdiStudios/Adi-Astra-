@@ -1,11 +1,11 @@
-import type { AuteToolDefinition } from "../../../types/aute.ts";
+import type { AuteToolDefinition } from "../../../types/aute.js";
 import {
   createWorkflow,
   executeWorkflow,
   getExecutionLogs,
   listWorkflows,
   setWorkflowStatus,
-} from "../../automation/automationEngine.ts";
+} from "../../automation/automationEngine.js";
 
 export function createAutomationTools(): AuteToolDefinition[] {
   return [

@@ -1,12 +1,12 @@
 import express from "express";
-import { requireAuthenticatedCaller } from "../security/firebaseAuth.ts";
+import { requireAuthenticatedCaller } from "../security/firebaseAuth.js";
 import {
   createOrUpdateDeveloperTool,
   deleteDeveloperToolAsync,
   getDeveloperToolAsync,
   invokeDeveloperCustomTool,
   listDeveloperToolsAsync,
-} from "./customToolsEngine.ts";
+} from "./customToolsEngine.js";
 
 export function createCustomToolsRoutes(deps: { authAdmin: any }): express.Router {
   const router = express.Router();

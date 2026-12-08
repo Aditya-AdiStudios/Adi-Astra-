@@ -5,8 +5,8 @@ import type {
   ThreeDGenerationMode,
   ThreeDMultiViewImages,
   ThreeDQualityLevel,
-} from "./types.ts";
-import { inferFormatFromUrlOrContentType } from "./meshValidation.ts";
+} from "./types.js";
+import { inferFormatFromUrlOrContentType } from "./meshValidation.js";
 
 const FAL_QUEUE_BASE = "https://queue.fal.run";
 

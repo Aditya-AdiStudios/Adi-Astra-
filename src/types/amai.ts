@@ -1,5 +1,5 @@
-import type { AgentCardCategory, AgentEvent, FileArtifact, PluginProvenanceSource, WebSource } from "../types.ts";
-import type { AutePermissionScope } from "./aute.ts";
+import type { AgentCardCategory, AgentEvent, FileArtifact, PluginProvenanceSource, WebSource } from "../types.js";
+import type { AutePermissionScope } from "./aute.js";
 
 export type AmaiAgentId =
   | "planning_agent"

@@ -6,7 +6,7 @@ import type {
   ProceduralComponentSpec,
   ProceduralMaterialSpec,
   SemanticValidationReport,
-} from "../types.ts";
+} from "../types.js";
 
 /**
  * Domain-specific 3D Object Templates, Classification & Configurable Semantic Rules

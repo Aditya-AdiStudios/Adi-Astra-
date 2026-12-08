@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import type { AuteAgentCheckpoint } from "../../types/aute.ts";
+import type { AuteAgentCheckpoint } from "../../types/aute.js";
 
 export class AuteContextManager {
   public readonly runId: string;

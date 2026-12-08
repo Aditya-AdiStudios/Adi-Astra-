@@ -1,5 +1,5 @@
 import express, { Router } from 'express';
-import { requireAuthenticatedCaller } from '../security/firebaseAuth.ts';
+import { requireAuthenticatedCaller } from '../security/firebaseAuth.js';
 import {
   appendUploadChunk,
   compareDocuments,
@@ -16,7 +16,7 @@ import {
   readFilePaginated,
   saveUserFileBuffer,
   searchInsideDocument,
-} from './fileIntelligenceEngine.ts';
+} from './fileIntelligenceEngine.js';
 
 export interface FileRoutesOptions {
   authAdmin?: any;

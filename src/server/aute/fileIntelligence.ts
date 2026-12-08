@@ -9,8 +9,8 @@ import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import type {
   AuteToolDefinition,
   AuteToolHandlerResult,
-} from "../../types/aute.ts";
-import { getPersistentDataDir } from "../storage/persistentStore.ts";
+} from "../../types/aute.js";
+import { getPersistentDataDir } from "../storage/persistentStore.js";
 
 const FILES_DIR = (process.env.ADI_FILES_DIR || "").trim()
   ? path.resolve(process.env.ADI_FILES_DIR!.trim())

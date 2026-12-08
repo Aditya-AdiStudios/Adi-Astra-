@@ -1,5 +1,5 @@
 import express from "express";
-import { requireAuthenticatedCaller, resolveCallerIdentity } from "../security/firebaseAuth.ts";
+import { requireAuthenticatedCaller, resolveCallerIdentity } from "../security/firebaseAuth.js";
 import {
   analyzeAudioWithGemini,
   analyzeImageWithGemini,
@@ -10,7 +10,7 @@ import {
   resolvePersistentMediaFile,
   savePersistentMedia,
   verifyMediaAccessToken,
-} from "./multimodalEngine.ts";
+} from "./multimodalEngine.js";
 
 export function createMultimodalRoutes(deps: { authAdmin: any }): express.Router {
   const router = express.Router();

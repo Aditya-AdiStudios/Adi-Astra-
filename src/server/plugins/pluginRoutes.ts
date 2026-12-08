@@ -1,19 +1,19 @@
 import { Router } from 'express';
-import { OFFICIAL_PLUGINS } from '../../config/pluginsCatalog.ts';
+import { OFFICIAL_PLUGINS } from '../../config/pluginsCatalog.js';
 import {
   checkUserRateLimit,
   requireAuthenticatedCaller,
   resolveCallerIdentity,
-} from '../security/firebaseAuth.ts';
+} from '../security/firebaseAuth.js';
 import {
   getAllOAuthConfigurationReport,
   getGoogleWorkspaceOAuthConfig,
   resolveOAuthProviderConfig,
-} from './oauthConfig.ts';
+} from './oauthConfig.js';
 import {
   issuePersistentOAuthState,
   verifyAndConsumePersistentOAuthState,
-} from './persistentOAuthState.ts';
+} from './persistentOAuthState.js';
 import {
   checkIsPluginConfigured,
   executePluginToolOnBackend,
@@ -24,7 +24,7 @@ import {
   savePluginCredentialsAsync,
   testPluginConnection,
   updatePluginPermissionsAsync,
-} from './pluginBackend.ts';
+} from './pluginBackend.js';
 
 export interface PluginRoutesOptions {
   authAdmin?: any;

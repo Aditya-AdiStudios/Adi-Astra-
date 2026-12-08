@@ -52,5 +52,23 @@
     "toolId": "github_createIssue",
     "argsHash": "44136fa355b3678a",
     "expiresAt": 1796188373803
+  },
+  "Q1Ql1IfUPOuln-q6aud5pOPg": {
+    "userId": "local_924ae88b30ec4746e641109f",
+    "toolId": "memory_delete",
+    "argsHash": "44136fa355b3678a",
+    "expiresAt": 1796697872557
+  },
+  "pUcXfjteEkdxbEQkKlDA6EdF": {
+    "userId": "local_924ae88b30ec4746e641109f",
+    "toolId": "automation_create_workflow",
+    "argsHash": "44136fa355b3678a",
+    "expiresAt": 1796697872558
+  },
+  "PfldhQbnxodPaZQZgRqpuVEU": {
+    "userId": "local_924ae88b30ec4746e641109f",
+    "toolId": "github_createIssue",
+    "argsHash": "44136fa355b3678a",
+    "expiresAt": 1796697872558
   }
 }

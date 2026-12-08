@@ -3,9 +3,9 @@ import type {
   AuteToolContext,
   AuteToolDefinition,
   PublicAuteToolDescriptor,
-} from "../../types/aute.ts";
-import { listUserCustomAuteTools, resolveUserCustomTool } from "./customTools.ts";
-import { toolPermissionManager } from "./permissionManager.ts";
+} from "../../types/aute.js";
+import { listUserCustomAuteTools, resolveUserCustomTool } from "./customTools.js";
+import { toolPermissionManager } from "./permissionManager.js";
 
 export class AuteToolRegistry {
   private tools = new Map<string, AuteToolDefinition>();

@@ -1,10 +1,10 @@
 import { Router } from "express";
-import type { AuteToolContext } from "../../types/aute.ts";
+import type { AuteToolContext } from "../../types/aute.js";
 import {
   checkUserRateLimit,
   requireAuthenticatedCaller,
   resolveCallerIdentity,
-} from "../security/firebaseAuth.ts";
+} from "../security/firebaseAuth.js";
 import {
   AuteActivityTracker,
   addUserMcpServer,
@@ -28,8 +28,8 @@ import {
   toolExecutionEngine,
   toolSelectionEngine,
   updateUserPermissionPolicyAsync,
-} from "./index.ts";
-import { globalOrchestrator } from "./orchestrator.ts";
+} from "./index.js";
+import { globalOrchestrator } from "./orchestrator.js";
 import {
   deleteUserMemoryRecord,
   hydrateAuteUserMemories,
@@ -38,7 +38,7 @@ import {
   saveUserMemory,
   setUserMemoryEnabled,
   updateUserMemoryRecord,
-} from "./memoryEngine.ts";
+} from "./memoryEngine.js";
 import {
   createAutomationWorkflowAsync,
   deleteAutomationWorkflowAsync,
@@ -47,17 +47,17 @@ import {
   handleAutomationWebhook,
   listUserAutomationsAsync,
   updateAutomationStatusAsync,
-} from "./automationEngine.ts";
+} from "./automationEngine.js";
 import {
   createOrUpdateCustomTool,
   deleteUserCustomToolAsync,
   hydrateUserCustomTools,
   listUserCustomToolsAsync,
-} from "./customTools.ts";
-import { hydrateDeveloperTools } from "../developer/customToolsEngine.ts";
-import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.ts";
-import { getBrowserRuntimeStatus, probeBrowserRuntimeHealth } from "./tools/browserAgent.ts";
-import { getComputerUseRuntimeStatus, probeComputerUseHealth } from "./tools/computerUse.ts";
+} from "./customTools.js";
+import { hydrateDeveloperTools } from "../developer/customToolsEngine.js";
+import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.js";
+import { getBrowserRuntimeStatus, probeBrowserRuntimeHealth } from "./tools/browserAgent.js";
+import { getComputerUseRuntimeStatus, probeComputerUseHealth } from "./tools/computerUse.js";
 
 export interface AuteRoutesOptions {
   authAdmin?: any;

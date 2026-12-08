@@ -1,5 +1,5 @@
-import type { CodexFramework } from "../types/codex.ts";
-import { detectProjectFramework } from "./codexAdapters.ts";
+import type { CodexFramework } from "../types/codex.js";
+import { detectProjectFramework } from "./codexAdapters.js";
 
 export type ProjectFileCategory =
   | "config"

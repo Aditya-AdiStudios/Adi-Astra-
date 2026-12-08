@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import zlib from "zlib";
-import type { ProceduralMaterialSpec, ProceduralTexturePattern, ThreeDQualityLevel } from "../types.ts";
-import { ensureBoxProjectedUVs } from "./astraGeometryBuilder.ts";
+import type { ProceduralMaterialSpec, ProceduralTexturePattern, ThreeDQualityLevel } from "../types.js";
+import { ensureBoxProjectedUVs } from "./astraGeometryBuilder.js";
 
 /**
  * Tool 5: Astra Texture Studio

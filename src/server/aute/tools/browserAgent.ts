@@ -5,9 +5,9 @@ import type {
   AuteToolDefinition,
   AuteToolHandlerResult,
   BrowserRuntimeStatus,
-} from "../../../types/aute.ts";
-import { saveUserFileBuffer } from "../../files/fileIntelligenceEngine.ts";
-import { assertSafePublicUrl, safeFetch } from "../../security/ssrfGuard.ts";
+} from "../../../types/aute.js";
+import { saveUserFileBuffer } from "../../files/fileIntelligenceEngine.js";
+import { assertSafePublicUrl, safeFetch } from "../../security/ssrfGuard.js";
 
 interface BrowserSessionMeta {
   sessionId: string;

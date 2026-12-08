@@ -5,14 +5,14 @@ import type {
   AuteToolDefinition,
   AuteToolHandlerResult,
   AuteToolResult,
-} from "../../types/aute.ts";
-import { AuteActivityTracker } from "./activityTracker.ts";
-import { recordAuteAuditEvent } from "./auditLogger.ts";
-import { toolErrorRecovery } from "./errorRecovery.ts";
-import { toolPermissionManager } from "./permissionManager.ts";
-import { toolResultProcessor } from "./resultProcessor.ts";
-import { redactSensitiveData, validateJsonSchema } from "./schemaValidator.ts";
-import { globalToolRegistry, AuteToolRegistry } from "./toolRegistry.ts";
+} from "../../types/aute.js";
+import { AuteActivityTracker } from "./activityTracker.js";
+import { recordAuteAuditEvent } from "./auditLogger.js";
+import { toolErrorRecovery } from "./errorRecovery.js";
+import { toolPermissionManager } from "./permissionManager.js";
+import { toolResultProcessor } from "./resultProcessor.js";
+import { redactSensitiveData, validateJsonSchema } from "./schemaValidator.js";
+import { globalToolRegistry, AuteToolRegistry } from "./toolRegistry.js";
 
 function inferRunningLabel(tool: AuteToolDefinition): AuteTimelineStateLabel {
   if (tool.id === "web_search") return "Searching the web";

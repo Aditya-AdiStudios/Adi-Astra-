@@ -7,17 +7,17 @@ import type {
   AuteExecutionTraceEvent,
   AuteToolContext,
   AuteToolResult,
-} from "../../types/aute.ts";
-import { AuteActivityTracker } from "./activityTracker.ts";
-import { geminiToolAdapter } from "./adapters/providerAdapters.ts";
-import { hydrateUserCustomTools } from "./customTools.ts";
-import { ToolExecutionEngine } from "./executionEngine.ts";
-import { hydrateUserMcpServers, syncMcpServerToolsInRegistry } from "./mcpClient.ts";
-import { hydrateAuteUserMemories, isUserMemoryEnabled, summarizeUserMemoryContext } from "./memoryEngine.ts";
-import { getUserPermissionPolicy, hydrateUserPermissionPolicy } from "./permissionManager.ts";
-import { globalToolRegistry } from "./toolRegistry.ts";
-import { hydrateDeveloperTools } from "../developer/customToolsEngine.ts";
-import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.ts";
+} from "../../types/aute.js";
+import { AuteActivityTracker } from "./activityTracker.js";
+import { geminiToolAdapter } from "./adapters/providerAdapters.js";
+import { hydrateUserCustomTools } from "./customTools.js";
+import { ToolExecutionEngine } from "./executionEngine.js";
+import { hydrateUserMcpServers, syncMcpServerToolsInRegistry } from "./mcpClient.js";
+import { hydrateAuteUserMemories, isUserMemoryEnabled, summarizeUserMemoryContext } from "./memoryEngine.js";
+import { getUserPermissionPolicy, hydrateUserPermissionPolicy } from "./permissionManager.js";
+import { globalToolRegistry } from "./toolRegistry.js";
+import { hydrateDeveloperTools } from "../developer/customToolsEngine.js";
+import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.js";
 
 export const AMAI_AGENT_ROSTER: AmaiAgentSpec[] = [
   {
