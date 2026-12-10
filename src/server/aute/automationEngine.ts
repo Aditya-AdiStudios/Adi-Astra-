@@ -5,8 +5,8 @@ import type {
   AutePlanStep,
   AuteToolDefinition,
   AuteToolHandlerResult,
-} from "../../types/aute.ts";
-import { getUserPermissionPolicy, hydrateUserPermissionPolicy } from "./permissionManager.ts";
+} from "../../types/aute.js";
+import { getUserPermissionPolicy, hydrateUserPermissionPolicy } from "./permissionManager.js";
 import {
   acquireWorkflowLease,
   atomicWriteFileSync,
@@ -20,7 +20,7 @@ import {
   upsertWorkflowEnvelope,
   withStoreMutex,
   type StoredWorkflowEnvelope,
-} from "../storage/persistentStore.ts";
+} from "../storage/persistentStore.js";
 
 const LEGACY_AUTOMATIONS_FILE = path.join(process.cwd(), ".adi_automations.json");
 

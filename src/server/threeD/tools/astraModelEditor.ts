@@ -1,21 +1,21 @@
 import crypto from "crypto";
 import * as THREE from "three";
 import { ThinkingLevel, Type } from "@google/genai";
-import { getAI, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.ts";
-import { analyzeThreeDRequestWithGemini } from "../gemini3DOrchestrator.ts";
-import { validateThreeDBinary } from "../meshValidation.ts";
-import { getStored3DModelBinary, getStored3DModelById, saveGenerated3DModel } from "../threeDStorage.ts";
+import { getAI, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.js";
+import { analyzeThreeDRequestWithGemini } from "../gemini3DOrchestrator.js";
+import { validateThreeDBinary } from "../meshValidation.js";
+import { getStored3DModelBinary, getStored3DModelById, saveGenerated3DModel } from "../threeDStorage.js";
 import {
   ADI_ASTRA_3D_ENGINE_IDENTITY,
   type StoredThreeDModel,
   type ThreeDAiEditRequest,
   type ThreeDQualityLevel,
-} from "../types.ts";
-import { exportGroupToGLB, parseGlbBufferToGroup } from "./astraExportStudio.ts";
-import { inspectProceduralScene } from "./astraMeshInspector.ts";
-import { disposeSceneResources, runLocalAstraMultiToolPipeline } from "./astraPipelineOrchestrator.ts";
-import { inspectSemantics3D } from "./astraSemantic3DInspector.ts";
-import { runAstraTextureStudio } from "./astraTextureStudio.ts";
+} from "../types.js";
+import { exportGroupToGLB, parseGlbBufferToGroup } from "./astraExportStudio.js";
+import { inspectProceduralScene } from "./astraMeshInspector.js";
+import { disposeSceneResources, runLocalAstraMultiToolPipeline } from "./astraPipelineOrchestrator.js";
+import { inspectSemantics3D } from "./astraSemantic3DInspector.js";
+import { runAstraTextureStudio } from "./astraTextureStudio.js";
 
 const EDITOR_MODELS = [
   "gemini-3.1-flash-lite",

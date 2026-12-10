@@ -1,9 +1,9 @@
-import { createAmaiRoutes } from "../src/server/amai/amaiRoutes.ts";
-import { initializeAuteRegistry } from "../src/server/aute/index.ts";
-import { createAutomationRoutes } from "../src/server/automation/automationRoutes.ts";
-import { createVercelApiHandler } from "../src/server/core/expressFactory.ts";
-import { getAuthAdmin } from "../src/server/core/firebaseAdmin.ts";
-import { createMemoryRoutes } from "../src/server/memory/memoryRoutes.ts";
+import { createAmaiRoutes } from "../src/server/amai/amaiRoutes.js";
+import { initializeAuteRegistry } from "../src/server/aute/index.js";
+import { createAutomationRoutes } from "../src/server/automation/automationRoutes.js";
+import { createVercelApiHandler } from "../src/server/core/expressFactory.js";
+import { getAuthAdmin } from "../src/server/core/firebaseAdmin.js";
+import { createMemoryRoutes } from "../src/server/memory/memoryRoutes.js";
 
 export default createVercelApiHandler((app) => {
   initializeAuteRegistry();

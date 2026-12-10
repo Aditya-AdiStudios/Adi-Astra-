@@ -1,9 +1,9 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import type { AuteJsonSchema, AutePermissionScope, AuteToolDefinition } from "../../types/aute.ts";
-import { decryptSecret, encryptSecret } from "../plugins/pluginBackend.ts";
-import { assertSafePublicUrl, safeFetch } from "../security/ssrfGuard.ts";
+import type { AuteJsonSchema, AutePermissionScope, AuteToolDefinition } from "../../types/aute.js";
+import { decryptSecret, encryptSecret } from "../plugins/pluginBackend.js";
+import { assertSafePublicUrl, safeFetch } from "../security/ssrfGuard.js";
 import {
   atomicWriteFileSync,
   detectPersistentBackendMode,
@@ -12,7 +12,7 @@ import {
   kvGet,
   kvSet,
   withStoreMutex,
-} from "../storage/persistentStore.ts";
+} from "../storage/persistentStore.js";
 
 export type CustomToolAuthMethod = "none" | "bearer" | "api_key_header" | "basic";
 

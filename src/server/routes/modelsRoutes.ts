@@ -3,13 +3,13 @@ import {
   ADI_ASTRA_MODELS,
   getPublicAdiAstraModels,
   getUpcomingAdiAstraModels,
-} from "../../config/adiAstraRegistry.ts";
+} from "../../config/adiAstraRegistry.js";
 import {
   adiAstraRuntimeAvailability,
   getAIForKey,
   isKeyFailoverWorthyError,
   resolveGeminiKeyPool,
-} from "../core/aiClients.ts";
+} from "../core/aiClients.js";
 
 export function createModelsRoutes(): Router {
   const router = Router();

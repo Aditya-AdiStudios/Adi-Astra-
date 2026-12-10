@@ -1,7 +1,7 @@
-import type { AmaiAgentId, AmaiAgentProfile } from "../../types/amai.ts";
-import type { AuteToolDefinition } from "../../types/aute.ts";
-import { AuteToolRegistry } from "../aute/toolRegistry.ts";
-import { runCodexAgentEngine } from "../codexAgentEngine.ts";
+import type { AmaiAgentId, AmaiAgentProfile } from "../../types/amai.js";
+import type { AuteToolDefinition } from "../../types/aute.js";
+import { AuteToolRegistry } from "../aute/toolRegistry.js";
+import { runCodexAgentEngine } from "../codexAgentEngine.js";
 
 export const AMAI_AGENT_PROFILES: Record<AmaiAgentId, AmaiAgentProfile> = {
   planning_agent: {

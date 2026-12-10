@@ -1,4 +1,4 @@
-import type { AuteToolCategory, AuteToolContext, AuteToolDefinition } from "../../types/aute.ts";
+import type { AuteToolCategory, AuteToolContext, AuteToolDefinition } from "../../types/aute.js";
 
 export interface IntentDiscoveryReport {
   intents: string[];

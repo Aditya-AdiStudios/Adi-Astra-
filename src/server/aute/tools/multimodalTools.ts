@@ -1,12 +1,12 @@
 import fs from "fs";
-import type { AuteToolDefinition } from "../../../types/aute.ts";
+import type { AuteToolDefinition } from "../../../types/aute.js";
 import {
   analyzeAudioWithGemini,
   analyzeImageWithGemini,
   analyzeVideoWithGemini,
   getMultimodalCapabilities,
-} from "../../multimodal/multimodalEngine.ts";
-import { getUserFileRecord, resolveUserFilePath } from "../../files/fileIntelligenceEngine.ts";
+} from "../../multimodal/multimodalEngine.js";
+import { getUserFileRecord, resolveUserFilePath } from "../../files/fileIntelligenceEngine.js";
 
 function resolveMediaFromVault(
   userId: string,

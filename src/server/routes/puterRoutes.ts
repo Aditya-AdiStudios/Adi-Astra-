@@ -1,13 +1,13 @@
 import crypto from "crypto";
 import { Router } from "express";
-import { sanitizeGeminiFunctionDeclarations } from "../aute/adapters/providerAdapters.ts";
+import { sanitizeGeminiFunctionDeclarations } from "../aute/adapters/providerAdapters.js";
 import {
   getAI,
   getServerPuterCreditsExhaustedUntil,
   initPuter,
   markServerPuterCreditsExhausted,
   sanitizePromptForImage,
-} from "../core/aiClients.ts";
+} from "../core/aiClients.js";
 
 let puterModelsCache: any[] | null = null;
 let puterModelsCacheTime = 0;

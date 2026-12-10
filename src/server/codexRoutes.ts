@@ -5,18 +5,18 @@ import net from "net";
 import path from "path";
 import type { Duplex } from "stream";
 import esbuild from "esbuild";
-import type { CodexProject, CodexStreamChunk } from "../types/codex.ts";
-import { codexExternalSandbox, codexSandboxManager, getActiveSandboxProviderStatus } from "./codexSandboxManager.ts";
+import type { CodexProject, CodexStreamChunk } from "../types/codex.js";
+import { codexExternalSandbox, codexSandboxManager, getActiveSandboxProviderStatus } from "./codexSandboxManager.js";
 import {
   detectProjectFramework,
   getFrameworkAdapter,
   type SandboxContext,
-} from "./codexAdapters.ts";
-import { codexRuntimeManager } from "./codexRuntimeManager.ts";
-import { buildProjectIndex } from "./codexProjectIndex.ts";
-import { runCodexAgentEngine } from "./codexAgentEngine.ts";
-import { extractUserGeminiApiKeysFromRequest } from "./core/aiClients.ts";
-import { resolveCallerIdentity } from "./security/firebaseAuth.ts";
+} from "./codexAdapters.js";
+import { codexRuntimeManager } from "./codexRuntimeManager.js";
+import { buildProjectIndex } from "./codexProjectIndex.js";
+import { runCodexAgentEngine } from "./codexAgentEngine.js";
+import { extractUserGeminiApiKeysFromRequest } from "./core/aiClients.js";
+import { resolveCallerIdentity } from "./security/firebaseAuth.js";
 
 const PREVIEW_ERROR_BRIDGE_SCRIPT = `
 <script data-adi-codex-bridge="true">
@@ -1144,7 +1144,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
         return res.status(400).json({ error: "Missing project or files" });
       }
       const detected = detectProjectFramework(project.files, project.framework);
-      const { bundleCodexProject } = await import("./codexServerBundler.ts");
+      const { bundleCodexProject } = await import("./codexServerBundler.js");
       const result = bundleCodexProject(project as CodexProject);
       return res.json({
         ...result,

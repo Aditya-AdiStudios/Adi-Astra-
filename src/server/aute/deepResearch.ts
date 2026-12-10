@@ -3,15 +3,15 @@ import type {
   AuteExecutionTraceEvent,
   AuteToolDefinition,
   AuteToolHandlerResult,
-} from "../../types/aute.ts";
-import { getPreferredGeminiApiKey } from "../core/aiClients.ts";
-import { AuteActivityTracker } from "./activityTracker.ts";
+} from "../../types/aute.js";
+import { getPreferredGeminiApiKey } from "../core/aiClients.js";
+import { AuteActivityTracker } from "./activityTracker.js";
 import {
   advancedWebSearch,
   openWebpage,
   type ExtractedWebPage,
   type SearchHit,
-} from "./tools/webSearchTools.ts";
+} from "./tools/webSearchTools.js";
 
 export interface DeepResearchInput {
   topic: string;

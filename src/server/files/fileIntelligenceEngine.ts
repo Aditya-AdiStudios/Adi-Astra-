@@ -10,7 +10,7 @@ import path from 'path';
 import readline from 'readline';
 import { promisify } from 'util';
 
-import { getPersistentDataDir } from '../storage/persistentStore.ts';
+import { getPersistentDataDir } from '../storage/persistentStore.js';
 
 const execFileAsync = promisify(execFile);
 

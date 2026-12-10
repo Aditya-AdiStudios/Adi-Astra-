@@ -1,6 +1,6 @@
 import { ThinkingLevel, Type } from "@google/genai";
 import * as THREE from "three";
-import { getAI, hasGeminiApiKey, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.ts";
+import { getAI, hasGeminiApiKey, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.js";
 import type {
   Gemini3DSpec,
   ObjectCategoryId,
@@ -9,9 +9,9 @@ import type {
   SemanticPreviewAngle,
   SemanticValidationReport,
   ThreeDQualityLevel,
-} from "../types.ts";
-import { classifyObjectCategory, getCategoryTemplateDefinition } from "./astraObjectTemplates.ts";
-import { encodeRgbaPng } from "./astraTextureStudio.ts";
+} from "../types.js";
+import { classifyObjectCategory, getCategoryTemplateDefinition } from "./astraObjectTemplates.js";
+import { encodeRgbaPng } from "./astraTextureStudio.js";
 
 /**
  * Tool 10: Astra Semantic 3D Inspector

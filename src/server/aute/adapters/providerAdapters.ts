@@ -3,8 +3,8 @@ import type {
   AuteToolCall,
   AuteToolDefinition,
   AuteToolResult,
-} from "../../../types/aute.ts";
-import { ADI_ASTRA_MODELS, getAdiAstraToolCapabilities } from "../../../config/adiAstraRegistry.ts";
+} from "../../../types/aute.js";
+import { ADI_ASTRA_MODELS, getAdiAstraToolCapabilities } from "../../../config/adiAstraRegistry.js";
 
 export interface ProviderToolAdapter {
   provider: "gemini" | "puter" | "adi_native";

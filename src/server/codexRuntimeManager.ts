@@ -4,19 +4,19 @@ import type {
   CodexFramework,
   CodexRuntimePhase,
   CodexRuntimeStatus,
-} from "../types/codex.ts";
+} from "../types/codex.js";
 import {
   codexExternalSandbox,
   codexSandboxManager,
   getActiveSandboxProviderStatus,
-} from "./codexSandboxManager.ts";
+} from "./codexSandboxManager.js";
 import {
   detectPackageManager,
   detectProjectFramework,
   getFrameworkAdapter,
   type AdapterCommandResult,
   type SandboxContext,
-} from "./codexAdapters.ts";
+} from "./codexAdapters.js";
 
 export function getRuntimeEngineLabel(framework: CodexFramework): string {
   switch (framework) {

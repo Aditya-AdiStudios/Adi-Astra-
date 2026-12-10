@@ -1,10 +1,10 @@
 import crypto from "crypto";
 import { Router } from "express";
-import { getAI, sanitizePromptForImage } from "../core/aiClients.ts";
-import { authAdmin } from "../core/firebaseAdmin.ts";
-import { resolveCallerIdentity } from "../security/firebaseAuth.ts";
-import { createThreeDRoutes } from "../threeD/threeDRoutes.ts";
-import { startThreeDGenerationJob } from "../threeD/threeDJobService.ts";
+import { getAI, sanitizePromptForImage } from "../core/aiClients.js";
+import { authAdmin } from "../core/firebaseAdmin.js";
+import { resolveCallerIdentity } from "../security/firebaseAuth.js";
+import { createThreeDRoutes } from "../threeD/threeDRoutes.js";
+import { startThreeDGenerationJob } from "../threeD/threeDJobService.js";
 
 export function createCreativeRoutes(): Router {
   const router = Router();
@@ -433,7 +433,7 @@ export function createCreativeRoutes(): Router {
   router.post("/api/3d/tripo/generate", async (req, res) => {
     try {
       const { prompt, quality } = req.body;
-      const { getTripoApiKey, submitTripoTask } = await import("../threeD/tripo3DClient.ts");
+      const { getTripoApiKey, submitTripoTask } = await import("../threeD/tripo3DClient.js");
       if (!getTripoApiKey()) return res.status(401).json({ error: "Missing TRIPO_API_KEY" });
       const submitted = await submitTripoTask({
         mode: "text-to-3d",
@@ -449,7 +449,7 @@ export function createCreativeRoutes(): Router {
   router.get("/api/3d/tripo/task/:taskId", async (req, res) => {
     try {
       const { taskId } = req.params;
-      const { getTripoApiKey, pollTripoTask } = await import("../threeD/tripo3DClient.ts");
+      const { getTripoApiKey, pollTripoTask } = await import("../threeD/tripo3DClient.js");
       if (!getTripoApiKey()) return res.status(401).json({ error: "Missing TRIPO_API_KEY" });
       const polled = await pollTripoTask(taskId);
       res.json({

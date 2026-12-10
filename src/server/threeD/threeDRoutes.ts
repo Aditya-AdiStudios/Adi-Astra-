@@ -1,19 +1,19 @@
 import { Router } from "express";
-import { authAdmin } from "../core/firebaseAdmin.ts";
-import { checkUserRateLimit, resolveCallerIdentity } from "../security/firebaseAuth.ts";
-import { analyzeThreeDRequestWithGemini } from "./gemini3DOrchestrator.ts";
+import { authAdmin } from "../core/firebaseAdmin.js";
+import { checkUserRateLimit, resolveCallerIdentity } from "../security/firebaseAuth.js";
+import { analyzeThreeDRequestWithGemini } from "./gemini3DOrchestrator.js";
 import {
   getMimeTypeFor3DFormat,
   inferFormatFromUrlOrContentType,
   validateReferenceImageInput,
   validateThreeDBinary,
-} from "./meshValidation.ts";
+} from "./meshValidation.js";
 import {
   getThreeDCapabilities,
   listThreeDJobsForUser,
   pollThreeDJobProgress,
   startThreeDGenerationJob,
-} from "./threeDJobService.ts";
+} from "./threeDJobService.js";
 import {
   createShareTokenFor3DModel,
   createUser3DProject,
@@ -34,12 +34,12 @@ import {
   uploadSourceMeshForEnhancement,
   verify3DFileAccessToken,
   verifyShareTokenFor3DModel,
-} from "./threeDStorage.ts";
-import { enhancePromptWithGemini, runAstraCopilotWithGemini } from "./tools/astraCopilot.ts";
-import { convertGlbBufferToFormat } from "./tools/astraExportStudio.ts";
-import { applyAiModelEdit } from "./tools/astraModelEditor.ts";
-import { generateTexturePreviewDataUris } from "./tools/astraTextureStudio.ts";
-import type { ProceduralTexturePattern, ThreeDFileFormat } from "./types.ts";
+} from "./threeDStorage.js";
+import { enhancePromptWithGemini, runAstraCopilotWithGemini } from "./tools/astraCopilot.js";
+import { convertGlbBufferToFormat } from "./tools/astraExportStudio.js";
+import { applyAiModelEdit } from "./tools/astraModelEditor.js";
+import { generateTexturePreviewDataUris } from "./tools/astraTextureStudio.js";
+import type { ProceduralTexturePattern, ThreeDFileFormat } from "./types.js";
 
 async function getEffective3DUserId(req: any): Promise<string> {
   const caller = await resolveCallerIdentity(req, authAdmin);

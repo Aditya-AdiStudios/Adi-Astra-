@@ -1,5 +1,5 @@
-import type { AuteExecutionTraceEvent, AuteTimelineStateLabel } from "../../types/aute.ts";
-import { redactSensitiveData } from "./schemaValidator.ts";
+import type { AuteExecutionTraceEvent, AuteTimelineStateLabel } from "../../types/aute.js";
+import { redactSensitiveData } from "./schemaValidator.js";
 
 export class AuteActivityTracker {
   private events: AuteExecutionTraceEvent[] = [];

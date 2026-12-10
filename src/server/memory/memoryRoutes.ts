@@ -1,5 +1,5 @@
 import express from "express";
-import { requireAuthenticatedCaller } from "../security/firebaseAuth.ts";
+import { requireAuthenticatedCaller } from "../security/firebaseAuth.js";
 import {
   buildRelevantMemoryContext,
   deleteMemory,
@@ -10,7 +10,7 @@ import {
   summarizeUserMemories,
   updateMemory,
   type MemoryTier,
-} from "./memoryEngine.ts";
+} from "./memoryEngine.js";
 
 export function createMemoryRoutes(deps: { authAdmin: any }): express.Router {
   const router = express.Router();

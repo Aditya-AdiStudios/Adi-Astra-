@@ -1,9 +1,9 @@
 import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
-import { getPersistentDataDir, getSupabaseAdminClient, kvGet, kvListByPrefix, kvSet, withStoreMutex } from "../storage/persistentStore.ts";
-import { getThreeDSigningSecret } from "./threeDStorage.ts";
-import { ADI_ASTRA_3D_ENGINE_IDENTITY, type ThreeDJobState } from "./types.ts";
+import { getPersistentDataDir, getSupabaseAdminClient, kvGet, kvListByPrefix, kvSet, withStoreMutex } from "../storage/persistentStore.js";
+import { getThreeDSigningSecret } from "./threeDStorage.js";
+import { ADI_ASTRA_3D_ENGINE_IDENTITY, type ThreeDJobState } from "./types.js";
 
 const JOB_TTL_MS = 60 * 60 * 1000;
 const DEDUP_WINDOW_MS = 12 * 1000;

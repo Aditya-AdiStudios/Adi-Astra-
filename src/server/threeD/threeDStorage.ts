@@ -1,15 +1,15 @@
 import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
-import { getPersistentDataDir, getSupabaseAdminClient, withStoreMutex } from "../storage/persistentStore.ts";
-import { getMimeTypeFor3DFormat } from "./meshValidation.ts";
+import { getPersistentDataDir, getSupabaseAdminClient, withStoreMutex } from "../storage/persistentStore.js";
+import { getMimeTypeFor3DFormat } from "./meshValidation.js";
 import {
   ADI_ASTRA_3D_ENGINE_IDENTITY,
   type StoredThreeDModel,
   type ThreeDFileFormat,
   type ThreeDProjectRecord,
   type ThreeDSceneSettings,
-} from "./types.ts";
+} from "./types.js";
 
 const BUCKET_NAME = "adi-media";
 const LOCAL_INDEX_FILENAME = "models_index.json";

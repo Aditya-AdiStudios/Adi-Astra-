@@ -1,9 +1,9 @@
 import type {
   AuteToolContext,
   AuteToolDefinition,
-} from "../../types/aute.ts";
-import { toolDiscoveryEngine, type IntentDiscoveryReport } from "./discoveryEngine.ts";
-import { globalToolRegistry, AuteToolRegistry } from "./toolRegistry.ts";
+} from "../../types/aute.js";
+import { toolDiscoveryEngine, type IntentDiscoveryReport } from "./discoveryEngine.js";
+import { globalToolRegistry, AuteToolRegistry } from "./toolRegistry.js";
 
 export interface SelectedToolsBundle {
   selected: AuteToolDefinition[];

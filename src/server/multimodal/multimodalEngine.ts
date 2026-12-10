@@ -5,8 +5,8 @@ import crypto from "crypto";
 import { execFile, spawnSync } from "child_process";
 import { promisify } from "util";
 import { GoogleGenAI } from "@google/genai";
-import { getPreferredGeminiApiKey } from "../core/aiClients.ts";
-import { getPersistentDataDir } from "../storage/persistentStore.ts";
+import { getPreferredGeminiApiKey } from "../core/aiClients.js";
+import { getPersistentDataDir } from "../storage/persistentStore.js";
 
 const execFileAsync = promisify(execFile);
 

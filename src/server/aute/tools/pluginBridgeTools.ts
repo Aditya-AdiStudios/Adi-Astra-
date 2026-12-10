@@ -1,12 +1,12 @@
-import { OFFICIAL_PLUGINS } from "../../../config/pluginsCatalog.ts";
+import { OFFICIAL_PLUGINS } from "../../../config/pluginsCatalog.js";
 import type {
   AutePermissionScope,
   AuteToolAvailability,
   AuteToolContext,
   AuteToolDefinition,
   AuteToolHandlerResult,
-} from "../../../types/aute.ts";
-import { executePluginToolOnBackend, getSafePluginStatus } from "../../plugins/pluginBackend.ts";
+} from "../../../types/aute.js";
+import { executePluginToolOnBackend, getSafePluginStatus } from "../../plugins/pluginBackend.js";
 
 function inferPluginScopes(toolName: string, isDestructive?: boolean): AutePermissionScope[] {
   const lower = toolName.toLowerCase();

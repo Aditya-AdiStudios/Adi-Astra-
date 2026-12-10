@@ -1,5 +1,5 @@
-import { safeFetch } from "../../security/ssrfGuard.ts";
-import type { AuteToolDefinition, AuteToolHandlerResult } from "../../../types/aute.ts";
+import { safeFetch } from "../../security/ssrfGuard.js";
+import type { AuteToolDefinition, AuteToolHandlerResult } from "../../../types/aute.js";
 
 export interface ExtractedWebPage {
   url: string;

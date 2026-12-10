@@ -1,8 +1,8 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { OFFICIAL_PLUGINS } from '../../config/pluginsCatalog.ts';
-import { assertSafePublicUrl, safeFetch } from '../security/ssrfGuard.ts';
+import { OFFICIAL_PLUGINS } from '../../config/pluginsCatalog.js';
+import { assertSafePublicUrl, safeFetch } from '../security/ssrfGuard.js';
 import {
   atomicWriteFileSync,
   detectPersistentBackendMode,
@@ -13,11 +13,11 @@ import {
   kvGet,
   kvListByPrefix,
   kvSet,
-} from '../storage/persistentStore.ts';
+} from '../storage/persistentStore.js';
 import {
   getGoogleWorkspaceOAuthConfig,
   resolveOAuthProviderConfig,
-} from './oauthConfig.ts';
+} from './oauthConfig.js';
 
 function getLegacyVaultFilePath(): string {
   return path.join(getPersistentDataDir(), '.adi_plugins_vault.json');

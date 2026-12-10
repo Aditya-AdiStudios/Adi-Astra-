@@ -6,7 +6,7 @@ import type {
   AuteToolContext,
   AuteToolDefinition,
   UserPermissionPolicy,
-} from "../../types/aute.ts";
+} from "../../types/aute.js";
 import {
   atomicWriteFileSync,
   detectPersistentBackendMode,
@@ -16,7 +16,7 @@ import {
   kvGet,
   kvSet,
   withStoreMutex,
-} from "../storage/persistentStore.ts";
+} from "../storage/persistentStore.js";
 
 const LEGACY_POLICY_STORE_PATH = path.join(process.cwd(), ".adi_aute_policies.json");
 

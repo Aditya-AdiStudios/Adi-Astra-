@@ -1,11 +1,11 @@
 import { ThinkingLevel, Type } from "@google/genai";
-import { getAI, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.ts";
+import { getAI, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.js";
 import type {
   AstraCopilotRequest,
   AstraCopilotResponse,
   ThreeDCapabilitiesResponse,
   ThreeDProviderId,
-} from "../types.ts";
+} from "../types.js";
 
 const COPILOT_MODELS = [
   "gemini-3.1-flash-lite",

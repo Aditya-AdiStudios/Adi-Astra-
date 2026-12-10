@@ -6,9 +6,9 @@ import type {
   AutePermissionScope,
   AuteToolDefinition,
   AuteToolHandlerResult,
-} from "../../types/aute.ts";
-import { decryptSecret, encryptSecret } from "../plugins/pluginBackend.ts";
-import { assertSafePublicUrl, safeFetch } from "../security/ssrfGuard.ts";
+} from "../../types/aute.js";
+import { decryptSecret, encryptSecret } from "../plugins/pluginBackend.js";
+import { assertSafePublicUrl, safeFetch } from "../security/ssrfGuard.js";
 import {
   atomicWriteFileSync,
   detectPersistentBackendMode,
@@ -17,7 +17,7 @@ import {
   kvGet,
   kvSet,
   withStoreMutex,
-} from "../storage/persistentStore.ts";
+} from "../storage/persistentStore.js";
 
 const LEGACY_SHARED_CUSTOM_TOOLS_FILE = path.join(process.cwd(), ".adi_custom_tools.json");
 

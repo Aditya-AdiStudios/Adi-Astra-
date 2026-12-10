@@ -1,6 +1,6 @@
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type { IncomingMessage, ServerResponse } from "http";
-import { extractUserGeminiApiKeysFromRequest, runWithGeminiKeyContext } from "./aiClients.ts";
+import { extractUserGeminiApiKeysFromRequest, runWithGeminiKeyContext } from "./aiClients.js";
 
 export function configureCorsMiddleware(app: Express): void {
   const configuredCorsOrigins = new Set(
@@ -118,7 +118,7 @@ export const optionalApiKey = async (req: any, res: any, next: any) => {
     const authHeader = String(req.headers.authorization || req.headers["x-api-key"] || "");
     const apiKey = authHeader.replace(/^Bearer\s+/i, "").trim();
     if (apiKey.startsWith("astra_") || apiKey.startsWith("adi_live_")) {
-      const { isApiKeyAuthError, verifyAndAuthorizeApiKey } = await import("../apiKeyService.ts");
+      const { isApiKeyAuthError, verifyAndAuthorizeApiKey } = await import("../apiKeyService.js");
       const check = await verifyAndAuthorizeApiKey({
         rawKey: apiKey,
         endpoint: req.path,

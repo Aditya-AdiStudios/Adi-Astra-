@@ -1,4 +1,4 @@
-import type { ThreeDGenerationMode, ThreeDQualityLevel } from "./types.ts";
+import type { ThreeDGenerationMode, ThreeDQualityLevel } from "./types.js";
 
 const TRIPO_API_BASE = "https://openapi.tripo3d.ai/v3";
 export const TRIPO_DEFAULT_MODEL_VERSION = "v3.1-20260211";

@@ -9,7 +9,7 @@ import {
   kvGet,
   kvSet,
   withStoreMutex,
-} from "../storage/persistentStore.ts";
+} from "../storage/persistentStore.js";
 
 export type MemoryTier = "preference" | "long_term" | "project" | "conversation_summary";
 

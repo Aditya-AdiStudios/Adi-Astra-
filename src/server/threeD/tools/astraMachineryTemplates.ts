@@ -3,7 +3,7 @@ import type {
   ProceduralAssemblyBlueprint,
   ProceduralComponentSpec,
   ProceduralMaterialSpec,
-} from "../types.ts";
+} from "../types.js";
 
 function inferColor(prompt: string, fallbackHex: string): string {
   const lower = prompt.toLowerCase();
