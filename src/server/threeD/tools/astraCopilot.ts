@@ -1,4 +1,4 @@
-import { Type } from "@google/genai";
+import { ThinkingLevel, Type } from "@google/genai";
 import { getAI, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.ts";
 import type {
   AstraCopilotRequest,
@@ -8,10 +8,10 @@ import type {
 } from "../types.ts";
 
 const COPILOT_MODELS = [
-  "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-3-flash-preview",
+  "gemini-3.8-flash",
   "gemini-4-hydrogen",
+  "gemini-3.5-flash",
 ];
 
 const COPILOT_RESPONSE_SCHEMA = {
@@ -236,12 +236,16 @@ Rules:
           contents: [{ role: "user", parts: [{ text: JSON.stringify(contextPayload) }] }],
           config: {
             systemInstruction,
-            temperature: 0.35,
+            ...(modelName.startsWith("gemini-4-")
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.XHIGH } }
+              : modelName === "gemini-3.1-flash-lite"
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH }, temperature: 0.35 }
+              : { temperature: 0.35 }),
             responseMimeType: "application/json",
             responseSchema: COPILOT_RESPONSE_SCHEMA,
           },
         }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error(`Copilot timeout (${modelName})`)), 15000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`Copilot timeout (${modelName})`)), modelName.startsWith("gemini-4-") ? 28000 : 18000)),
       ]);
 
       const rawText = typeof response?.text === "string" ? response.text : "";

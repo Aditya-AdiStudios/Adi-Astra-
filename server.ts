@@ -91,7 +91,7 @@ async function startServer() {
     { globalToolRegistry },
     { buildAdiSystemInstructionSync },
     { authAdmin, dbAdmin, getAuthAdmin },
-    { adiAstraRuntimeAvailability, getAI, getLiveAI, initPuter },
+    { adiAstraRuntimeAvailability, getAI, getAIForKey, getLiveAI, getLiveAIForKey, isKeyFailoverWorthyError, loadInitPuter, normalizeGeminiKeysList, resolveGeminiKeyPool },
     { ADI_VOICE_PROFILES, resolveCanonicalAdiVoice, resolveIndianLanguageMeta },
     { isSearchQuotaExhausted, markSearchQuotaExhausted, performLiveWebSearch },
     { configureBodyParsers, configureCorsMiddleware },
@@ -147,8 +147,8 @@ async function startServer() {
     throw err;
   });
 
-  // Keep reference to initPuter for module parity across runtimes
-  void initPuter;
+  // Keep reference to loadInitPuter for module parity across runtimes
+  void loadInitPuter;
 
   configureBodyParsers(app);
   configureCorsMiddleware(app);
@@ -370,6 +370,7 @@ async function startServer() {
         isTemporaryChat?: boolean;
         isUnpersonalized?: boolean;
         memoriesEnabled?: boolean;
+        geminiApiKeys?: string[];
       } = {};
 
       await new Promise<void>((resolve) => {
@@ -398,6 +399,12 @@ async function startServer() {
 
       if (isClientClosed) return;
 
+      const liveUserKeys = normalizeGeminiKeysList(initPayload.geminiApiKeys);
+      const liveKeyPool = resolveGeminiKeyPool(liveUserKeys);
+      if (liveKeyPool.length === 0) {
+        throw new Error("No Gemini API key is configured for Live Call.");
+      }
+
       const isExtendedThinking = currentModelId === "gemini-3.8-live-extended-thinking";
       const liveEngine = requestedEngine === "gemini" ? "gemini" : "adi_ai";
       const astraLivePublicId = isExtendedThinking ? "adi-astra-2.5-live-extended" : "adi-astra-2.2-live";
@@ -406,9 +413,7 @@ async function startServer() {
         : "Adi Astra 2.2 Live";
       const liveBackendDescription =
         liveEngine === "adi_ai"
-          ? `${astraLiveDisplayName} (${astraLivePublicId}, using ${
-              isExtendedThinking ? "Gemini 4.2 Live Extended" : "Gemini 4.2 Live"
-            }, powered by many combined LLMs, supported & powered by Adi Astra 1.0 Voice adi-astra-1.0-voice)`
+          ? `${astraLiveDisplayName} (${astraLivePublicId}, powered by many combined LLMs to provide the best performance and reasoning, supported & powered by Adi Astra 1.0 Voice adi-astra-1.0-voice)`
           : isExtendedThinking
             ? "Gemini 4.2 Live Extended"
             : "Gemini 4.2 Live";
@@ -588,22 +593,26 @@ async function startServer() {
         }
 
         if (!resultText && !isSearchQuotaExhausted()) {
-          try {
-            const groundedRes: any = await Promise.race([
-              getAI().models.generateContent({
-                model: "gemini-3.1-flash-lite",
-                contents: `Today is ${todayStr}. Provide a concise, factual summary (3-5 sentences) answering: ${rawQuery}`,
-                config: { tools: [{ googleSearch: {} }], maxOutputTokens: 280 },
-              }),
-              new Promise((_, reject) => setTimeout(() => reject(new Error("Live grounded search timeout")), 4500)),
-            ]);
-            if (groundedRes?.text) {
-              resultText = `Live Search Summary (${todayStr}):\n${groundedRes.text}`;
-            }
-          } catch (gErr: any) {
-            const msg = String(gErr?.message || gErr || "");
-            if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) {
-              markSearchQuotaExhausted();
+          for (const searchKeyEntry of liveKeyPool) {
+            try {
+              const groundedRes: any = await Promise.race([
+                getAIForKey(searchKeyEntry.key).models.generateContent({
+                  model: "gemini-3.1-flash-lite",
+                  contents: `Today is ${todayStr}. Provide a concise, factual summary (3-5 sentences) answering: ${rawQuery}`,
+                  config: { tools: [{ googleSearch: {} }], maxOutputTokens: 280 },
+                }),
+                new Promise((_, reject) => setTimeout(() => reject(new Error("Live grounded search timeout")), 4500)),
+              ]);
+              if (groundedRes?.text) {
+                resultText = `Live Search Summary (${todayStr}):\n${groundedRes.text}`;
+                break;
+              }
+            } catch (gErr: any) {
+              const msg = String(gErr?.message || gErr || "");
+              if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) {
+                markSearchQuotaExhausted();
+              }
+              if (!isKeyFailoverWorthyError(gErr)) break;
             }
           }
         }
@@ -664,7 +673,7 @@ async function startServer() {
                   })
                 );
               }
-              if (part.text) {
+              if (part.text && !(part as any).thought) {
                 clientWs.send(
                   JSON.stringify({
                     text: part.text,
@@ -752,23 +761,38 @@ async function startServer() {
         },
       };
 
-      const connectLiveWithVersion = (apiVersion: "v1beta" | "v1alpha") =>
-        getLiveAI(apiVersion).live.connect({
+      const connectLiveWithKey = (apiKey: string, apiVersion: "v1beta" | "v1alpha") =>
+        getLiveAIForKey(apiKey, apiVersion).live.connect({
           model: currentModelId,
           config: configObj,
           callbacks: liveCallbacks,
         });
 
-      try {
-        session = await connectLiveWithVersion("v1beta");
-      } catch (v1betaErr: any) {
-        const errMsg = String(v1betaErr?.message || v1betaErr || "");
-        if (/404|not found|not supported|api version/i.test(errMsg)) {
-          console.warn(`[Live API] v1beta connect failed (${errMsg}), retrying with v1alpha...`);
-          session = await connectLiveWithVersion("v1alpha");
-        } else {
-          throw v1betaErr;
+      let lastLiveConnectErr: any = null;
+      for (const liveKeyEntry of liveKeyPool) {
+        try {
+          try {
+            session = await connectLiveWithKey(liveKeyEntry.key, "v1beta");
+          } catch (v1betaErr: any) {
+            const errMsg = String(v1betaErr?.message || v1betaErr || "");
+            if (/404|not found|not supported|api version/i.test(errMsg)) {
+              console.warn(`[Live API] v1beta connect failed (${liveKeyEntry.label}), retrying with v1alpha...`);
+              session = await connectLiveWithKey(liveKeyEntry.key, "v1alpha");
+            } else {
+              throw v1betaErr;
+            }
+          }
+          if (session) break;
+        } catch (liveErr: any) {
+          lastLiveConnectErr = liveErr;
+          console.warn(`[Live API] Connect failed for ${liveKeyEntry.label}:`, String(liveErr?.message || liveErr).slice(0, 120));
+          if (!isKeyFailoverWorthyError(liveErr)) {
+            throw liveErr;
+          }
         }
+      }
+      if (!session) {
+        throw lastLiveConnectErr || new Error("Unable to establish Live API session with any configured Gemini API key.");
       }
       isLiveSessionReady = true;
 

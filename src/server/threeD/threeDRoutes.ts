@@ -10,6 +10,7 @@ import {
 } from "./meshValidation.ts";
 import {
   getThreeDCapabilities,
+  listThreeDJobsForUser,
   pollThreeDJobProgress,
   startThreeDGenerationJob,
 } from "./threeDJobService.ts";
@@ -20,6 +21,7 @@ import {
   deleteUser3DProject,
   duplicateUser3DModel,
   duplicateUser3DProject,
+  getSignedMeshUrlForSavedModel,
   getStored3DModelBinary,
   getStored3DModelBlenderScript,
   getStored3DModelById,
@@ -288,6 +290,18 @@ export function createThreeDRoutes(): Router {
     }
   });
 
+  router.get("/api/3d/jobs", async (req, res) => {
+    try {
+      const userId = await getEffective3DUserId(req);
+      const jobs = await listThreeDJobsForUser(userId, 30);
+      return res.json({ success: true, jobs });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: err?.message || "Failed to list 3D generation jobs.",
+      });
+    }
+  });
+
   router.get("/api/3d/jobs/:jobId", async (req, res) => {
     try {
       const userId = await getEffective3DUserId(req);
@@ -379,6 +393,13 @@ export function createThreeDRoutes(): Router {
         outBuffer = converted.buffer;
         outFormat = converted.format;
         outFileName = `adi-3d-${modelId.slice(0, 8)}.${outFormat}`;
+      }
+
+      if (outBuffer.length > 3.8 * 1024 * 1024 && (!requestedFormat || requestedFormat === file.format)) {
+        const signed = await getSignedMeshUrlForSavedModel({ modelId, userId: targetUserId });
+        if (signed?.signedUrl) {
+          return res.redirect(302, signed.signedUrl);
+        }
       }
 
       res.setHeader("Content-Type", getMimeTypeFor3DFormat(outFormat));

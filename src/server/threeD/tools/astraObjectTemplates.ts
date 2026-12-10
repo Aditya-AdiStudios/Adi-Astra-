@@ -8,20 +8,21 @@ import type {
   SemanticValidationReport,
 } from "../types.ts";
 
+import {
+  buildAgriculturalMachineryTemplate,
+  buildConstructionVehicleTemplate,
+  buildEnhancedMechanicalTemplate,
+  buildHeavyTruckBusTemplate,
+  buildHelicopterTemplate,
+  buildScientificInstrumentTemplate,
+  buildTrackedVehicleTemplate,
+  buildTractorTemplate,
+  buildWatercraftTemplate,
+} from "./astraMachineryTemplates.ts";
+
 /**
  * Domain-specific 3D Object Templates, Classification & Configurable Semantic Rules
- * Covers all 11 specialized engineering categories:
- * 1. quadcopter_drone
- * 2. fixed_wing_aircraft
- * 3. astronomical_telescope
- * 4. car_vehicle (car & motorcycle)
- * 5. robot
- * 6. human_character
- * 7. animal_creature
- * 8. building_architecture
- * 9. furniture
- * 10. spacecraft
- * 11. mechanical_assembly
+ * Covers 19 specialized engineering categories + generic_prop fallback.
  */
 
 export interface SemanticRuleSpec {
@@ -49,16 +50,40 @@ export function classifyObjectCategory(prompt: string, hintCategory?: string): O
   if (/\b(quadcopter|drone|uav|mavic|dji|multirotor|hexacopter)\b/.test(text)) {
     return "quadcopter_drone";
   }
+  if (/\b(tractor|john\s*deere|fendt|massey\s*ferguson|case\s*ih|new\s*holland|kubota\s*tractor|farm\s*tractor|agricultural\s*tractor)\b/.test(text)) {
+    return "tractor_vehicle";
+  }
+  if (/\b(combine\s*harvester|harvester|plough|plow|disc\s*harrow|seed\s*drill|seeder|boom\s*sprayer|hay\s*baler|farm\s*trailer|agricultural\s*machinery)\b/.test(text)) {
+    return "agricultural_machinery";
+  }
+  if (/\b(excavator|bulldozer|dozer|backhoe|digger|crane|forklift|wheel\s*loader|skid\s*steer|road\s*grader|construction\s*vehicle)\b/.test(text)) {
+    return "construction_vehicle";
+  }
+  if (/\b(battle\s*tank|armored\s*tank|tank|panzer|tracked\s*vehicle|armored\s*vehicle|apc)\b/.test(text)) {
+    return "tracked_vehicle";
+  }
+  if (/\b(helicopter|rotorcraft|apache|blackhawk|chinook|bell\s*407|eurocopter|heli)\b/.test(text)) {
+    return "helicopter_rotorcraft";
+  }
   if (/\b(telescope|refractor|reflector|equatorial|observatory|spyglass)\b/.test(text)) {
     return "astronomical_telescope";
   }
-  if (/\b(spacecraft|spaceship|rocket|shuttle|lander|satellite|starship|orbital|lunar module|mars rover)\b/.test(text)) {
+  if (/\b(microscope|satellite|spectrometer|centrifuge|scientific\s*instrument|lab\s*instrument)\b/.test(text)) {
+    return "scientific_instrument";
+  }
+  if (/\b(spacecraft|spaceship|rocket|shuttle|lander|starship|orbital|lunar module|mars rover)\b/.test(text)) {
     return "spacecraft";
   }
-  if (/\b(aircraft|airplane|aeroplane|jet|fighter|biplane|glider|cessna|boeing|airbus|helicopter|plane)\b/.test(text)) {
+  if (/\b(aircraft|airplane|aeroplane|jet|fighter|biplane|glider|cessna|boeing|airbus|plane)\b/.test(text)) {
     return "fixed_wing_aircraft";
   }
-  if (/\b(sports?\s*car|supercar|coupe|sedan|suv|truck|race\s*car|car|vehicle|automobile|motorcycle|motorbike|chopper|scooter|bike)\b/.test(text)) {
+  if (/\b(truck|semi|lorry|dump\s*truck|fire\s*truck|pickup\s*truck|bus|coach|school\s*bus|transit\s*bus|heavy\s*truck)\b/.test(text)) {
+    return "heavy_truck_bus";
+  }
+  if (/\b(boat|yacht|ship|speedboat|cruiser|sailboat|submarine|catamaran|ferry|watercraft|kayak)\b/.test(text)) {
+    return "watercraft";
+  }
+  if (/\b(sports?\s*car|supercar|coupe|sedan|suv|race\s*car|car|vehicle|automobile|motorcycle|motorbike|scooter|bike)\b/.test(text)) {
     return "car_vehicle";
   }
   if (/\b(robot|humanoid|android|cyborg|mech|mecha|automaton|droid)\b/.test(text)) {
@@ -76,7 +101,7 @@ export function classifyObjectCategory(prompt: string, hintCategory?: string): O
   if (/\b(chair|armchair|sofa|couch|table|desk|bookshelf|cabinet|bed|stool|bench|lamp|furniture)\b/.test(text)) {
     return "furniture";
   }
-  if (/\b(engine|gearbox|turbine|clockwork|watch|camera|microscope|lathe|piston|compressor|mechanical|valve|crankshaft)\b/.test(text)) {
+  if (/\b(engine|gearbox|turbine|clockwork|watch|camera|lathe|piston|compressor|pump|mechanical|valve|crankshaft)\b/.test(text)) {
     return "mechanical_assembly";
   }
   return "generic_prop";
@@ -278,6 +303,129 @@ export const CATEGORY_TEMPLATE_DEFS: Record<ObjectCategoryId, CategoryTemplateDe
     ],
     plannerGuidance:
       "Must contain machined housing/block, interlocking involute gears or pistons/cylinders, shafts, collars, and threaded fasteners.",
+  },
+  tractor_vehicle: {
+    category: "tractor_vehicle",
+    displayName: "Agricultural Tractor",
+    orientationRule: "Horizontal along Z axis (+Z forward hood, -Z rear 3-point hitch), 2 LARGE rear treaded tires & 2 SMALLER front treaded tires touching y=0.",
+    aspectRule: {
+      check: (w, h, d) =>
+        d >= w * 1.15 && h >= 1.0 && w >= 0.8
+          ? { ok: true }
+          : { ok: false, issue: `Tractor proportions (${w.toFixed(2)}x${h.toFixed(2)}x${d.toFixed(2)}m) must be longer than wide with upright cab.` },
+    },
+    requiredRules: [
+      { id: "chassis", label: "Main tractor chassis & axles", minCount: 2, keywords: /chassis|axle|transmission|bolster|frame/i, critical: true },
+      { id: "hood", label: "Sculpted forward engine hood & grille", minCount: 1, keywords: /hood|bonnet|engine|grille/i, critical: true },
+      { id: "rear_wheels", label: "Large rear chevron-lugged wheels", minCount: 2, keywords: /rear.*(tire|wheel)/i, critical: true },
+      { id: "front_wheels", label: "Smaller front steering wheels", minCount: 2, keywords: /front.*(tire|wheel)/i, critical: true },
+      { id: "cabin_controls", label: "Operator cabin / ROPS, seat & steering wheel", minCount: 2, keywords: /cab|rops|seat|steering|windshield|roof/i, critical: true },
+      { id: "exhaust_hitch", label: "Exhaust stack, fenders & rear hitch", minCount: 2, keywords: /exhaust|fender|hitch|pto|hydraulic/i, critical: false },
+    ],
+    plannerGuidance:
+      "Must contain: cast-iron chassis frame, tapered forward loft engine_hood (+Z) + grille + bumper, vertical exhaust stack, transmission & rear axle + 3-point hitch + hydraulic_cylinder rams, 2 LARGE rear treaded_tire + wheel_rim touching y=0, 2 SMALLER front treaded_tire + wheel_rim touching y=0, curved rear fenders, steps, seat, steering wheel, and glazed cab_frame or ROPS arch.",
+  },
+  construction_vehicle: {
+    category: "construction_vehicle",
+    displayName: "Construction Machinery",
+    orientationRule: "Grounded on crawler tracks or heavy wheels at y=0, hydraulic boom/blade/mast oriented forward (+Z).",
+    aspectRule: {
+      check: (w, h, d) =>
+        Math.max(w, h, d) >= 1.2 && w >= 0.6
+          ? { ok: true }
+          : { ok: false, issue: "Construction machine dimensions collapsed." },
+    },
+    requiredRules: [
+      { id: "undercarriage", label: "Undercarriage tracks or heavy wheels", minCount: 2, keywords: /track|crawler|wheel|tire|chassis|carrier/i, critical: true },
+      { id: "cabin", label: "Operator cab & counterweight/frame", minCount: 1, keywords: /cab|turret|counterweight|rops/i, critical: true },
+      { id: "implement", label: "Articulated boom, stick, blade, fork or bucket", minCount: 2, keywords: /boom|stick|bucket|blade|fork|mast|hook|hydraulic/i, critical: true },
+    ],
+    plannerGuidance:
+      "Use tracked_tread crawler belts (or treaded_tire), slew turret & counterweight, cab_frame with tinted glazing, lofted boom/stick/bucket or curved blade, and hydraulic_cylinder actuators.",
+  },
+  agricultural_machinery: {
+    category: "agricultural_machinery",
+    displayName: "Agricultural Machinery",
+    orientationRule: "Grounded on treaded wheels or skids at y=0 with hitch/header facing operational axis.",
+    aspectRule: {
+      check: (w, h, d) =>
+        Math.max(w, h, d) >= 1.0 ? { ok: true } : { ok: false, issue: "Agricultural implement dimensions too small." },
+    },
+    requiredRules: [
+      { id: "frame", label: "Main structural hull or implement beam", minCount: 1, keywords: /hull|body|frame|beam|chassis|hopper/i, critical: true },
+      { id: "working_parts", label: "Header, shares, auger, boom or cargo bed", minCount: 2, keywords: /header|reel|auger|share|cargo|boom|hitch|drawbar/i, critical: true },
+    ],
+    plannerGuidance:
+      "Build authentic combine harvester (header, reel, auger, cab, large front & small rear treaded_tires), plough (shares, beam, hitch), trailer, or sprayer.",
+  },
+  heavy_truck_bus: {
+    category: "heavy_truck_bus",
+    displayName: "Heavy Truck / Bus",
+    orientationRule: "Horizontal along Z axis (+Z front), all commercial tires resting flush at y=0.",
+    aspectRule: {
+      check: (w, h, d) =>
+        d >= w * 1.4 ? { ok: true } : { ok: false, issue: "Truck/bus length must significantly exceed width." },
+    },
+    requiredRules: [
+      { id: "body_cab", label: "Cab & commercial cargo/passenger body", minCount: 1, keywords: /cab|body|chassis|cargo/i, critical: true },
+      { id: "wheels", label: "Heavy commercial wheels & rims", minCount: 4, keywords: /wheel|tire|rim/i, critical: true },
+      { id: "lights_glass", label: "Windshield & headlights", minCount: 2, keywords: /windshield|window|headlight|grille/i, critical: false },
+    ],
+    plannerGuidance: "Include ladder chassis, lofted cab/coach shell, glass windows, grille/lights, and 4-6 treaded_tire + wheel_rim assemblies touching y=0.",
+  },
+  tracked_vehicle: {
+    category: "tracked_vehicle",
+    displayName: "Tracked Armored Vehicle",
+    orientationRule: "Horizontal along Z axis on twin crawler tracks at y=0, rotating turret + barrel on top.",
+    aspectRule: {
+      check: (w, _h, d) => (d >= w * 1.2 ? { ok: true } : { ok: false, issue: "Tracked vehicle hull length should exceed width." }),
+    },
+    requiredRules: [
+      { id: "tracks", label: "Left and right crawler track assemblies", minCount: 2, keywords: /track|tread/i, critical: true },
+      { id: "hull_turret", label: "Armored hull & rotating turret", minCount: 2, keywords: /hull|turret|cupola/i, critical: true },
+      { id: "cannon", label: "Main cannon barrel", minCount: 1, keywords: /cannon|barrel|gun/i, critical: true },
+    ],
+    plannerGuidance: "Use twin tracked_tread belts grounded at y=0, lofted sloped hull, rotating turret, hollow_cylinder main barrel, and commander hatch.",
+  },
+  helicopter_rotorcraft: {
+    category: "helicopter_rotorcraft",
+    displayName: "Helicopter Rotorcraft",
+    orientationRule: "Horizontal along Z axis (+Z nose) resting on landing skids at y=0 with overhead main rotor.",
+    aspectRule: {
+      check: (w, h, d) => (Math.max(w, d) >= h * 1.3 ? { ok: true } : { ok: false, issue: "Helicopter span/length must exceed height." }),
+    },
+    requiredRules: [
+      { id: "fuselage", label: "Lofted fuselage & cockpit", minCount: 2, keywords: /fuselage|cockpit|canopy/i, critical: true },
+      { id: "rotors", label: "Main airfoil rotor & tail rotor", minCount: 2, keywords: /rotor|blade|mast/i, critical: true },
+      { id: "tail_skids", label: "Tail boom & landing skids", minCount: 3, keywords: /tail|skid|strut/i, critical: true },
+    ],
+    plannerGuidance: "Include lofted fuselage, bubble glass cockpit, tapered tail boom + fin, 4-blade airfoil_blade main rotor, tail rotor, and twin landing skids at y=0.",
+  },
+  scientific_instrument: {
+    category: "scientific_instrument",
+    displayName: "Scientific Instrument",
+    orientationRule: "Precision laboratory or orbital assembly cleanly connected via parent-child joints.",
+    aspectRule: {
+      check: (w, h, d) => (Math.max(w, h, d) >= 0.25 ? { ok: true } : { ok: false, issue: "Scientific instrument dimensions too small." }),
+    },
+    requiredRules: [
+      { id: "primary_frame", label: "Main instrument frame / bus", minCount: 1, keywords: /base|bus|frame|arm|head|stage/i, critical: true },
+      { id: "optics_arrays", label: "Objective lenses, eyepieces, dish or solar wings", minCount: 2, keywords: /lens|objective|eyepiece|ocular|dish|solar|knob/i, critical: true },
+    ],
+    plannerGuidance: "Include weighted base or bus, fine adjustment knobs/feeds, and optical lenses or parabolic dish + solar arrays.",
+  },
+  watercraft: {
+    category: "watercraft",
+    displayName: "Marine Watercraft",
+    orientationRule: "Horizontal V-hull along Z axis (+Z bow, -Z stern propulsion).",
+    aspectRule: {
+      check: (w, _h, d) => (d >= w * 1.5 ? { ok: true } : { ok: false, issue: "Boat hull length should exceed beam width." }),
+    },
+    requiredRules: [
+      { id: "hull", label: "V-shaped marine hull & deck", minCount: 1, keywords: /hull|deck/i, critical: true },
+      { id: "propulsion", label: "Outboard / propeller & windshield", minCount: 2, keywords: /outboard|propeller|engine|windshield|arch/i, critical: true },
+    ],
+    plannerGuidance: "Use tapered lofted V-hull, deck inlay, wraparound windshield, arch, and outboard unit with airfoil_blade propeller.",
   },
   generic_prop: {
     category: "generic_prop",
@@ -1566,34 +1714,6 @@ function buildFurnitureTemplate(prompt: string, pipeline: AstraPipelineMethod): 
   };
 }
 
-function buildMechanicalAssemblyTemplate(prompt: string, pipeline: AstraPipelineMethod): ProceduralAssemblyBlueprint {
-  const metalHex = inferColorFromPrompt(prompt, "#8e99a6");
-  const materials: ProceduralMaterialSpec[] = [
-    makeMat("housing_steel", "Machined Steel", metalHex, 0.26, 0.9, "brushed_metal"),
-    makeMat("brass_gear", "Precision Brass Gear", "#c49434", 0.24, 0.92, "brushed_metal"),
-    makeMat("anodized_trim", "Anodized Fasteners", "#242a32", 0.42, 0.65, "knurled"),
-  ];
-  const components: ProceduralComponentSpec[] = [
-    comp("base_plate", "Machined_Base_Housing", "beveled_panel", "housing_steel", [0, 0.06, 0], [0, 0, 0], { width: 0.75, height: 0.12, depth: 0.55, bevel: 0.02 }, { role: "primary", semanticRole: "housing" }),
-    comp("main_gear", "Primary_Involute_Gear", "gear", "brass_gear", [-0.14, 0.14, 0], [0, 0, 0], { radius: 0.2, innerRadius: 0.045, teeth: 18, height: 0.06 }, { parentId: "base_plate", role: "secondary", semanticRole: "mechanism" }),
-    comp("pinion_gear", "Pinion_Drive_Gear", "gear", "brass_gear", [0.16, 0.14, 0], [0, 15, 0], { radius: 0.12, innerRadius: 0.03, teeth: 12, height: 0.06 }, { parentId: "base_plate", role: "secondary", semanticRole: "mechanism" }),
-    comp("shaft_main", "Drive_Shaft_Axle", "cylinder", "housing_steel", [0, 0.08, 0], [0, 0, 0], { radius: 0.04, height: 0.24 }, { parentId: "main_gear", role: "accent", semanticRole: "mechanism" }),
-    comp("bolt_1", "Hex_Bolt_Fastener_1", "thread", "anodized_trim", [0.3, 0.08, 0.2], [0, 0, 0], { radius: 0.028, height: 0.08 }, { parentId: "base_plate", role: "fastener", semanticRole: "fastener" }),
-    comp("bolt_2", "Hex_Bolt_Fastener_2", "thread", "anodized_trim", [-0.3, 0.08, 0.2], [0, 0, 0], { radius: 0.028, height: 0.08 }, { parentId: "base_plate", role: "fastener", semanticRole: "fastener" }),
-  ];
-  return {
-    title: "Precision Mechanical Gearbox",
-    category: "mechanical",
-    objectCategory: "mechanical_assembly",
-    summary: "Machined base housing with interlocking involute gears, drive shaft, and threaded fasteners.",
-    overallDimensions: { width: 0.75, height: 0.34, depth: 0.55 },
-    materials,
-    components,
-    preferredPipeline: pipeline,
-    routingRationale: "Mechanical assembly template with true involute gears and threaded fasteners.",
-  };
-}
-
 export function synthesizeTemplateBlueprint(options: {
   category: ObjectCategoryId;
   prompt: string;
@@ -1606,6 +1726,22 @@ export function synthesizeTemplateBlueprint(options: {
       return buildAstronomicalTelescopeTemplate(options.prompt, options.preferredPipeline);
     case "car_vehicle":
       return buildCarVehicleTemplate(options.prompt, options.preferredPipeline);
+    case "tractor_vehicle":
+      return buildTractorTemplate(options.prompt, options.preferredPipeline);
+    case "construction_vehicle":
+      return buildConstructionVehicleTemplate(options.prompt, options.preferredPipeline);
+    case "agricultural_machinery":
+      return buildAgriculturalMachineryTemplate(options.prompt, options.preferredPipeline);
+    case "heavy_truck_bus":
+      return buildHeavyTruckBusTemplate(options.prompt, options.preferredPipeline);
+    case "tracked_vehicle":
+      return buildTrackedVehicleTemplate(options.prompt, options.preferredPipeline);
+    case "helicopter_rotorcraft":
+      return buildHelicopterTemplate(options.prompt, options.preferredPipeline);
+    case "scientific_instrument":
+      return buildScientificInstrumentTemplate(options.prompt, options.preferredPipeline);
+    case "watercraft":
+      return buildWatercraftTemplate(options.prompt, options.preferredPipeline);
     case "robot":
       return buildRobotTemplate(options.prompt, options.preferredPipeline);
     case "human_character":
@@ -1621,7 +1757,7 @@ export function synthesizeTemplateBlueprint(options: {
     case "furniture":
       return buildFurnitureTemplate(options.prompt, options.preferredPipeline);
     case "mechanical_assembly":
-      return buildMechanicalAssemblyTemplate(options.prompt, options.preferredPipeline);
+      return buildEnhancedMechanicalTemplate(options.prompt, options.preferredPipeline);
     default:
       return null;
   }
@@ -1690,11 +1826,40 @@ export function enforceObjectTemplateCompliance(options: {
     ruleFailures.push(aspectCheck.issue);
   }
 
+  // Tractor-specific wheel asymmetry verification: rear tires must be noticeably larger than front tires
+  if (category === "tractor_vehicle") {
+    const rearRadii = options.blueprint.components
+      .filter((c) => /rear.*(tire|wheel)/i.test(`${c.id} ${c.name}`))
+      .map((c) => Number(c.dimensions?.radius || c.dimensions?.radiusBottom || 0));
+    const frontRadii = options.blueprint.components
+      .filter((c) => /front.*(tire|wheel)/i.test(`${c.id} ${c.name}`))
+      .map((c) => Number(c.dimensions?.radius || c.dimensions?.radiusBottom || 0));
+    if (
+      rearRadii.length < 2 ||
+      frontRadii.length < 2 ||
+      Math.max(...rearRadii) < Math.max(...frontRadii) * 1.25
+    ) {
+      ruleFailures.push("Tractor rear wheels must be significantly larger (>= 1.25x) than front steering wheels");
+    }
+  }
+
   // Also check if Gemini used excessive raw boxes/cylinders without any specialized template geometry
   const hasRichGeometry = options.blueprint.components.some((c) =>
-    ["loft", "airfoil_blade", "hollow_cylinder", "gimbal_yoke", "aerodynamic_arm", "lathe", "tube", "gear"].includes(
-      c.geometryType
-    )
+    [
+      "loft",
+      "airfoil_blade",
+      "hollow_cylinder",
+      "gimbal_yoke",
+      "aerodynamic_arm",
+      "lathe",
+      "tube",
+      "gear",
+      "treaded_tire",
+      "wheel_rim",
+      "hydraulic_cylinder",
+      "tracked_tread",
+      "cab_frame",
+    ].includes(c.geometryType)
   );
 
   const failedSemanticCheck = options.semanticReport && !options.semanticReport.passed;

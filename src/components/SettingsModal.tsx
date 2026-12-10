@@ -32,6 +32,11 @@ import {
   Moon,
   Monitor,
   Lock,
+  Plus,
+  Trash2,
+  Eye,
+  EyeOff,
+  ArrowUp,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { apiFetch } from "../config/api";
@@ -49,6 +54,16 @@ import { VOICE_OPTIONS, normalizeVoiceId } from "../utils/voice";
 
 import { PuterModelSelector } from "./PuterModelSelector";
 import { PWAInstallButton } from "./PWAInstallButton";
+import {
+  GEMINI_KEY_SLOT_LABELS,
+  MAX_USER_GEMINI_KEYS,
+  USER_GEMINI_KEYS_CHANGED_EVENT,
+  addUserGeminiApiKey,
+  getUserGeminiApiKeys,
+  maskGeminiApiKey,
+  promoteUserGeminiApiKeyToPrimary,
+  removeUserGeminiApiKey,
+} from "../utils/geminiApiKeys";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -824,6 +839,12 @@ export default function SettingsModal({
   const [indianLangSearch, setIndianLangSearch] = useState("");
 
   const [isFullScreen, setIsFullScreen] = useState(false);
+  const [userGeminiKeys, setUserGeminiKeys] = useState<string[]>(() => getUserGeminiApiKeys());
+  const [isAddingGeminiKey, setIsAddingGeminiKey] = useState(false);
+  const [newGeminiKeyInput, setNewGeminiKeyInput] = useState("");
+  const [showNewGeminiKey, setShowNewGeminiKey] = useState(false);
+  const [revealedGeminiKeySlots, setRevealedGeminiKeySlots] = useState<Record<number, boolean>>({});
+  const [geminiKeyError, setGeminiKeyError] = useState("");
   const [memoryEnabled, setMemoryEnabled] = useState<boolean>(() => {
     try {
       return (
@@ -834,6 +855,39 @@ export default function SettingsModal({
       return true;
     }
   });
+
+  React.useEffect(() => {
+    const syncKeys = () => setUserGeminiKeys(getUserGeminiApiKeys());
+    syncKeys();
+    window.addEventListener(USER_GEMINI_KEYS_CHANGED_EVENT, syncKeys);
+    return () => window.removeEventListener(USER_GEMINI_KEYS_CHANGED_EVENT, syncKeys);
+  }, [isOpen]);
+
+  const handleSaveNewGeminiKey = () => {
+    const res = addUserGeminiApiKey(newGeminiKeyInput);
+    if (!res.ok) {
+      setGeminiKeyError(res.error || "Could not add Gemini API key.");
+      return;
+    }
+    setUserGeminiKeys(res.keys);
+    setNewGeminiKeyInput("");
+    setShowNewGeminiKey(false);
+    setGeminiKeyError("");
+    setIsAddingGeminiKey(false);
+  };
+
+  const handleRemoveGeminiKey = (slotIndex: number) => {
+    const updated = removeUserGeminiApiKey(slotIndex);
+    setUserGeminiKeys(updated);
+    setRevealedGeminiKeySlots({});
+    setGeminiKeyError("");
+  };
+
+  const handlePromoteGeminiKey = (slotIndex: number) => {
+    const updated = promoteUserGeminiApiKeyToPrimary(slotIndex);
+    setUserGeminiKeys(updated);
+    setRevealedGeminiKeySlots({});
+  };
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -1081,7 +1135,7 @@ export default function SettingsModal({
                 {expandedSection === 'engine' && (
                   <div className="p-4 pt-0 flex flex-col gap-3 border-t border-premium-border/40 mt-1">
                     <p className="text-xs text-premium-text-dim leading-relaxed pt-2">
-                      Choose which engine powers Adi AI: Adi AI (Adi AI models technology), Gemini (Google Gemini API), or Puter (Puter.js Universal API).
+                      Choose which engine powers Adi AI: Adi AI (Adi Astra models), Gemini (Google Gemini API), or Puter (Puter.js Universal API).
                     </p>
 
                     {/* Adi AI Option */}
@@ -1118,47 +1172,223 @@ export default function SettingsModal({
                         )}
                       </div>
                       <p className="text-xs text-premium-text-dim pl-8.5">
-                        Uses Adi Astra model families (Adi Lite, Adi Flux, Adi Pro) for fast efficiency, balanced reasoning, coding, and Puter-backed image generation.
+                        Uses Adi Astra model families (Adi Lite, Adi Flux, Adi Pro) powered by {userGeminiKeys.length > 0 ? `your ${userGeminiKeys.length} Gemini API key${userGeminiKeys.length > 1 ? 's' : ''} (with automatic fallback)` : 'server environment Gemini API keys'} and Puter-backed image generation.
                       </p>
                     </button>
 
                     {/* Gemini Option */}
-                    <button
-                      type="button"
+                    <div
+                      role="button"
+                      tabIndex={0}
                       onClick={() => onAdiEngineChange?.('gemini')}
-                      className={`text-left p-3.5 rounded-xl flex flex-col gap-1.5 transition-all cursor-pointer relative overflow-hidden border ${
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onAdiEngineChange?.('gemini');
+                        }
+                      }}
+                      className={`text-left p-3.5 rounded-xl flex flex-col gap-2 transition-all cursor-pointer relative overflow-hidden border ${
                         adiEngine === 'gemini'
                           ? 'bg-blue-500/15 border-blue-500/80 shadow-md shadow-blue-500/10'
                           : 'bg-premium-dark/40 hover:bg-premium-border/40 border-premium-border/60'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 flex-wrap">
                           <div className={`w-6 h-6 rounded-md flex items-center justify-center text-xs font-black ${
                             adiEngine === 'gemini' ? 'bg-blue-500 text-white' : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
                           }`}>
                             G
                           </div>
-                          <div>
+                          <div className="flex items-center flex-wrap gap-1.5">
                             <span className={`font-bold text-[14px] ${adiEngine === 'gemini' ? 'text-blue-400' : 'text-premium-text'}`}>
                               Gemini
                             </span>
-                            <span className="ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300">
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300">
                               Google Gemini API
+                            </span>
+                            <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                              userGeminiKeys.length > 0
+                                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                                : 'bg-zinc-500/10 text-premium-text-dim border-premium-border/60'
+                            }`}>
+                              {userGeminiKeys.length > 0
+                                ? `${userGeminiKeys.length}/${MAX_USER_GEMINI_KEYS} Custom Keys`
+                                : 'Env API Key'}
                             </span>
                           </div>
                         </div>
                         {adiEngine === 'gemini' && (
-                          <div className="flex items-center gap-1 text-[11px] font-bold text-green-400 bg-green-500/10 px-2 py-0.5 rounded-full border border-green-500/20">
+                          <div className="flex items-center gap-1 text-[11px] font-bold text-green-400 bg-green-500/10 px-2 py-0.5 rounded-full border border-green-500/20 shrink-0">
                             <Check className="w-3 h-3" />
                             <span>Active</span>
                           </div>
                         )}
                       </div>
                       <p className="text-xs text-premium-text-dim pl-8.5">
-                        Uses Gemini API for responses, video, and 3D model generations.
+                        Uses Gemini API for responses, video, 3D generation, Live Call, and Adi Codex. {userGeminiKeys.length === 0 ? 'Uses environment variables automatically when no custom key is added.' : 'Automatically fails over across Primary → Fallback 1 → Fallback 2 on quota, rate limit, or high-demand errors.'}
                       </p>
-                    </button>
+
+                      {/* User Gemini API Keys Manager (up to 3 keys: Primary, Fallback 1, Fallback 2) */}
+                      <div
+                        className="pl-8.5 pt-1 flex flex-col gap-2"
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          {userGeminiKeys.length < MAX_USER_GEMINI_KEYS ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsAddingGeminiKey((prev) => !prev);
+                                setGeminiKeyError('');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 border border-blue-500/40 transition-colors cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add Gemini API</span>
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                              <Key className="w-3 h-3" />
+                              <span>All 3 API key slots configured (Primary + 2 Fallbacks)</span>
+                            </span>
+                          )}
+                          <span className="text-[11px] text-premium-text-dim">
+                            {userGeminiKeys.length}/{MAX_USER_GEMINI_KEYS} keys added
+                          </span>
+                        </div>
+
+                        {userGeminiKeys.length > 0 && (
+                          <div className="flex flex-col gap-1.5 mt-0.5">
+                            {userGeminiKeys.map((apiKeyVal, idx) => {
+                              const slotLabel = GEMINI_KEY_SLOT_LABELS[idx] || `Fallback ${idx}`;
+                              const isRevealed = Boolean(revealedGeminiKeySlots[idx]);
+                              return (
+                                <div
+                                  key={`${idx}-${apiKeyVal.slice(-6)}`}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-premium-surface/80 border border-premium-border/60"
+                                >
+                                  <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                                    <span
+                                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md border shrink-0 ${
+                                        idx === 0
+                                          ? 'bg-blue-500/15 text-blue-300 border-blue-500/40'
+                                          : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                                      }`}
+                                    >
+                                      {idx + 1}. {slotLabel}
+                                    </span>
+                                    <code className="text-xs font-mono text-premium-text truncate max-w-[190px] sm:max-w-[260px]">
+                                      {isRevealed ? apiKeyVal : maskGeminiApiKey(apiKeyVal)}
+                                    </code>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setRevealedGeminiKeySlots((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                                      }
+                                      className="p-1.5 rounded-md hover:bg-premium-border/50 text-premium-text-dim hover:text-premium-text transition-colors cursor-pointer"
+                                      title={isRevealed ? 'Hide API key' : 'Show API key'}
+                                    >
+                                      {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                    </button>
+                                    {idx > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePromoteGeminiKey(idx)}
+                                        className="p-1.5 rounded-md hover:bg-blue-500/15 text-premium-text-dim hover:text-blue-300 transition-colors cursor-pointer"
+                                        title="Set as Primary API"
+                                      >
+                                        <ArrowUp className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveGeminiKey(idx)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition-colors cursor-pointer"
+                                      title="Remove Gemini API key"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Remove</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {isAddingGeminiKey && userGeminiKeys.length < MAX_USER_GEMINI_KEYS && (
+                          <div className="p-2.5 rounded-lg bg-premium-surface/90 border border-blue-500/40 flex flex-col gap-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-semibold text-blue-300">
+                                Add {GEMINI_KEY_SLOT_LABELS[userGeminiKeys.length] || `Fallback ${userGeminiKeys.length}`} Key
+                              </span>
+                              <span className="text-[10px] text-premium-text-dim">
+                                Saved locally & used by Adi AI, Gemini &amp; Codex
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <div className="relative flex-1">
+                                <input
+                                  type={showNewGeminiKey ? 'text' : 'password'}
+                                  value={newGeminiKeyInput}
+                                  onChange={(e) => {
+                                    setNewGeminiKeyInput(e.target.value);
+                                    if (geminiKeyError) setGeminiKeyError('');
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleSaveNewGeminiKey();
+                                    } else if (e.key === 'Escape') {
+                                      setIsAddingGeminiKey(false);
+                                      setNewGeminiKeyInput('');
+                                      setGeminiKeyError('');
+                                    }
+                                  }}
+                                  placeholder="Paste your Gemini API key (e.g. AIzaSy...)"
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                  className="w-full pr-8 pl-2.5 py-1.5 text-xs font-mono rounded-lg bg-premium-dark border border-premium-border/70 text-premium-text focus:outline-none focus:border-blue-500"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowNewGeminiKey((v) => !v)}
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 text-premium-text-dim hover:text-premium-text cursor-pointer"
+                                  title={showNewGeminiKey ? 'Hide key' : 'Show key'}
+                                >
+                                  {showNewGeminiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                </button>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={handleSaveNewGeminiKey}
+                                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer shrink-0"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsAddingGeminiKey(false);
+                                  setNewGeminiKeyInput('');
+                                  setGeminiKeyError('');
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-premium-border/40 hover:bg-premium-border/70 text-premium-text-dim transition-colors cursor-pointer shrink-0"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                            {geminiKeyError && (
+                              <p className="text-[11px] text-rose-400">{geminiKeyError}</p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
 
                     {/* Puter Option */}
                     <div

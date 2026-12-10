@@ -33,8 +33,16 @@ export type AstraToolName =
 export type ObjectCategoryId =
   | "quadcopter_drone"
   | "fixed_wing_aircraft"
+  | "helicopter_rotorcraft"
   | "astronomical_telescope"
+  | "scientific_instrument"
   | "car_vehicle"
+  | "tractor_vehicle"
+  | "construction_vehicle"
+  | "agricultural_machinery"
+  | "heavy_truck_bus"
+  | "tracked_vehicle"
+  | "watercraft"
   | "robot"
   | "human_character"
   | "animal_creature"
@@ -163,6 +171,14 @@ export interface SemanticValidationReport {
   previewViewsRendered: SemanticPreviewAngle[];
   visionModel?: string;
   visionVerified: boolean;
+  structuralAccuracy?: number;
+  geometricAccuracy?: number;
+  surfaceQuality?: number;
+  componentAlignment?: number;
+  materialQuality?: number;
+  overallSimilarity?: number;
+  attachmentIssues?: string[];
+  qaStageStatus?: "semantic_qa_passed" | "semantic_qa_failed" | "semantic_qa_warning" | string;
 }
 
 export interface ToolExecutionStep {
@@ -191,6 +207,10 @@ export interface AstraPipelineTelemetry {
   componentCount: number;
   validationFailed?: boolean;
   suggestedProviders?: ThreeDProviderId[];
+  qaStageStatus?: "semantic_qa_passed" | "semantic_qa_failed" | "semantic_qa_warning" | string;
+  actualProvider?: string;
+  repairAttempts?: number;
+  fallbackAttempts?: Array<{ provider: string; status: string; reason?: string }>;
 }
 
 export interface ThreeDAssetFormats extends Partial<Record<ThreeDFileFormat, string>> {
@@ -1320,5 +1340,27 @@ export const STUDIO_TEMPLATES: StudioTemplateDefinition[] = [
     recommendedProvider: "gemini-procedural",
     recommendedQuality: "high",
     accentHex: "#34d399",
+  },
+  {
+    id: "tpl-tractor",
+    title: "Heavy Agricultural Tractor",
+    category: "Agriculture",
+    objectCategory: "tractor_vehicle",
+    prompt: "Modern agricultural farm tractor with sculpted tapered green engine hood, vertical exhaust stack, glazed ROPS cab, large rear lugged chevron tires, smaller front steering tires, rear fenders, headlights, and 3-point hydraulic hitch",
+    summary: "Stepped chassis, sculpted forward hood, glazed cabin, oversized rear lugged tires, and 3-point hitch.",
+    recommendedProvider: "gemini-procedural",
+    recommendedQuality: "high",
+    accentHex: "#22c55e",
+  },
+  {
+    id: "tpl-excavator",
+    title: "Tracked Hydraulic Excavator",
+    category: "Construction",
+    objectCategory: "construction_vehicle",
+    prompt: "Heavy tracked hydraulic crawler excavator with steel track belts, slew turret, glazed operator cab, counterweight, articulated boom and stick arms, hydraulic cylinders, and toothed digging bucket",
+    summary: "Crawler tracks, revolving cab & counterweight, articulated boom-stick-bucket, and hydraulic rams.",
+    recommendedProvider: "gemini-procedural",
+    recommendedQuality: "high",
+    accentHex: "#eab308",
   },
 ];

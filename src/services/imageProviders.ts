@@ -578,7 +578,7 @@ Output ONLY the enhanced prompt following the exact internal structure above. Do
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             model: "gemini-3.1-flash-lite",
-            candidateModels: ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+            candidateModels: ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview"],
             prompt: directorPrompt
           })
         });

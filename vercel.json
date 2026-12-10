@@ -2,7 +2,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/*.ts": {
+    "api/*.js": {
       "includeFiles": "{firebase-applet-config.json,supabase_schema.sql}",
       "maxDuration": 60
     }
@@ -13,8 +13,12 @@
       "destination": "/api/health?__adi_path=/api/deployment/health"
     },
     {
+      "source": "/api/models",
+      "destination": "/api/health?__adi_path=/api/models"
+    },
+    {
       "source": "/api/models/:path*",
-      "destination": "/api/models?__adi_path=/api/models/:path*"
+      "destination": "/api/health?__adi_path=/api/models/:path*"
     },
     {
       "source": "/api/gemini/3d",
@@ -70,15 +74,15 @@
     },
     {
       "source": "/api/voice/:path*",
-      "destination": "/api/gemini?__adi_path=/api/voice/:path*"
+      "destination": "/api/voice?__adi_path=/api/voice/:path*"
     },
     {
       "source": "/api/tts",
-      "destination": "/api/gemini?__adi_path=/api/tts"
+      "destination": "/api/voice?__adi_path=/api/tts"
     },
     {
       "source": "/api/tts/:path*",
-      "destination": "/api/gemini?__adi_path=/api/tts/:path*"
+      "destination": "/api/voice?__adi_path=/api/tts/:path*"
     },
     {
       "source": "/api/puter/:path*",

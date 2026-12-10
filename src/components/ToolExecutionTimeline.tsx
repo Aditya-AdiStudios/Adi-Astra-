@@ -10,15 +10,20 @@ import {
   Wrench,
   Globe,
   FileText,
+  FileSearch,
   Terminal,
   Brain,
   Plug,
   Sparkles,
   ShieldCheck,
+  ShieldAlert,
+  Ban,
   Compass,
   Users,
+  ListFilter,
+  Code2,
 } from "lucide-react";
-import type { AgentCardCategory, AgentEvent } from "../types";
+import type { AgentCardCategory, AgentEvent, AgentEventStatus } from "../types";
 
 interface ToolExecutionTimelineProps {
   events?: AgentEvent[];
@@ -52,22 +57,28 @@ function resolveCardCategory(ev: AgentEvent): AgentCardCategory {
     case "PLANNING":
     case "ANALYSIS":
       return "agent_planning";
+    case "THINKING":
+      return "agent_thinking";
     case "TOOL_SELECTION":
-      return "agent_selection";
+      return "tool_selection";
     case "PLUGIN_EXECUTION":
     case "MCP_TOOL":
       return "plugin_execution";
-    case "BROWSER_ACTION":
-    case "WEB_SEARCH":
     case "WEB_READING":
-    case "DEEP_RESEARCH":
+      return "browser_navigation";
+    case "BROWSER_ACTION":
       return "browser_action";
+    case "WEB_SEARCH":
+    case "DEEP_RESEARCH":
+      return "tool_execution";
     case "FILE_READING":
     case "PDF_ANALYSIS":
+      return "file_reading";
     case "file_generation":
       return "file_operation";
     case "CODE_GENERATION":
     case "CODE_EDITING":
+      return "code_generation";
     case "CODE_EXECUTION":
     case "CODE_CHECK":
       return "code_execution";
@@ -82,14 +93,24 @@ function getCategoryLabel(cat: AgentCardCategory): string {
   switch (cat) {
     case "agent_planning":
       return "Agent Planning";
+    case "agent_thinking":
+      return "Agent Thinking";
     case "agent_selection":
       return "Agent Selection";
+    case "tool_selection":
+      return "Tool Selection";
     case "plugin_execution":
       return "Plugin Execution";
+    case "browser_navigation":
+      return "Browser Navigation";
     case "browser_action":
       return "Browser Action";
+    case "file_reading":
+      return "File Reading";
     case "file_operation":
       return "File Operation";
+    case "code_generation":
+      return "Code Generation";
     case "code_execution":
       return "Code Execution";
     case "verification":
@@ -102,7 +123,34 @@ function getCategoryLabel(cat: AgentCardCategory): string {
   }
 }
 
+function getStatusLabel(status: AgentEventStatus): string {
+  switch (status) {
+    case "waiting":
+      return "Waiting";
+    case "pending":
+      return "Pending";
+    case "running":
+      return "Running";
+    case "completed":
+      return "Completed";
+    case "failed":
+      return "Failed";
+    case "requires_approval":
+      return "Approval Required";
+    case "cancelled":
+      return "Cancelled";
+    default:
+      return String(status);
+  }
+}
+
 function getStepIcon(ev: AgentEvent, category: AgentCardCategory) {
+  if (ev.status === "requires_approval") {
+    return <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
+  }
+  if (ev.status === "cancelled") {
+    return <Ban className="w-3.5 h-3.5 text-slate-400 shrink-0" />;
+  }
   if (ev.status === "failed" || category === "error") {
     return <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />;
   }
@@ -112,14 +160,23 @@ function getStepIcon(ev: AgentEvent, category: AgentCardCategory) {
   switch (category) {
     case "agent_planning":
       return <Brain className="w-3.5 h-3.5 text-purple-500 shrink-0" />;
+    case "agent_thinking":
+      return <Sparkles className="w-3.5 h-3.5 text-indigo-400 shrink-0" />;
     case "agent_selection":
       return <Users className="w-3.5 h-3.5 text-indigo-500 shrink-0" />;
+    case "tool_selection":
+      return <ListFilter className="w-3.5 h-3.5 text-blue-400 shrink-0" />;
     case "plugin_execution":
       return <Plug className="w-3.5 h-3.5 text-cyan-500 shrink-0" />;
+    case "browser_navigation":
     case "browser_action":
       return <Compass className="w-3.5 h-3.5 text-sky-500 shrink-0" />;
+    case "file_reading":
+      return <FileSearch className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
     case "file_operation":
       return <FileText className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
+    case "code_generation":
+      return <Code2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
     case "code_execution":
       return <Terminal className="w-3.5 h-3.5 text-emerald-500 shrink-0" />;
     case "verification":
@@ -151,6 +208,8 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
   const summary = useMemo(() => {
     if (visibleEvents.length === 0) return null;
     const hasFailed = visibleEvents.some((e) => e.status === "failed");
+    const hasApproval = visibleEvents.some((e) => e.status === "requires_approval");
+    const hasCancelled = visibleEvents.some((e) => e.status === "cancelled");
     const runningEvent = [...visibleEvents].reverse().find((e) => e.status === "running");
     const lastEvent = visibleEvents[visibleEvents.length - 1];
     const startTs = visibleEvents.reduce((min, e) => {
@@ -164,42 +223,31 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
     const totalDurationMs = Math.max(0, endTs - startTs);
     const activeLabel = runningEvent
       ? `${runningEvent.agentName ? `${runningEvent.agentName}: ` : ""}${runningEvent.stateLabel || runningEvent.title}`
+      : hasApproval
+      ? "Awaiting user approval"
+      : hasCancelled
+      ? "Cancelled by user"
       : hasFailed
-      ? "Completed with warnings"
+      ? "Completed with tool errors"
       : lastEvent?.stateLabel === "Research completed"
       ? "Research completed"
       : "Activity completed";
 
-    const toolStepCount = visibleEvents.filter(
-      (e) =>
-        Boolean(e.toolName || e.toolId || e.cardType || e.agentName) ||
-        e.type === "WEB_SEARCH" ||
-        e.type === "FILE_READING" ||
-        e.type === "CODE_EXECUTION" ||
-        e.type === "PLUGIN_EXECUTION" ||
-        e.type === "BROWSER_ACTION" ||
-        e.type === "VERIFICATION" ||
-        e.type === "file_generation"
-    ).length;
-
     const completedCount = visibleEvents.filter((e) => e.status === "completed").length;
-    const overallProgress =
-      typeof runningEvent?.progressPct === "number"
-        ? runningEvent.progressPct
-        : Math.round((completedCount / Math.max(1, visibleEvents.length)) * 100);
 
     return {
       hasRunning: Boolean(runningEvent && isGenerating),
       hasFailed,
+      hasApproval,
+      hasCancelled,
       activeLabel,
       totalDurationMs,
-      toolStepCount,
+      completedCount,
       stepCount: visibleEvents.length,
-      overallProgress,
     };
   }, [visibleEvents, isGenerating]);
 
-  if (!summary || (summary.stepCount <= 1 && summary.toolStepCount === 0)) {
+  if (!summary) {
     return null;
   }
 
@@ -216,12 +264,11 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
       }`}
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Top Adi AI accent hairline when running */}
+      {/* Top accent line strictly indicating live activity without fabricated percentages */}
       {summary.hasRunning && (
         <div
-          className="h-0.5 transition-all duration-300"
+          className="h-0.5 w-full animate-pulse"
           style={{
-            width: `${Math.max(8, summary.overallProgress)}%`,
             backgroundImage: "linear-gradient(90deg, #1e3a8a, #3b82f6, #ec4899, #fde047)",
           }}
         />
@@ -236,10 +283,14 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           {summary.hasRunning ? (
             <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />
+          ) : summary.hasApproval ? (
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+          ) : summary.hasCancelled ? (
+            <Ban className="w-3.5 h-3.5 text-slate-400 shrink-0" />
           ) : summary.hasFailed ? (
-            <XCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
           ) : (
-            <Sparkles className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
           )}
           <span
             className={`text-xs font-semibold truncate ${
@@ -253,8 +304,7 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
             {summary.activeLabel}
           </span>
           <span className="text-[11px] font-mono tabular-nums text-premium-text-dim shrink-0">
-            · {summary.stepCount} step{summary.stepCount === 1 ? "" : "s"}
-            {summary.hasRunning && ` · ${summary.overallProgress}%`}
+            · {summary.completedCount}/{summary.stepCount} step{summary.stepCount === 1 ? "" : "s"}
           </span>
         </div>
 
@@ -286,20 +336,16 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
                 const dur =
                   ev.durationMs ??
                   (ev.endTime && ev.startTime ? Math.max(0, ev.endTime - ev.startTime) : undefined);
-                const hasDetails = Boolean(ev.details || ev.metadata?.details || ev.resultSummary);
-                const detailsObj = ev.details || ev.metadata?.details;
+                const detailsObj = ev.details || ev.metadata?.details || ev.argsSummary;
+                const hasDetails = Boolean(detailsObj || ev.description);
                 const isStepOpen = Boolean(expandedStepIds[ev.id]);
-                const pct =
-                  typeof ev.progressPct === "number"
-                    ? Math.max(0, Math.min(100, ev.progressPct))
-                    : ev.status === "completed"
-                    ? 100
-                    : ev.status === "running"
-                    ? 50
-                    : 0;
                 const statusColor =
                   ev.status === "failed"
                     ? "text-rose-500"
+                    : ev.status === "requires_approval"
+                    ? "text-amber-500"
+                    : ev.status === "cancelled"
+                    ? "text-slate-400"
                     : ev.status === "running"
                     ? "text-blue-500"
                     : ev.status === "completed"
@@ -314,6 +360,10 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
                         ? isDarkMode
                           ? "border-rose-500/35 bg-rose-950/20"
                           : "border-rose-200 bg-rose-50/70"
+                        : ev.status === "requires_approval"
+                        ? isDarkMode
+                          ? "border-amber-500/35 bg-amber-950/20"
+                          : "border-amber-200 bg-amber-50/70"
                         : isDarkMode
                         ? "border-premium-border/55 bg-black/25"
                         : "border-slate-200/85 bg-white"
@@ -323,7 +373,6 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
                       <div className="flex items-start gap-2 min-w-0">
                         <div className="mt-0.5">{getStepIcon(ev, category)}</div>
                         <div className="min-w-0 space-y-0.5">
-                          {/* Primary metadata line without pills */}
                           <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
                             <span className="font-semibold text-premium-text">
                               {ev.agentName || "Adi Agent"}
@@ -339,15 +388,13 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
                               </>
                             )}
                             <span className="text-premium-text-dim">·</span>
-                            <span className={`font-medium capitalize ${statusColor}`}>{ev.status}</span>
+                            <span className={`font-medium ${statusColor}`}>{getStatusLabel(ev.status)}</span>
                           </div>
 
-                          {/* Step Title */}
                           <div className="font-medium text-xs text-premium-text break-words">
                             {ev.stateLabel || ev.title}
                           </div>
 
-                          {/* Description / Result Summary */}
                           {(ev.resultSummary || ev.description) && (
                             <p className="text-[11px] text-premium-text-dim leading-snug break-words">
                               {ev.resultSummary || ev.description}
@@ -355,18 +402,21 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
                           )}
 
                           {ev.error && (
-                            <p className="text-[11px] text-rose-500 font-medium break-words">
-                              Error: {ev.error}
+                            <p
+                              className={`text-[11px] font-medium break-words ${
+                                ev.status === "requires_approval" ? "text-amber-500" : "text-rose-500"
+                              }`}
+                            >
+                              {ev.status === "requires_approval" ? `Approval needed: ${ev.error}` : `Error: ${ev.error}`}
                             </p>
                           )}
                         </div>
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0 text-[10px] font-mono tabular-nums text-premium-text-dim">
-                        <span>{pct}%</span>
                         {dur !== undefined && <span>{formatDurationMs(dur)}</span>}
                         <span>{formatClockTime(ev.startTime || ev.timestamp)}</span>
-                        {(detailsObj || ev.description) && (
+                        {hasDetails && (
                           <button
                             type="button"
                             onClick={() => toggleStepDetails(ev.id)}
@@ -378,23 +428,25 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
                       </div>
                     </div>
 
-                    {/* Execution progress track */}
-                    {ev.status === "running" && (
-                      <div className="mt-2 h-1 w-full rounded-full bg-slate-500/20 overflow-hidden">
-                        <div
-                          className="h-full bg-blue-500 transition-all duration-300"
-                          style={{ width: `${Math.max(10, pct)}%` }}
-                        />
-                      </div>
-                    )}
-
-                    {hasDetails && isStepOpen && (detailsObj || ev.description) && (
+                    {hasDetails && isStepOpen && (
                       <pre className="mt-2 p-2.5 rounded-lg bg-black/45 border border-premium-border/40 text-[10px] font-mono text-slate-200 overflow-x-auto max-h-40 whitespace-pre-wrap break-all">
-                        {detailsObj
-                          ? typeof detailsObj === "string"
-                            ? detailsObj
-                            : JSON.stringify(detailsObj, null, 2)
-                          : ev.description}
+                        {JSON.stringify(
+                          {
+                            ...(ev.startTime ? { startedAt: new Date(ev.startTime).toISOString() } : {}),
+                            ...(ev.endTime ? { endedAt: new Date(ev.endTime).toISOString() } : {}),
+                            ...(typeof dur === "number" ? { durationMs: dur } : {}),
+                            ...(typeof ev.handlerExecuted === "boolean"
+                              ? { handlerExecuted: ev.handlerExecuted }
+                              : {}),
+                            ...(detailsObj && typeof detailsObj === "object"
+                              ? detailsObj
+                              : ev.description
+                              ? { description: ev.description }
+                              : {}),
+                          },
+                          null,
+                          2
+                        )}
                       </pre>
                     )}
                   </div>

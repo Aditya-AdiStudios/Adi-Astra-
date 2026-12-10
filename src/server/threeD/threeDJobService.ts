@@ -22,6 +22,7 @@ import {
 import { isBlenderAvailable } from "./tools/astraBlenderGenerator.ts";
 import { parseGlbBufferToGroup } from "./tools/astraExportStudio.ts";
 import { analyzeReferenceImagesFor3D } from "./tools/astraImageTo3D.ts";
+import { inspectProceduralScene } from "./tools/astraMeshInspector.ts";
 import {
   disposeSceneResources,
   MAX_CORRECTION_ATTEMPTS,
@@ -29,6 +30,22 @@ import {
 } from "./tools/astraPipelineOrchestrator.ts";
 import { selectPipelineAndToolsWithGemini } from "./tools/astraPlanner.ts";
 import { inspectSemantics3D } from "./tools/astraSemantic3DInspector.ts";
+import {
+  getTripoApiKey,
+  isTripoConfigured,
+  pollTripoTask,
+  submitTripoTask,
+} from "./tripo3DClient.ts";
+import { hasGeminiApiKey } from "../core/aiClients.ts";
+import {
+  getRecentDeduplicatedJob,
+  getThreeDJobForUser,
+  listUserThreeDJobs,
+  recordDeduplicatedJob,
+  saveThreeDJob,
+  signJobResumeToken,
+  verifyJobResumeToken,
+} from "./threeDJobStore.ts";
 import {
   ADI_ASTRA_3D_ENGINE_IDENTITY,
   type AstraPipelineTelemetry,
@@ -44,102 +61,17 @@ import {
   type ThreeDQualityLevel,
 } from "./types.ts";
 
-const JOB_TTL_MS = 30 * 60 * 1000;
-const DEDUP_WINDOW_MS = 12 * 1000;
+export { getTripoApiKey, isTripoConfigured };
 
-const inMemoryJobs = new Map<string, ThreeDJobState>();
-const recentDeduplication = new Map<string, { jobId: string; jobToken: string; createdAt: number }>();
-
-function cleanupExpiredJobs(): void {
-  const now = Date.now();
-  if (inMemoryJobs.size > 500) {
-    for (const [id, job] of inMemoryJobs.entries()) {
-      if (now - job.updatedAt > JOB_TTL_MS) inMemoryJobs.delete(id);
-    }
-  }
-  for (const [k, v] of recentDeduplication.entries()) {
-    if (now - v.createdAt > DEDUP_WINDOW_MS) recentDeduplication.delete(k);
-  }
-}
-
-function getJobTokenSecret(): string {
-  return String(
-    process.env.ADI_VAULT_SECRET ||
-      process.env.OAUTH_STATE_SECRET ||
-      process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      "adi-local-3d-job-secret"
-  ).trim();
-}
-
-export function signJobResumeToken(job: ThreeDJobState): string {
-  const compact = {
-    jobId: job.jobId,
-    userId: job.userId,
-    engineId: job.engineId || ADI_ASTRA_3D_ENGINE_IDENTITY.id,
-    providerRequested: job.providerRequested,
-    providerUsed: job.providerUsed,
-    modelId: job.modelId,
-    quality: job.quality,
-    mode: job.mode,
-    prompt: job.prompt,
-    enhancedPrompt: job.enhancedPrompt,
-    falRequestId: job.falRequestId,
-    falStatusUrl: job.falStatusUrl,
-    falResponseUrl: job.falResponseUrl,
-    falEndpoint: job.falEndpoint,
-    tripoTaskId: job.tripoTaskId,
-    geminiSpec: job.geminiSpec || null,
-    createdAt: job.createdAt,
-  };
-  const payload = Buffer.from(JSON.stringify(compact), "utf8").toString("base64url");
-  const sig = crypto.createHmac("sha256", getJobTokenSecret()).update(payload).digest("base64url");
-  return `${payload}.${sig}`;
-}
-
-export function verifyJobResumeToken(token?: string | null): Partial<ThreeDJobState> | null {
-  try {
-    if (!token || !token.includes(".")) return null;
-    const [payload, sig] = token.split(".");
-    if (!payload || !sig) return null;
-    const expected = crypto.createHmac("sha256", getJobTokenSecret()).update(payload).digest("base64url");
-    if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
-      return null;
-    }
-    return JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-  } catch {
-    return null;
-  }
-}
-
-export function getTripoApiKey(): string {
-  let val = String(process.env.TRIPO_API_KEY || "").trim();
-  if (
-    (val.startsWith('"') && val.endsWith('"')) ||
-    (val.startsWith("'") && val.endsWith("'"))
-  ) {
-    val = val.slice(1, -1).trim();
-  }
-  if (
-    !val ||
-    val.length < 12 ||
-    /^(?:MY_|YOUR_|PLACEHOLDER|REPLACE|EXAMPLE|TEST_KEY|NONE|NULL|UNDEFINED)/i.test(val)
-  ) {
-    return "";
-  }
-  return val;
-}
-
-export function isTripoConfigured(): boolean {
-  return Boolean(getTripoApiKey());
+export async function listThreeDJobsForUser(userId: string, limit = 30): Promise<ThreeDJobState[]> {
+  return await listUserThreeDJobs(userId, limit);
 }
 
 export async function getThreeDCapabilities(): Promise<ThreeDCapabilitiesResponse> {
   const falReady = isFalConfigured();
   const tripoReady = isTripoConfigured();
   const blenderBinaryAvailable = await isBlenderAvailable();
-  const geminiReady = Boolean(
-    (process.env.ADI_GEMINI_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim()
-  );
+  const geminiReady = hasGeminiApiKey();
 
   return {
     engineIdentity: { ...ADI_ASTRA_3D_ENGINE_IDENTITY },
@@ -228,9 +160,9 @@ export async function getThreeDCapabilities(): Promise<ThreeDCapabilitiesRespons
       {
         id: "multi-view-to-3d",
         label: "Multi-view to 3D",
-        description: "Reconstruct 360° consistent 3D geometry from Front, Back, Left, and Right views (fal.ai Hunyuan3D v3.1 Pro / Hi3D v3.0 / Meshy v7.1).",
-        supported: falReady,
-        supportedProviders: ["gemini-fal", "fal"],
+        description: "Reconstruct 360° consistent 3D geometry from Front, Back, Left, and Right views (fal.ai / Tripo V3.1).",
+        supported: falReady || tripoReady,
+        supportedProviders: ["gemini-fal", "gemini-tripo", "fal", "tripo"],
         requiresMultiView: true,
       },
       {
@@ -313,64 +245,7 @@ function normalizeMode(raw?: string, hasMultiView?: boolean, hasSingleImage?: bo
   return "text-to-3d";
 }
 
-async function submitTripoJob(options: {
-  mode: ThreeDGenerationMode;
-  prompt?: string;
-  imageBase64?: string;
-  imageExtension?: string;
-}): Promise<string> {
-  const apiKey = getTripoApiKey();
-  if (!apiKey) {
-    const err: any = new Error("Tripo V3.1 requires TRIPO_API_KEY to be configured on the server.");
-    err.statusCode = 503;
-    throw err;
-  }
 
-  let body: Record<string, unknown>;
-  let endpoint = "https://openapi.tripo3d.ai/v3/generation/text-to-model";
-
-  if (options.imageBase64) {
-    endpoint = "https://openapi.tripo3d.ai/v3/generation/image-to-model";
-    body = {
-      file: {
-        type: options.imageExtension || "png",
-        data: options.imageBase64,
-      },
-      model: "v3.1-20260211",
-      output_format: "glb",
-    };
-  } else {
-    body = {
-      prompt: String(options.prompt || "").slice(0, 950),
-      model: "v3.1-20260211",
-      output_format: "glb",
-    };
-  }
-
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(25000),
-  });
-
-  if (!response.ok) {
-    const errText = await response.text().catch(() => "");
-    const err: any = new Error(`Tripo V3.1 error (${response.status}): ${errText.slice(0, 260)}`);
-    err.statusCode = response.status;
-    throw err;
-  }
-
-  const data: any = await response.json();
-  const taskId = data?.data?.task_id || data?.task_id;
-  if (!taskId) {
-    throw new Error("Tripo V3.1 did not return a valid task_id.");
-  }
-  return String(taskId);
-}
 
 export function checkPaid3DProviderAuthorization(options: {
   userId: string;
@@ -425,8 +300,6 @@ export async function startThreeDGenerationJob(options: {
   quality?: string;
   billingAuthorized?: boolean;
 }): Promise<{ job: ThreeDJobState; jobToken: string; deduplicated: boolean }> {
-  cleanupExpiredJobs();
-
   const rawPrompt = String(options.prompt || "").trim();
   const hasRefImage = Boolean(options.referenceImageData && String(options.referenceImageData).trim());
   const rawViews = options.multiViewImages || {};
@@ -526,12 +399,9 @@ export async function startThreeDGenerationJob(options: {
     )
     .digest("hex");
 
-  const existingDedup = recentDeduplication.get(dedupKey);
-  if (existingDedup) {
-    const existingJob = inMemoryJobs.get(existingDedup.jobId);
-    if (existingJob && existingJob.status !== "failed") {
-      return { job: existingJob, jobToken: existingDedup.jobToken, deduplicated: true };
-    }
+  const existingDedup = await getRecentDeduplicatedJob(dedupKey);
+  if (existingDedup && existingDedup.job.userId === options.userId) {
+    return { job: existingDedup.job, jobToken: existingDedup.jobToken, deduplicated: true };
   }
 
   // 1. Gather Gemini Vision / structural analysis inputs
@@ -570,12 +440,16 @@ export async function startThreeDGenerationJob(options: {
   });
   const paidProviderAuthorized = falAuth.authorized || tripoAuth.authorized;
   const blenderAvailable = await isBlenderAvailable();
-  const modeRequiresFal = mode === "multi-view-to-3d" || mode === "enhance-3d";
+  const modeRequiresCloud = mode === "multi-view-to-3d" || mode === "enhance-3d";
+  const modeRequiresFal = mode === "enhance-3d";
 
-  if (modeRequiresFal && (providerRequested === "tripo" || providerRequested === "gemini-tripo" || providerRequested === "gemini-procedural" || providerRequested === "gemini-blender")) {
+  if (
+    (modeRequiresFal && (providerRequested === "tripo" || providerRequested === "gemini-tripo" || providerRequested === "gemini-procedural" || providerRequested === "gemini-blender")) ||
+    (modeRequiresCloud && (providerRequested === "gemini-procedural" || providerRequested === "gemini-blender"))
+  ) {
     const err: any = new Error(
       mode === "multi-view-to-3d"
-        ? "Multi-view Image to 3D requires fal.ai cloud reconstruction (choose Automatic 3D or Gemini + fal.ai 3D)."
+        ? "Multi-view Image to 3D requires cloud reconstruction (choose Automatic 3D, Gemini + fal.ai 3D, or Gemini + Tripo 3D)."
         : "3D Asset Enhancement (remeshing & texture baking) requires fal.ai cloud remesh (choose Automatic 3D or Gemini + fal.ai 3D)."
     );
     err.statusCode = 400;
@@ -586,6 +460,7 @@ export async function startThreeDGenerationJob(options: {
   const routingDecision = await selectPipelineAndToolsWithGemini({
     prompt: rawPrompt,
     mode,
+    quality,
     requestedProvider: providerRequested,
     hasReferenceImage: hasRefImage,
     hasMultiView,
@@ -688,9 +563,9 @@ export async function startThreeDGenerationJob(options: {
       updatedAt: Date.now(),
     };
 
-    inMemoryJobs.set(jobId, completedJob);
+    await saveThreeDJob(completedJob);
     const jobToken = signJobResumeToken(completedJob);
-    recentDeduplication.set(dedupKey, { jobId, jobToken, createdAt: now });
+    recordDeduplicatedJob(dedupKey, jobId, jobToken);
     return { job: completedJob, jobToken, deduplicated: false };
   };
 
@@ -886,11 +761,30 @@ export async function startThreeDGenerationJob(options: {
         updatedAt: now,
       };
     } else {
-      const taskId = await submitTripoJob({
+      const tripoMultiView = hasMultiView
+        ? {
+            front: validatedViews.front
+              ? { base64: validatedViews.front.buffer.toString("base64"), extension: validatedViews.front.extension }
+              : undefined,
+            back: validatedViews.back
+              ? { base64: validatedViews.back.buffer.toString("base64"), extension: validatedViews.back.extension }
+              : undefined,
+            left: validatedViews.left
+              ? { base64: validatedViews.left.buffer.toString("base64"), extension: validatedViews.left.extension }
+              : undefined,
+            right: validatedViews.right
+              ? { base64: validatedViews.right.buffer.toString("base64"), extension: validatedViews.right.extension }
+              : undefined,
+          }
+        : undefined;
+
+      const tripoSubmitted = await submitTripoTask({
         mode,
         prompt: enhancedPrompt,
         imageBase64: validatedImg ? validatedImg.buffer.toString("base64") : undefined,
         imageExtension: validatedImg?.extension,
+        multiViewImages: tripoMultiView,
+        quality,
       });
 
       job = {
@@ -899,24 +793,24 @@ export async function startThreeDGenerationJob(options: {
         engineId: ADI_ASTRA_3D_ENGINE_IDENTITY.id,
         status: "generating",
         progress: 20,
-        statusMessage: "Adi Astra 3D Ultra submitted to Tripo V3.1 queue",
+        statusMessage: `Adi Astra 3D Ultra submitted to Tripo V3.1 queue (${tripoSubmitted.modelVersion})`,
         providerRequested,
         providerUsed: "tripo",
-        modelId: "tripo-v3.1-20260211",
+        modelId: `tripo-${tripoSubmitted.modelVersion}`,
         quality,
         mode,
-        prompt: rawPrompt || geminiSpec?.title || "Image to 3D Asset",
+        prompt: rawPrompt || geminiSpec?.title || (hasMultiView ? "Multi-view 3D Asset" : "Image to 3D Asset"),
         enhancedPrompt,
         geminiSpec,
         pipelineTelemetry: externalTelemetry,
-        tripoTaskId: taskId,
+        tripoTaskId: tripoSubmitted.taskId,
         createdAt: now,
         updatedAt: now,
       };
     }
   } catch (externalErr: any) {
     // If user chose Automatic 3D and cloud API has quota/billing error, fall back gracefully to local $0 pipeline
-    if (providerRequested === "auto" && !modeRequiresFal) {
+    if (providerRequested === "auto" && !modeRequiresCloud) {
       return await executeLocalPipelineAndSave(
         "gemini-procedural",
         `Cloud ${providerUsed} returned an error (${externalErr?.message || "unavailable"}); Automatic 3D switched to Gemini Procedural 3D ($0 local pipeline).`
@@ -925,9 +819,9 @@ export async function startThreeDGenerationJob(options: {
     throw externalErr;
   }
 
-  inMemoryJobs.set(jobId, job);
+  await saveThreeDJob(job);
   const jobToken = signJobResumeToken(job);
-  recentDeduplication.set(dedupKey, { jobId, jobToken, createdAt: now });
+  recordDeduplicatedJob(dedupKey, jobId, jobToken);
 
   return { job, jobToken, deduplicated: false };
 }
@@ -976,7 +870,7 @@ export async function pollThreeDJobProgress(options: {
   userId: string;
   jobToken?: string;
 }): Promise<{ job: ThreeDJobState; jobToken: string }> {
-  let job = inMemoryJobs.get(options.jobId);
+  let job = await getThreeDJobForUser(options.jobId, options.userId);
   if (!job && options.jobToken) {
     const restored = verifyJobResumeToken(options.jobToken);
     if (restored && restored.jobId === options.jobId) {
@@ -988,7 +882,7 @@ export async function pollThreeDJobProgress(options: {
         statusMessage: "Checking Adi Astra 3D Ultra status...",
         updatedAt: Date.now(),
       };
-      inMemoryJobs.set(options.jobId, job);
+      await saveThreeDJob(job);
     }
   }
 
@@ -1068,26 +962,56 @@ export async function pollThreeDJobProgress(options: {
       if (downloaded.format === "glb") {
         const parsed = parseGlbBufferToGroup(downloaded.buffer);
         try {
+          const meshCheck = inspectProceduralScene(parsed.group, 1, 1);
           semanticValidation = await inspectSemantics3D({
             root: parsed.group,
             prompt: job.prompt,
             spec: job.geminiSpec,
             quality: job.quality,
             attempt: 1,
+            isCloudMesh: true,
           });
+          if (meshCheck.nanVertices > 0 || (meshCheck.totalMeshes <= 1 && meshCheck.totalTriangles <= 48)) {
+            semanticValidation.passed = false;
+            semanticValidation.score = Math.min(semanticValidation.score, 25);
+            semanticValidation.dimensionOrPlacementIssues.push(
+              `Cloud GLB failed minimum geometry threshold (${meshCheck.totalTriangles} triangles, ${meshCheck.nanVertices} NaN vertices).`
+            );
+          }
+          if (job.pipelineTelemetry) {
+            job.pipelineTelemetry.inspectionPassed = meshCheck.nanVertices === 0 && meshCheck.totalTriangles > 48;
+            job.pipelineTelemetry.semanticValidationPassed = semanticValidation.passed;
+            job.pipelineTelemetry.semanticScore = semanticValidation.score;
+            job.pipelineTelemetry.componentCount = meshCheck.totalMeshes;
+            job.pipelineTelemetry.toolsExecuted.push({
+              tool: "astra_mesh_inspector",
+              label: "Astra Mesh Inspector",
+              status: job.pipelineTelemetry.inspectionPassed ? "completed" : "failed",
+              detail: `${meshCheck.totalMeshes} mesh(es), ${meshCheck.totalTriangles.toLocaleString()} triangles.`,
+              durationMs: 0,
+            });
+            job.pipelineTelemetry.toolsExecuted.push({
+              tool: "astra_semantic_3d_inspector",
+              label: "Astra Semantic 3D Inspector",
+              status: semanticValidation.passed ? "completed" : "failed",
+              detail: `Score ${semanticValidation.score}/100 — ${semanticValidation.detectedObjectLabel}.`,
+              durationMs: 0,
+            });
+          }
         } finally {
           disposeSceneResources(parsed.group);
         }
-        if (job.pipelineTelemetry) {
-          job.pipelineTelemetry.semanticValidationPassed = semanticValidation.passed;
-          job.pipelineTelemetry.semanticScore = semanticValidation.score;
-          job.pipelineTelemetry.toolsExecuted.push({
-            tool: "astra_semantic_3d_inspector",
-            label: "Astra Semantic 3D Inspector",
-            status: semanticValidation.passed ? "completed" : "failed",
-            detail: `Score ${semanticValidation.score}/100 — ${semanticValidation.detectedObjectLabel}.`,
-            durationMs: 0,
-          });
+
+        if (semanticValidation && !semanticValidation.passed) {
+          if (job.pipelineTelemetry) {
+            job.pipelineTelemetry.validationFailed = true;
+          }
+          job.status = "failed";
+          job.semanticValidation = semanticValidation;
+          job.error = `Cloud 3D Semantic QA rejected generated mesh (score ${semanticValidation.score}/100): ${semanticValidation.silhouetteNotes}`;
+          job.statusMessage = job.error;
+          job.updatedAt = Date.now();
+          return { job, jobToken: signJobResumeToken(job) };
         }
       }
 
@@ -1138,49 +1062,40 @@ export async function pollThreeDJobProgress(options: {
   }
 
   // Tripo V3.1 polling path
-  const tripoKey = getTripoApiKey();
-  if (!tripoKey || !job.tripoTaskId) {
+  if (!isTripoConfigured() || !job.tripoTaskId) {
     job.status = "failed";
     job.error = "Missing TRIPO_API_KEY or task ID.";
     job.updatedAt = Date.now();
     return { job, jobToken: signJobResumeToken(job) };
   }
 
-  const tripoRes = await fetch(`https://openapi.tripo3d.ai/v3/tasks/${encodeURIComponent(job.tripoTaskId)}`, {
-    headers: { Authorization: `Bearer ${tripoKey}` },
-    signal: AbortSignal.timeout(15000),
-  });
-
-  if (!tripoRes.ok) {
-    const errText = await tripoRes.text().catch(() => "");
+  let tripoStatus;
+  try {
+    tripoStatus = await pollTripoTask(job.tripoTaskId);
+  } catch (pollErr: any) {
     job.status = "failed";
-    job.error = `Tripo V3.1 status error (${tripoRes.status}): ${errText.slice(0, 200)}`;
+    job.error = pollErr?.message || "Tripo V3.1 status error.";
     job.updatedAt = Date.now();
     return { job, jobToken: signJobResumeToken(job) };
   }
 
-  const tripoData: any = await tripoRes.json();
-  const taskStatus = String(tripoData?.data?.status || "").toLowerCase();
-  const rawProgress = Number(tripoData?.data?.progress) || 0;
-
-  if (taskStatus === "failed" || taskStatus === "cancelled" || taskStatus === "unknown") {
+  if (tripoStatus.status === "failed") {
     job.status = "failed";
-    job.error = tripoData?.data?.error || "Tripo V3.1 task failed.";
+    job.error = tripoStatus.error || "Tripo V3.1 task failed.";
+    job.statusMessage = job.error || "Tripo V3.1 failed";
     job.updatedAt = Date.now();
     return { job, jobToken: signJobResumeToken(job) };
   }
 
-  if (taskStatus !== "success") {
-    job.status = "generating";
-    job.progress = Math.max(25, Math.min(85, rawProgress || job.progress + 8));
+  if (tripoStatus.status !== "success") {
+    job.status = tripoStatus.status === "queued" ? "queued" : "generating";
+    job.progress = Math.max(25, Math.min(85, tripoStatus.progress || job.progress + 8));
     job.statusMessage = `Tripo V3.1 crafting 3D mesh (${Math.round(job.progress)}%)...`;
     job.updatedAt = Date.now();
     return { job, jobToken: signJobResumeToken(job) };
   }
 
-  const output = tripoData?.data?.output || {};
-  const remoteGlb = output.pbr_model || output.model || output.base_model;
-  if (!remoteGlb) {
+  if (!tripoStatus.primaryModelUrl) {
     job.status = "failed";
     job.error = "Tripo V3.1 succeeded but returned no model URL.";
     job.updatedAt = Date.now();
@@ -1188,35 +1103,73 @@ export async function pollThreeDJobProgress(options: {
   }
 
   try {
-    const downloaded = await downloadAndValidateAsset({ url: remoteGlb, fallbackFormat: "glb" });
+    job.status = "validating";
+    job.progress = 88;
+    job.statusMessage = "Validating Tripo 3D mesh integrity...";
+    job.updatedAt = Date.now();
+
+    const downloaded = await downloadAndValidateAsset({
+      url: tripoStatus.primaryModelUrl,
+      fallbackFormat: "glb",
+    });
     let semanticValidation: SemanticValidationReport | null = null;
     if (downloaded.format === "glb") {
       const parsed = parseGlbBufferToGroup(downloaded.buffer);
       try {
+        const meshCheck = inspectProceduralScene(parsed.group, 1, 1);
         semanticValidation = await inspectSemantics3D({
           root: parsed.group,
           prompt: job.prompt,
           spec: job.geminiSpec,
           quality: job.quality,
           attempt: 1,
+          isCloudMesh: true,
         });
+        if (meshCheck.nanVertices > 0 || (meshCheck.totalMeshes <= 1 && meshCheck.totalTriangles <= 48)) {
+          semanticValidation.passed = false;
+          semanticValidation.score = Math.min(semanticValidation.score, 25);
+          semanticValidation.dimensionOrPlacementIssues.push(
+            `Tripo GLB failed minimum geometry threshold (${meshCheck.totalTriangles} triangles, ${meshCheck.nanVertices} NaN vertices).`
+          );
+        }
+        if (job.pipelineTelemetry) {
+          job.pipelineTelemetry.inspectionPassed = meshCheck.nanVertices === 0 && meshCheck.totalTriangles > 48;
+          job.pipelineTelemetry.semanticValidationPassed = semanticValidation.passed;
+          job.pipelineTelemetry.semanticScore = semanticValidation.score;
+          job.pipelineTelemetry.componentCount = meshCheck.totalMeshes;
+          job.pipelineTelemetry.toolsExecuted.push({
+            tool: "astra_mesh_inspector",
+            label: "Astra Mesh Inspector",
+            status: job.pipelineTelemetry.inspectionPassed ? "completed" : "failed",
+            detail: `${meshCheck.totalMeshes} mesh(es), ${meshCheck.totalTriangles.toLocaleString()} triangles.`,
+            durationMs: 0,
+          });
+          job.pipelineTelemetry.toolsExecuted.push({
+            tool: "astra_semantic_3d_inspector",
+            label: "Astra Semantic 3D Inspector",
+            status: semanticValidation.passed ? "completed" : "failed",
+            detail: `Score ${semanticValidation.score}/100 — ${semanticValidation.detectedObjectLabel}.`,
+            durationMs: 0,
+          });
+        }
       } finally {
         disposeSceneResources(parsed.group);
       }
-      if (job.pipelineTelemetry) {
-        job.pipelineTelemetry.semanticValidationPassed = semanticValidation.passed;
-        job.pipelineTelemetry.semanticScore = semanticValidation.score;
-        job.pipelineTelemetry.toolsExecuted.push({
-          tool: "astra_semantic_3d_inspector",
-          label: "Astra Semantic 3D Inspector",
-          status: semanticValidation.passed ? "completed" : "failed",
-          detail: `Score ${semanticValidation.score}/100 — ${semanticValidation.detectedObjectLabel}.`,
-          durationMs: 0,
-        });
+
+      if (semanticValidation && !semanticValidation.passed) {
+        if (job.pipelineTelemetry) {
+          job.pipelineTelemetry.validationFailed = true;
+        }
+        job.status = "failed";
+        job.semanticValidation = semanticValidation;
+        job.error = `Tripo 3D Semantic QA rejected generated mesh (score ${semanticValidation.score}/100): ${semanticValidation.silhouetteNotes}`;
+        job.statusMessage = job.error;
+        job.updatedAt = Date.now();
+        return { job, jobToken: signJobResumeToken(job) };
       }
     }
 
-    const thumbBuf = await fetchOptionalThumbnail(output.rendered_image);
+    const thumbBuf = await fetchOptionalThumbnail(tripoStatus.renderedImageUrl);
     const saved = await saveGenerated3DModel({
       id: job.jobId,
       userId: job.userId,

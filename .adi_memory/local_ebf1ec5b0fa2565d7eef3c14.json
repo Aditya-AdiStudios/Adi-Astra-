@@ -1,0 +1,15 @@
+[
+  {
+    "id": "mem_ccef489aac97",
+    "userId": "local_ebf1ec5b0fa2565d7eef3c14",
+    "tier": "long_term",
+    "title": "Test preference: delete me via approval check",
+    "content": "Test preference: delete me via approval check",
+    "tags": [],
+    "importance": 1,
+    "userApproved": true,
+    "source": "test",
+    "createdAt": 1796831258112,
+    "updatedAt": 1796831258112
+  }
+]

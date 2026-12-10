@@ -100,15 +100,19 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
   }
 
   // 1. Discover AUTE Tools + Availability + Runtime Statuses
-  router.get("/api/aute/tools", async (req, res) => {
-    const ctx = await buildToolContext(req);
-    const tools = await globalToolRegistry.describeForContext(ctx);
-    res.json({
-      tools,
-      browserRuntime: getBrowserRuntimeStatus(),
-      computerUseRuntime: getComputerUseRuntimeStatus(),
-      isAuthenticated: ctx.isAuthenticated,
-    });
+  router.get("/api/aute/tools", async (req, res, next) => {
+    try {
+      const ctx = await buildToolContext(req);
+      const tools = await globalToolRegistry.describeForContext(ctx);
+      res.json({
+        tools,
+        browserRuntime: getBrowserRuntimeStatus(),
+        computerUseRuntime: getComputerUseRuntimeStatus(),
+        isAuthenticated: ctx.isAuthenticated,
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   // 2. Honest Model Capability Catalog (no internal providerModelId exposure)
@@ -213,8 +217,8 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
     }
 
     res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache");
-    res.setHeader("Connection", "keep-alive");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("X-Accel-Buffering", "no");
 
     const ac = new AbortController();
     req.on("close", () => {
@@ -272,8 +276,8 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
     }
 
     res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache");
-    res.setHeader("Connection", "keep-alive");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("X-Accel-Buffering", "no");
 
     const ac = new AbortController();
     req.on("close", () => {

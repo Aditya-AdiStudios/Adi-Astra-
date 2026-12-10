@@ -4,21 +4,21 @@ import { classifyObjectCategory, getCategoryTemplateDefinition } from "./tools/a
 import type { Gemini3DSpec, ThreeDGenerationMode, ThreeDQualityLevel } from "./types.ts";
 
 const ANALYZER_CANDIDATE_MODELS = [
-  "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-3-flash-preview",
+  "gemini-3.8-flash",
   "gemini-4-hydrogen",
+  "gemini-3.5-flash",
 ];
 
 const SPEC_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
     title: { type: Type.STRING, description: "Concise 2-5 word title for the 3D object." },
-    category: { type: Type.STRING, description: "Object domain (e.g., drone, telescope, vehicle, robot, character, animal, building, furniture, spacecraft, mechanical)." },
+    category: { type: Type.STRING, description: "Object domain (e.g., tractor, excavator, drone, telescope, vehicle, robot, character, animal, building, furniture, spacecraft, scientific, watercraft, mechanical)." },
     objectCategory: {
       type: Type.STRING,
       description:
-        "Exact category ID: quadcopter_drone, fixed_wing_aircraft, astronomical_telescope, car_vehicle, robot, human_character, animal_creature, building_architecture, furniture, spacecraft, mechanical_assembly, or generic_prop.",
+        "Exact category ID: quadcopter_drone, fixed_wing_aircraft, helicopter_rotorcraft, astronomical_telescope, scientific_instrument, car_vehicle, tractor_vehicle, construction_vehicle, agricultural_machinery, heavy_truck_bus, tracked_vehicle, watercraft, robot, human_character, animal_creature, building_architecture, furniture, spacecraft, mechanical_assembly, or generic_prop.",
     },
     orientationNotes: {
       type: Type.STRING,
@@ -162,21 +162,25 @@ ${isHighDetail ? "- Emphasize fine mechanical bevels, panel seams, surface grain
     if (isModelExhausted(modelName)) continue;
 
     try {
+      const isGemini4 = modelName.startsWith("gemini-4-");
+      const isFlashLite31 = modelName === "gemini-3.1-flash-lite";
       const response: any = await Promise.race([
         ai.models.generateContent({
           model: modelName,
           contents: [{ role: "user", parts }],
           config: {
             systemInstruction,
-            ...(modelName.startsWith("gemini-4-")
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            ...(isGemini4
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.XHIGH } }
+              : isFlashLite31
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH }, temperature: 0.35 }
               : { temperature: 0.35 }),
             responseMimeType: "application/json",
             responseSchema: SPEC_RESPONSE_SCHEMA,
           },
         }),
         new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Gemini 3D analysis timeout (${modelName})`)), 18000)
+          setTimeout(() => reject(new Error(`Gemini 3D analysis timeout (${modelName})`)), isGemini4 ? 32000 : 22000)
         ),
       ]);
 

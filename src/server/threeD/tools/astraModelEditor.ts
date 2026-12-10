@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import * as THREE from "three";
-import { Type } from "@google/genai";
+import { ThinkingLevel, Type } from "@google/genai";
 import { getAI, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.ts";
 import { analyzeThreeDRequestWithGemini } from "../gemini3DOrchestrator.ts";
 import { validateThreeDBinary } from "../meshValidation.ts";
@@ -18,9 +18,10 @@ import { inspectSemantics3D } from "./astraSemantic3DInspector.ts";
 import { runAstraTextureStudio } from "./astraTextureStudio.ts";
 
 const EDITOR_MODELS = [
-  "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-3-flash-preview",
+  "gemini-3.8-flash",
+  "gemini-4-hydrogen",
+  "gemini-3.5-flash",
 ];
 
 const EDIT_PLAN_SCHEMA = {
@@ -112,12 +113,16 @@ Given the base object prompt, existing mesh component names, optional selected c
           ],
           config: {
             systemInstruction,
-            temperature: 0.25,
+            ...(modelName.startsWith("gemini-4-")
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.XHIGH } }
+              : modelName === "gemini-3.1-flash-lite"
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH }, temperature: 0.25 }
+              : { temperature: 0.25 }),
             responseMimeType: "application/json",
             responseSchema: EDIT_PLAN_SCHEMA,
           },
         }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("Edit planner timeout")), 14000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("Edit planner timeout")), modelName.startsWith("gemini-4-") ? 28000 : 18000)),
       ]);
 
       const txt = typeof response?.text === "string" ? response.text : "";

@@ -129,18 +129,20 @@ function sampleHeightPattern(pattern: ProceduralTexturePattern, u: number, v: nu
       return 0.45 + weave;
     }
     case "rubber_tread": {
-      const groove = Math.abs(((u * 12) % 1) - 0.5) < 0.14 || Math.abs(((v * 10 + u * 2) % 1) - 0.5) < 0.12;
-      const micro = hash2D(Math.floor(x * 1.4), Math.floor(y * 1.4)) * 0.18;
-      return groove ? 0.22 : 0.62 + micro;
+      const halfMod = Math.abs(u - 0.5);
+      const chevronPhase = (v * 10 + halfMod * 3.8) % 1;
+      const lug = chevronPhase > 0.32 && chevronPhase < 0.72 && halfMod > 0.06;
+      const micro = hash2D(Math.floor(x * 1.4), Math.floor(y * 1.4)) * 0.14;
+      return lug ? 0.78 + micro : 0.2 + micro * 0.6;
     }
     case "car_paint_clearcoat": {
       const flake = hash2D(Math.floor(x * 2.0), Math.floor(y * 2.0)) * 0.09;
       return 0.58 + flake;
     }
     case "painted_metal": {
-      const border = u < 0.03 || u > 0.97 || v < 0.03 || v > 0.97;
-      const grain = hash2D(Math.floor(x), Math.floor(y)) * 0.08;
-      return border ? 0.25 : 0.72 + grain;
+      const border = u < 0.025 || u > 0.975 || v < 0.025 || v > 0.975;
+      const orangePeel = Math.sin(u * 42) * Math.cos(v * 42) * 0.03 + hash2D(Math.floor(x), Math.floor(y)) * 0.06;
+      return border ? 0.24 : 0.72 + orangePeel;
     }
     case "glass_optic":
       return 0.5;
@@ -197,9 +199,10 @@ function generateTextureSetForSpec(spec: ProceduralMaterialSpec, size = 128): {
       colorPixels[p4 + 2] = Math.max(0, Math.min(255, Math.round(baseB * mod)));
       colorPixels[p4 + 3] = alphaByte;
 
-      const roughLocal = Math.max(0.04, Math.min(1.0, spec.roughness + (0.5 - h) * 0.16));
+      const roughLocal = Math.max(0.04, Math.min(1.0, spec.roughness + (0.5 - h) * 0.18));
       const metalLocal = Math.max(0.0, Math.min(1.0, spec.metalness));
-      mrPixels[p4] = 255; // R (unused/AO)
+      const aoByte = Math.max(185, Math.min(255, Math.round(215 + h * 40)));
+      mrPixels[p4] = aoByte; // R (AO modulation)
       mrPixels[p4 + 1] = Math.round(roughLocal * 255); // G = roughness
       mrPixels[p4 + 2] = Math.round(metalLocal * 255); // B = metalness
       mrPixels[p4 + 3] = 255;

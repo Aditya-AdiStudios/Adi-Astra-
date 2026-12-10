@@ -1,6 +1,6 @@
 import { createVercelApiHandler } from "../src/server/core/expressFactory.ts";
-import { createModelsRoutes } from "../src/server/routes/modelsRoutes.ts";
+import { createVoiceRoutes } from "../src/server/routes/voiceRoutes.ts";
 
 export default createVercelApiHandler((app) => {
-  app.use(createModelsRoutes());
+  app.use(createVoiceRoutes());
 });

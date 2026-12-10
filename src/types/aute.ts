@@ -9,6 +9,8 @@ export type AuteTimelineStateLabel =
   | "Executing plugin"
   | "Processing results"
   | "Verifying results"
+  | "Waiting for approval"
+  | "Cancelled"
   | "Completed"
   | "Failed"
   // Deep Research timeline states
@@ -124,6 +126,7 @@ export interface AuteToolContext {
   grantedPermissions: string[];
   confirmationTokens?: Set<string>;
   confirmedActions?: Set<string>;
+  idempotencyKey?: string;
   allowedWorkspaceRoot?: string;
   allowLocalhostTest?: boolean;
   variables?: Record<string, any>;
@@ -225,6 +228,9 @@ export interface AuteToolResult {
   errorCode?: string;
   requiresConfirmation?: boolean;
   confirmationToken?: string;
+  handlerExecuted?: boolean;
+  idempotentReplay?: boolean;
+  argsSummary?: Record<string, any>;
   durationMs: number;
   attempts: number;
   startedAt: number;
@@ -246,7 +252,7 @@ export interface AuteExecutionTraceEvent {
   description?: string;
   toolId?: string;
   toolName?: string;
-  status: "pending" | "running" | "completed" | "failed";
+  status: "waiting" | "pending" | "running" | "completed" | "failed" | "requires_approval" | "cancelled";
   startTime: number;
   endTime?: number;
   durationMs?: number;

@@ -138,6 +138,10 @@ export function buildProceduralSceneFromBlueprint(
       mesh.userData.parentId = comp.parentId;
       mesh.userData.role = comp.role;
       mesh.userData.semanticRole = comp.semanticRole;
+      mesh.userData.geometryType = comp.geometryType;
+      mesh.userData.connectsTo = comp.connectsTo;
+      mesh.userData.attachmentPoint = comp.attachmentPoint;
+      mesh.userData.groundContact = comp.groundContact;
       mesh.updateMatrix();
       createdMeshes.push(mesh);
       pendingAttachments.push({

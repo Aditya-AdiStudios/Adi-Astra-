@@ -53,6 +53,8 @@ interface AiGenerationDockProps {
   liveProgress: ThreeDJobProgress | null;
   elapsedSeconds: number;
   errorMsg: string | null;
+  allowPaidInAuto?: boolean;
+  onAllowPaidInAutoChange?: (allow: boolean) => void;
 }
 
 export function AiGenerationDock({
@@ -85,6 +87,8 @@ export function AiGenerationDock({
   liveProgress,
   elapsedSeconds,
   errorMsg,
+  allowPaidInAuto = false,
+  onAllowPaidInAutoChange,
 }: AiGenerationDockProps) {
   const [showNegative, setShowNegative] = useState(false);
   const [activityExpanded, setActivityExpanded] = useState(false);
@@ -164,8 +168,21 @@ export function AiGenerationDock({
                   ? errorMsg
                   : liveProgress?.statusMessage || "Preparing 3D pipeline…"}
               </span>
+              {liveProgress?.pipelineTelemetry?.qaStageStatus && (
+                <span
+                  className={`hidden sm:inline text-[10px] font-semibold whitespace-nowrap shrink-0 ${
+                    liveProgress.pipelineTelemetry.qaStageStatus === "semantic_qa_passed"
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : liveProgress.pipelineTelemetry.qaStageStatus === "semantic_qa_failed"
+                      ? "text-rose-500"
+                      : "text-cyan-600 dark:text-cyan-400"
+                  }`}
+                >
+                  · {liveProgress.pipelineTelemetry.qaStageStatus.replace(/_/g, " ")}
+                </span>
+              )}
               {liveProgress?.pipelineTelemetry?.costEstimateLabel && (
-                <span className="hidden sm:inline text-[10px] text-slate-400 whitespace-nowrap shrink-0">
+                <span className="hidden md:inline text-[10px] text-slate-400 whitespace-nowrap shrink-0">
                   · {liveProgress.pipelineTelemetry.costEstimateLabel}
                 </span>
               )}
@@ -279,6 +296,21 @@ export function AiGenerationDock({
                 </button>
               ))}
             </div>
+
+            {provider === "auto" && capabilities?.billingEstimate?.cloudAvailable && onAllowPaidInAutoChange && (
+              <label
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer select-none"
+                title="Allow Automatic Router to escalate to paid cloud 3D APIs (fal.ai / Tripo) if local pipelines cannot satisfy QA"
+              >
+                <input
+                  type="checkbox"
+                  checked={allowPaidInAuto}
+                  onChange={(e) => onAllowPaidInAutoChange(e.target.checked)}
+                  className="accent-cyan-500 w-3 h-3"
+                />
+                <span>Cloud fallback</span>
+              </label>
+            )}
           </div>
         )}
       </div>

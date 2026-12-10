@@ -12,6 +12,7 @@ import type {
   AuteToolContext,
   AuteToolResult,
 } from "../../types/aute.ts";
+import { getPreferredGeminiApiKey } from "../core/aiClients.ts";
 import { AuteActivityTracker } from "./activityTracker.ts";
 import { geminiToolAdapter } from "./adapters/providerAdapters.ts";
 import { AuteContextManager } from "./contextManager.ts";
@@ -39,11 +40,7 @@ export interface AgentRunResult {
 }
 
 function getServerGeminiKey(): string {
-  return (
-    process.env.ADI_GEMINI_API_KEY ||
-    process.env.GEMINI_API_KEY ||
-    ""
-  ).trim();
+  return getPreferredGeminiApiKey();
 }
 
 function selectAutoAdiModel(prompt: string, discoveryIntents: string[]): string {
@@ -108,7 +105,7 @@ function resolveGeminiProviderModel(requestedModel?: string, discoveryIntents: s
 function normalizeUpstreamGeminiModel(m: string): string {
   if (!m) return "gemini-3.5-flash-lite";
   const lower = m.toLowerCase();
-  if (lower.includes("gemini-3.6") || lower.includes("gemini-3.7") || lower.includes("gemini-3.8")) {
+  if (lower.includes("gemini-3.6")) {
     return lower.includes("pro") ? "gemini-4-hydrogen" : "gemini-3.5-flash-lite";
   }
   return m;

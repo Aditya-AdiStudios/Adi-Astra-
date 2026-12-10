@@ -19,22 +19,30 @@ function getLocal3DRootDir(): string {
   return path.join(getPersistentDataDir(), "adi_3d_store");
 }
 
-function getFileSigningSecret(): string {
+let ephemeralThreeDSigningSecret: string | null = null;
+
+export function getThreeDSigningSecret(): string {
   const configured = String(
     process.env.ADI_VAULT_SECRET ||
       process.env.OAUTH_STATE_SECRET ||
       process.env.CODEX_PREVIEW_SECRET ||
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      "adi-local-3d-signing-key"
+      ""
   ).trim();
-  return configured;
+  if (configured) {
+    return configured;
+  }
+  if (!ephemeralThreeDSigningSecret) {
+    ephemeralThreeDSigningSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralThreeDSigningSecret;
 }
 
 export function create3DFileAccessToken(modelId: string, userId: string, ttlSeconds = 3600): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
   const payload = Buffer.from(JSON.stringify({ id: modelId, uid: userId, exp }), "utf8").toString("base64url");
   const sig = crypto
-    .createHmac("sha256", getFileSigningSecret())
+    .createHmac("sha256", getThreeDSigningSecret())
     .update(payload)
     .digest("base64url");
   return `${payload}.${sig}`;
@@ -45,7 +53,7 @@ export function verify3DFileAccessToken(token: string): { modelId: string; userI
     const [payload, sig] = String(token || "").split(".");
     if (!payload || !sig) return null;
     const expected = crypto
-      .createHmac("sha256", getFileSigningSecret())
+      .createHmac("sha256", getThreeDSigningSecret())
       .update(payload)
       .digest("base64url");
     if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
@@ -910,7 +918,7 @@ export function createShareTokenFor3DModel(modelId: string, userId: string, ttlS
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
   const payload = Buffer.from(JSON.stringify({ id: modelId, uid: userId, exp, scope: "share" }), "utf8").toString("base64url");
   const sig = crypto
-    .createHmac("sha256", getFileSigningSecret())
+    .createHmac("sha256", getThreeDSigningSecret())
     .update(payload)
     .digest("base64url");
   return `${payload}.${sig}`;
@@ -921,7 +929,7 @@ export function verifyShareTokenFor3DModel(token: string): { modelId: string; us
     const [payload, sig] = String(token || "").split(".");
     if (!payload || !sig) return null;
     const expected = crypto
-      .createHmac("sha256", getFileSigningSecret())
+      .createHmac("sha256", getThreeDSigningSecret())
       .update(payload)
       .digest("base64url");
     if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {

@@ -998,6 +998,295 @@ export function performMeshBoolean(
   return polygonsToGeometry(resultPolys);
 }
 
+export function createTreadedTireGeometry(
+  radius = 0.44,
+  innerRadius = 0.24,
+  width = 0.28,
+  lugCount = 18,
+  lugHeight = 0.032,
+  segments = 32
+): THREE.BufferGeometry {
+  const outerR = Math.max(0.08, radius);
+  const lh = Math.max(0.008, Math.min(outerR * 0.14, lugHeight));
+  const carcassR = Math.max(0.06, outerR - lh * 0.55);
+  const rimR = Math.max(0.03, Math.min(carcassR * 0.85, innerRadius));
+  const w = Math.max(0.05, width);
+  const hw = w * 0.5;
+  const segs = Math.max(20, Math.min(48, segments));
+
+  // Tire carcass profile revolved around +Y axis
+  const profile: THREE.Vector2[] = [
+    new THREE.Vector2(rimR, -hw * 0.84),
+    new THREE.Vector2(rimR + (carcassR - rimR) * 0.35, -hw * 1.03),
+    new THREE.Vector2(carcassR * 0.94, -hw * 0.98),
+    new THREE.Vector2(carcassR, -hw * 0.72),
+    new THREE.Vector2(carcassR * 1.01, 0),
+    new THREE.Vector2(carcassR, hw * 0.72),
+    new THREE.Vector2(carcassR * 0.94, hw * 0.98),
+    new THREE.Vector2(rimR + (carcassR - rimR) * 0.35, hw * 1.03),
+    new THREE.Vector2(rimR, hw * 0.84),
+    new THREE.Vector2(rimR, -hw * 0.84),
+  ];
+
+  const carcass = new THREE.LatheGeometry(profile, segs);
+  carcass.computeVertexNormals();
+  const parts: THREE.BufferGeometry[] = [carcass];
+
+  // Deep staggered agricultural / off-road chevron lugs along circumference
+  const count = Math.max(10, Math.min(32, Math.round(lugCount)));
+  const lugLen = Math.max(0.03, w * 0.44);
+  const lugThickness = Math.max(0.014, (2 * Math.PI * carcassR) / (count * 3.1));
+
+  for (let i = 0; i < count; i++) {
+    const baseTheta = (i / count) * Math.PI * 2;
+    for (let side = 0; side < 2; side++) {
+      const sign = side === 0 ? -1 : 1;
+      const theta = baseTheta + (side === 1 ? Math.PI / count : 0);
+      const lug = new THREE.BoxGeometry(lh * 1.1, lugLen, lugThickness);
+      // Angle chevron bar diagonally across half tread width
+      lug.rotateX(sign * 0.48);
+      // Position radially on X-Z plane at carcass surface
+      const rMid = carcassR + lh * 0.25;
+      lug.translate(rMid, sign * hw * 0.38, 0);
+      lug.rotateY(theta);
+      parts.push(lug);
+    }
+  }
+
+  return mergeNonIndexedGeometries(parts);
+}
+
+export function createWheelRimGeometry(
+  radius = 0.24,
+  width = 0.22,
+  spokeCount = 6,
+  dishDepth = 0.06,
+  segments = 28
+): THREE.BufferGeometry {
+  const r = Math.max(0.05, radius);
+  const w = Math.max(0.04, width);
+  const segs = Math.max(16, Math.min(40, segments));
+  const dish = Math.max(0.01, Math.min(w * 0.45, dishDepth));
+  const spokes = Math.max(4, Math.min(12, Math.round(spokeCount)));
+  const parts: THREE.BufferGeometry[] = [];
+
+  // Outer rim barrel
+  parts.push(createHollowCylinderGeometry(r, r * 0.86, w, segs));
+
+  // Recessed inner dish plate (faces +Y outward)
+  const plate = new THREE.CylinderGeometry(r * 0.87, r * 0.87, Math.max(0.015, w * 0.14), segs);
+  plate.translate(0, -dish * 0.25, 0);
+  parts.push(plate);
+
+  // Heavy planetary center hub
+  const hub = new THREE.CylinderGeometry(r * 0.3, r * 0.36, w * 0.56, 18);
+  hub.translate(0, dish * 0.12, 0);
+  parts.push(hub);
+
+  // Hub cap dome
+  const cap = new THREE.CylinderGeometry(r * 0.18, r * 0.24, w * 0.18, 16);
+  cap.translate(0, w * 0.32, 0);
+  parts.push(cap);
+
+  // Radial reinforcement spokes / ribs
+  const spokeLen = r * 0.52;
+  for (let i = 0; i < spokes; i++) {
+    const ang = (i / spokes) * Math.PI * 2;
+    const rib = new THREE.BoxGeometry(spokeLen, Math.max(0.02, w * 0.16), Math.max(0.018, r * 0.12));
+    rib.translate(r * 0.56, -dish * 0.06, 0);
+    rib.rotateY(ang);
+    parts.push(rib);
+  }
+
+  // Lug bolts ring
+  const boltCount = Math.min(8, Math.max(5, spokes));
+  const boltR = Math.max(0.008, r * 0.055);
+  for (let i = 0; i < boltCount; i++) {
+    const ang = (i / boltCount) * Math.PI * 2;
+    const bolt = new THREE.CylinderGeometry(boltR, boltR, Math.max(0.02, w * 0.16), 6);
+    bolt.translate(Math.cos(ang) * r * 0.43, dish * 0.14, Math.sin(ang) * r * 0.43);
+    parts.push(bolt);
+  }
+
+  return mergeNonIndexedGeometries(parts);
+}
+
+export function createHydraulicCylinderGeometry(
+  radius = 0.045,
+  height = 0.72,
+  segments = 18
+): THREE.BufferGeometry {
+  const r = Math.max(0.012, radius);
+  const h = Math.max(0.12, height);
+  const segs = Math.max(12, Math.min(32, segments));
+  const barrelH = h * 0.54;
+  const rodH = h * 0.46;
+  const parts: THREE.BufferGeometry[] = [];
+
+  const barrel = new THREE.CylinderGeometry(r, r, barrelH, segs);
+  barrel.translate(0, -h * 0.5 + barrelH * 0.5 + r * 0.6, 0);
+  parts.push(barrel);
+
+  const collar = new THREE.CylinderGeometry(r * 1.18, r * 1.18, Math.max(0.02, r * 0.85), segs);
+  collar.translate(0, -h * 0.5 + barrelH + r * 0.6, 0);
+  parts.push(collar);
+
+  const rod = new THREE.CylinderGeometry(r * 0.56, r * 0.56, rodH, segs);
+  rod.translate(0, h * 0.5 - rodH * 0.5 - r * 0.5, 0);
+  parts.push(rod);
+
+  const clevisBottom = new THREE.CylinderGeometry(r * 0.82, r * 0.82, r * 2.1, 14);
+  clevisBottom.rotateZ(Math.PI / 2);
+  clevisBottom.translate(0, -h * 0.5 + r * 0.5, 0);
+  parts.push(clevisBottom);
+
+  const clevisTop = new THREE.CylinderGeometry(r * 0.72, r * 0.72, r * 1.8, 14);
+  clevisTop.rotateZ(Math.PI / 2);
+  clevisTop.translate(0, h * 0.5 - r * 0.5, 0);
+  parts.push(clevisTop);
+
+  return mergeNonIndexedGeometries(parts);
+}
+
+export function createTrackedTreadGeometry(
+  length = 2.4,
+  height = 0.62,
+  width = 0.44,
+  lugCount = 22,
+  segments = 20
+): THREE.BufferGeometry {
+  const len = Math.max(0.5, length);
+  const h = Math.max(0.18, height);
+  const w = Math.max(0.12, width);
+  const rOuter = h * 0.5;
+  const rInner = rOuter * 0.78;
+  const halfSpan = Math.max(0.08, len * 0.5 - rOuter);
+  const parts: THREE.BufferGeometry[] = [];
+
+  // Stadium crawler belt profile extruded along X (width)
+  const outer = new THREE.Shape();
+  outer.absarc(-halfSpan, 0, rOuter, Math.PI * 0.5, Math.PI * 1.5, false);
+  outer.lineTo(halfSpan, -rOuter);
+  outer.absarc(halfSpan, 0, rOuter, -Math.PI * 0.5, Math.PI * 0.5, false);
+  outer.lineTo(-halfSpan, rOuter);
+
+  const hole = new THREE.Path();
+  hole.absarc(-halfSpan, 0, rInner, Math.PI * 0.5, Math.PI * 1.5, false);
+  hole.lineTo(halfSpan, -rInner);
+  hole.absarc(halfSpan, 0, rInner, -Math.PI * 0.5, Math.PI * 0.5, false);
+  hole.lineTo(-halfSpan, rInner);
+  outer.holes.push(hole);
+
+  const belt = new THREE.ExtrudeGeometry(outer, {
+    depth: w,
+    bevelEnabled: true,
+    bevelThickness: Math.min(0.014, w * 0.05),
+    bevelSize: Math.min(0.012, rOuter * 0.04),
+    bevelSegments: 1,
+    curveSegments: Math.max(10, Math.round(segments * 0.7)),
+  });
+  // Extrude is in X-Y with depth along Z -> rotate so length runs along Z, width along X
+  belt.center();
+  belt.rotateY(Math.PI / 2);
+  parts.push(belt);
+
+  // Inner drive sprocket, front idler, and lower bogie rollers + inner track beam
+  const driveWheel = new THREE.CylinderGeometry(rInner * 0.94, rInner * 0.94, w * 0.84, 18);
+  driveWheel.rotateZ(Math.PI / 2);
+  driveWheel.translate(0, 0, -halfSpan);
+  parts.push(driveWheel);
+
+  const idlerWheel = new THREE.CylinderGeometry(rInner * 0.94, rInner * 0.94, w * 0.84, 18);
+  idlerWheel.rotateZ(Math.PI / 2);
+  idlerWheel.translate(0, 0, halfSpan);
+  parts.push(idlerWheel);
+
+  const rollerCount = 4;
+  const rollerR = rInner * 0.44;
+  for (let i = 0; i < rollerCount; i++) {
+    const t = (i + 0.5) / rollerCount;
+    const zPos = -halfSpan * 0.72 + t * halfSpan * 1.44;
+    const roller = new THREE.CylinderGeometry(rollerR, rollerR, w * 0.82, 14);
+    roller.rotateZ(Math.PI / 2);
+    roller.translate(0, -rInner + rollerR * 0.9, zPos);
+    parts.push(roller);
+  }
+
+  const beam = new THREE.BoxGeometry(w * 0.62, rInner * 0.62, halfSpan * 2.05);
+  parts.push(beam);
+
+  // Grouser track cleats around top and bottom flats
+  const cleats = Math.max(8, Math.min(28, Math.round(lugCount)));
+  const cleatsPerSide = Math.max(4, Math.floor(cleats / 2));
+  for (let i = 0; i < cleatsPerSide; i++) {
+    const zPos = -halfSpan + ((i + 0.5) / cleatsPerSide) * (halfSpan * 2);
+    const topCleat = new THREE.BoxGeometry(w * 1.02, Math.max(0.015, rOuter * 0.1), Math.max(0.025, (halfSpan * 2) / (cleatsPerSide * 2.4)));
+    topCleat.translate(0, rOuter + rOuter * 0.04, zPos);
+    parts.push(topCleat);
+
+    const botCleat = topCleat.clone();
+    botCleat.translate(0, -(rOuter * 2 + rOuter * 0.08), 0);
+    parts.push(botCleat);
+  }
+
+  return mergeNonIndexedGeometries(parts);
+}
+
+export function createCabFrameGeometry(
+  width = 1.25,
+  height = 1.15,
+  depth = 1.35,
+  postThickness = 0.065
+): THREE.BufferGeometry {
+  const w = Math.max(0.3, width);
+  const h = Math.max(0.3, height);
+  const d = Math.max(0.3, depth);
+  const t = Math.max(0.02, Math.min(w, h, d) * 0.14, postThickness);
+  const hw = w * 0.5 - t * 0.5;
+  const hh = h * 0.5 - t * 0.5;
+  const hd = d * 0.5 - t * 0.5;
+  const parts: THREE.BufferGeometry[] = [];
+
+  // 4 corner ROPS pillars
+  const corners: Array<[number, number]> = [
+    [-hw, -hd],
+    [hw, -hd],
+    [-hw, hd],
+    [hw, hd],
+  ];
+  for (const [cx, cz] of corners) {
+    const post = new THREE.BoxGeometry(t, h, t);
+    post.translate(cx, 0, cz);
+    parts.push(post);
+  }
+
+  // Top & bottom X-bars (front/rear) and Z-bars (left/right)
+  for (const ySign of [-1, 1]) {
+    const y = ySign * hh;
+    for (const zSign of [-1, 1]) {
+      const xBar = new THREE.BoxGeometry(w, t, t);
+      xBar.translate(0, y, zSign * hd);
+      parts.push(xBar);
+    }
+    for (const xSign of [-1, 1]) {
+      const zBar = new THREE.BoxGeometry(t, t, d);
+      zBar.translate(xSign * hw, y, 0);
+      parts.push(zBar);
+    }
+  }
+
+  // Mid B-pillar side mullions for longer cabins
+  if (d > 1.15) {
+    for (const xSign of [-1, 1]) {
+      const bPost = new THREE.BoxGeometry(t * 0.85, h, t * 0.85);
+      bPost.translate(xSign * hw, 0, -d * 0.06);
+      parts.push(bPost);
+    }
+  }
+
+  return mergeNonIndexedGeometries(parts);
+}
+
 /**
  * Builds an actual Three.js BufferGeometry from any ProceduralComponentSpec.
  */
@@ -1145,6 +1434,59 @@ export function buildGeometryForComponent(comp: ProceduralComponentSpec): THREE.
       } else {
         geo = new THREE.BoxGeometry(d.width ?? 0.2, d.height ?? 0.2, d.depth ?? 0.2);
       }
+      break;
+    }
+    case "treaded_tire": {
+      const outerR = Math.max(0.08, d.radius ?? d.radiusBottom ?? 0.44);
+      const innerR = Math.max(0.03, d.innerRadius ?? outerR * 0.54);
+      const tireW = Math.max(0.05, d.width ?? d.height ?? outerR * 0.62);
+      geo = createTreadedTireGeometry(
+        outerR,
+        innerR,
+        tireW,
+        d.lugCount ?? 18,
+        d.lugHeight ?? outerR * 0.075,
+        segs
+      );
+      break;
+    }
+    case "wheel_rim": {
+      const r = Math.max(0.05, d.radius ?? 0.24);
+      const w = Math.max(0.04, d.width ?? d.height ?? r * 0.85);
+      geo = createWheelRimGeometry(
+        r,
+        w,
+        d.spokeCount ?? 6,
+        d.dishDepth ?? w * 0.28,
+        segs
+      );
+      break;
+    }
+    case "hydraulic_cylinder": {
+      geo = createHydraulicCylinderGeometry(
+        d.radius ?? 0.045,
+        d.height ?? 0.72,
+        segs
+      );
+      break;
+    }
+    case "tracked_tread": {
+      geo = createTrackedTreadGeometry(
+        d.trackLength ?? d.depth ?? 2.4,
+        d.trackHeight ?? d.height ?? 0.62,
+        d.width ?? 0.44,
+        d.lugCount ?? 22,
+        segs
+      );
+      break;
+    }
+    case "cab_frame": {
+      geo = createCabFrameGeometry(
+        d.width ?? 1.25,
+        d.height ?? 1.15,
+        d.depth ?? 1.35,
+        d.bevel ?? 0.065
+      );
       break;
     }
     default: {

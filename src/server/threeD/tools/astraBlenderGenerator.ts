@@ -250,6 +250,114 @@ def build_gear_bmesh(bm, teeth, outer_r, thickness, bore_r):
     bm.faces.new(list(reversed(bottom_ring)))
     bm.faces.new(top_ring)
 
+def build_lathe_bmesh(bm, profile_pts, segs=28):
+    clean = [p for p in (profile_pts or []) if isinstance(p, (list, tuple)) and len(p) >= 2]
+    if len(clean) < 3:
+        clean = [[0.002, -0.35], [0.22, -0.35], [0.26, 0.0], [0.18, 0.35], [0.002, 0.35]]
+    verts = [bm.verts.new((max(0.002, abs(float(p[0]))), float(p[1]), 0.0)) for p in clean]
+    edges = [bm.edges.new((verts[i], verts[i + 1])) for i in range(len(verts) - 1)]
+    bmesh.ops.spin(bm, geom=verts + edges, cent=(0.0, 0.0, 0.0), axis=(0.0, 1.0, 0.0), angle=math.tau, steps=max(12, segs), use_merge=True)
+
+def build_extrude_bmesh(bm, profile_pts, depth=0.16):
+    clean = [p for p in (profile_pts or []) if isinstance(p, (list, tuple)) and len(p) >= 2]
+    if len(clean) < 3:
+        clean = [[-0.25, -0.15], [0.25, -0.15], [0.18, 0.15], [-0.18, 0.15]]
+    hd = max(0.01, float(depth)) * 0.5
+    bot = [bm.verts.new((float(p[0]), float(p[1]), -hd)) for p in clean]
+    top = [bm.verts.new((float(p[0]), float(p[1]), hd)) for p in clean]
+    n = len(clean)
+    for i in range(n):
+        inext = (i + 1) % n
+        bm.faces.new((bot[i], bot[inext], top[inext], top[i]))
+    bm.faces.new(list(reversed(bot)))
+    bm.faces.new(top)
+
+def build_treaded_tire_bmesh(bm, outer_r, inner_r, width, lug_count, lug_h, segs):
+    carcass_r = max(0.06, outer_r - lug_h * 0.55)
+    rim_r = max(0.03, min(carcass_r * 0.85, inner_r))
+    hw = max(0.05, width) * 0.5
+    prof = [
+        (rim_r, -hw * 0.84),
+        (rim_r + (carcass_r - rim_r) * 0.35, -hw * 1.03),
+        (carcass_r * 0.94, -hw * 0.98),
+        (carcass_r, -hw * 0.72),
+        (carcass_r, hw * 0.72),
+        (carcass_r * 0.94, hw * 0.98),
+        (rim_r + (carcass_r - rim_r) * 0.35, hw * 1.03),
+        (rim_r, hw * 0.84),
+        (rim_r, -hw * 0.84),
+    ]
+    verts = [bm.verts.new((p[0], p[1], 0.0)) for p in prof]
+    edges = [bm.edges.new((verts[i], verts[i + 1])) for i in range(len(verts) - 1)]
+    bmesh.ops.spin(bm, geom=verts + edges, cent=(0.0, 0.0, 0.0), axis=(0.0, 1.0, 0.0), angle=math.tau, steps=max(20, segs), use_merge=True)
+    count = max(10, min(32, int(lug_count)))
+    lug_len = max(0.03, width * 0.44)
+    lug_thick = max(0.014, (math.tau * carcass_r) / (count * 3.1))
+    r_mid = carcass_r + lug_h * 0.25
+    for i in range(count):
+        base_th = (i / count) * math.tau
+        for side in (0, 1):
+            sgn = -1.0 if side == 0 else 1.0
+            th = base_th + (math.pi / count if side == 1 else 0.0)
+            res = bmesh.ops.create_cube(bm, size=1.0)
+            lverts = res["verts"]
+            bmesh.ops.scale(bm, vec=(lug_h * 1.1, lug_len, lug_thick), verts=lverts)
+            bmesh.ops.rotate(bm, verts=lverts, cent=(0.0, 0.0, 0.0), matrix=Euler((sgn * 0.48, 0.0, 0.0)).to_matrix())
+            bmesh.ops.translate(bm, vec=(r_mid, sgn * hw * 0.38, 0.0), verts=lverts)
+            bmesh.ops.rotate(bm, verts=lverts, cent=(0.0, 0.0, 0.0), matrix=Euler((0.0, th, 0.0)).to_matrix())
+
+def build_wheel_rim_bmesh(bm, r, w, spokes, dish, segs):
+    build_hollow_cylinder(bm, r, r * 0.86, w, segs)
+    hub_res = bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=18, radius1=r * 0.36, radius2=r * 0.30, depth=w * 0.56)
+    bmesh.ops.rotate(bm, verts=hub_res["verts"], cent=(0.0, 0.0, 0.0), matrix=Euler((math.radians(90.0), 0.0, 0.0)).to_matrix())
+    bmesh.ops.translate(bm, vec=(0.0, dish * 0.12, 0.0), verts=hub_res["verts"])
+    for i in range(max(4, int(spokes))):
+        ang = (i / max(4, int(spokes))) * math.tau
+        res = bmesh.ops.create_cube(bm, size=1.0)
+        sverts = res["verts"]
+        bmesh.ops.scale(bm, vec=(r * 0.52, max(0.02, w * 0.16), max(0.018, r * 0.12)), verts=sverts)
+        bmesh.ops.translate(bm, vec=(r * 0.56, -dish * 0.06, 0.0), verts=sverts)
+        bmesh.ops.rotate(bm, verts=sverts, cent=(0.0, 0.0, 0.0), matrix=Euler((0.0, ang, 0.0)).to_matrix())
+
+def build_hydraulic_cylinder_bmesh(bm, r, h, segs):
+    barrel_h = h * 0.54
+    rod_h = h * 0.46
+    b_res = bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=max(12, segs), radius1=r, radius2=r, depth=barrel_h)
+    bmesh.ops.rotate(bm, verts=b_res["verts"], cent=(0.0, 0.0, 0.0), matrix=Euler((math.radians(90.0), 0.0, 0.0)).to_matrix())
+    bmesh.ops.translate(bm, vec=(0.0, -h * 0.5 + barrel_h * 0.5 + r * 0.6, 0.0), verts=b_res["verts"])
+    r_res = bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=max(12, segs), radius1=r * 0.56, radius2=r * 0.56, depth=rod_h)
+    bmesh.ops.rotate(bm, verts=r_res["verts"], cent=(0.0, 0.0, 0.0), matrix=Euler((math.radians(90.0), 0.0, 0.0)).to_matrix())
+    bmesh.ops.translate(bm, vec=(0.0, h * 0.5 - rod_h * 0.5 - r * 0.5, 0.0), verts=r_res["verts"])
+
+def build_tracked_tread_bmesh(bm, length, height, width):
+    r_out = max(0.09, height * 0.5)
+    half_span = max(0.08, length * 0.5 - r_out)
+    res_beam = bmesh.ops.create_cube(bm, size=1.0)
+    bmesh.ops.scale(bm, vec=(width, height, half_span * 2.0 + r_out * 0.8), verts=res_beam["verts"])
+    for z_pos in (-half_span, half_span):
+        cyl = bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=20, radius1=r_out, radius2=r_out, depth=width)
+        bmesh.ops.rotate(bm, verts=cyl["verts"], cent=(0.0, 0.0, 0.0), matrix=Euler((0.0, math.radians(90.0), 0.0)).to_matrix())
+        bmesh.ops.translate(bm, vec=(0.0, 0.0, z_pos), verts=cyl["verts"])
+
+def build_cab_frame_bmesh(bm, w, h, d, t):
+    hw = w * 0.5 - t * 0.5
+    hh = h * 0.5 - t * 0.5
+    hd = d * 0.5 - t * 0.5
+    for cx in (-hw, hw):
+        for cz in (-hd, hd):
+            p = bmesh.ops.create_cube(bm, size=1.0)
+            bmesh.ops.scale(bm, vec=(t, h, t), verts=p["verts"])
+            bmesh.ops.translate(bm, vec=(cx, 0.0, cz), verts=p["verts"])
+    for cy in (-hh, hh):
+        for cz in (-hd, hd):
+            xb = bmesh.ops.create_cube(bm, size=1.0)
+            bmesh.ops.scale(bm, vec=(w, t, t), verts=xb["verts"])
+            bmesh.ops.translate(bm, vec=(0.0, cy, cz), verts=xb["verts"])
+        for cx in (-hw, hw):
+            zb = bmesh.ops.create_cube(bm, size=1.0)
+            bmesh.ops.scale(bm, vec=(t, t, d), verts=zb["verts"])
+            bmesh.ops.translate(bm, vec=(cx, cy, 0.0), verts=zb["verts"])
+
 def create_part_object(comp, mat_map, suffix, loc, rot_rad):
     dims = comp.get("dimensions", {})
     gtype = comp.get("geometryType", "beveled_panel")
@@ -295,7 +403,26 @@ def create_part_object(comp, mat_map, suffix, loc, rot_rad):
                 float(dims.get("innerRadius", 0.04)),
             ),
         )
-    elif gtype in ("cylinder", "lathe", "thread"):
+    elif gtype == "lathe":
+        obj = create_bmesh_object(name, lambda bm: build_lathe_bmesh(bm, dims.get("profilePoints"), segs))
+    elif gtype == "extrude":
+        obj = create_bmesh_object(name, lambda bm: build_extrude_bmesh(bm, dims.get("profilePoints"), float(dims.get("depth") or dims.get("height") or 0.16)))
+    elif gtype == "treaded_tire":
+        outer_r = float(dims.get("radius") or dims.get("radiusBottom") or 0.44)
+        inner_r = float(dims.get("innerRadius") or outer_r * 0.54)
+        tire_w = float(dims.get("width") or dims.get("height") or outer_r * 0.62)
+        obj = create_bmesh_object(name, lambda bm: build_treaded_tire_bmesh(bm, outer_r, inner_r, tire_w, int(dims.get("lugCount", 18)), float(dims.get("lugHeight", outer_r * 0.075)), segs))
+    elif gtype == "wheel_rim":
+        r = float(dims.get("radius", 0.24))
+        w = float(dims.get("width") or dims.get("height") or r * 0.85)
+        obj = create_bmesh_object(name, lambda bm: build_wheel_rim_bmesh(bm, r, w, int(dims.get("spokeCount", 6)), float(dims.get("dishDepth", w * 0.28)), segs))
+    elif gtype == "hydraulic_cylinder":
+        obj = create_bmesh_object(name, lambda bm: build_hydraulic_cylinder_bmesh(bm, float(dims.get("radius", 0.045)), float(dims.get("height", 0.72)), segs))
+    elif gtype == "tracked_tread":
+        obj = create_bmesh_object(name, lambda bm: build_tracked_tread_bmesh(bm, float(dims.get("trackLength") or dims.get("depth") or 2.4), float(dims.get("trackHeight") or dims.get("height") or 0.62), float(dims.get("width", 0.44))))
+    elif gtype == "cab_frame":
+        obj = create_bmesh_object(name, lambda bm: build_cab_frame_bmesh(bm, float(dims.get("width", 1.25)), float(dims.get("height", 1.15)), float(dims.get("depth", 1.35)), float(dims.get("bevel", 0.065))))
+    elif gtype in ("cylinder", "thread"):
         r1 = float(dims.get("radiusTop") or dims.get("radius") or 0.15)
         r2 = float(dims.get("radiusBottom") or r1)
         h = float(dims.get("height") or 0.4)
@@ -332,7 +459,7 @@ def create_part_object(comp, mat_map, suffix, loc, rot_rad):
     obj.location = loc
     obj.rotation_euler = Euler(rot_rad, 'XYZ')
     scale_arr = comp.get("scale", [1.0, 1.0, 1.0])
-    if gtype not in ("box", "beveled_panel", "subdivided_hull", "extrude"):
+    if gtype not in ("box", "beveled_panel", "subdivided_hull"):
         obj.scale = (float(scale_arr[0]), float(scale_arr[1]), float(scale_arr[2]))
     else:
         obj.scale = (obj.scale[0] * float(scale_arr[0]), obj.scale[1] * float(scale_arr[1]), obj.scale[2] * float(scale_arr[2]))

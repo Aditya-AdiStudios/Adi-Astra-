@@ -37,19 +37,48 @@ export interface AmaiSubtask {
   parallelGroup?: string;
 }
 
+export interface AmaiToolExecutionRecord {
+  callId: string;
+  toolId: string;
+  toolName: string;
+  displayName?: string;
+  agentId: AmaiAgentId | "supervisor";
+  agentName: string;
+  status: "completed" | "failed" | "requires_approval" | "cancelled";
+  handlerExecuted: boolean;
+  idempotentReplay?: boolean;
+  argsSummary?: Record<string, any>;
+  startedAt: number;
+  completedAt: number;
+  durationMs: number;
+  resultSummary?: string;
+  error?: string;
+  errorCode?: string;
+  requiresConfirmation?: boolean;
+  confirmationToken?: string;
+}
+
 export interface AmaiSubtaskResult {
   subtaskId: string;
   agentId: AmaiAgentId;
   agentName: string;
   title: string;
-  status: "completed" | "failed" | "skipped";
+  status: "completed" | "failed" | "skipped" | "requires_approval" | "cancelled";
   outputText: string;
   toolCallsExecuted: Array<{
+    toolId?: string;
     toolName: string;
+    displayName?: string;
     success: boolean;
+    handlerExecuted?: boolean;
+    idempotentReplay?: boolean;
+    argsSummary?: Record<string, any>;
+    startedAt?: number;
+    completedAt?: number;
     durationMs: number;
     summary?: string;
     error?: string;
+    errorCode?: string;
     requiresConfirmation?: boolean;
     confirmationToken?: string;
   }>;
@@ -57,9 +86,12 @@ export interface AmaiSubtaskResult {
   sources: WebSource[];
   pluginSources: PluginProvenanceSource[];
   pendingConfirmations: Array<{
+    toolId?: string;
     toolName: string;
+    displayName?: string;
     confirmationToken?: string;
     reason: string;
+    argsSummary?: Record<string, any>;
   }>;
   durationMs: number;
   error?: string;
@@ -76,7 +108,7 @@ export interface AmaiConflictReport {
 export interface AmaiTimelineCard extends AgentEvent {
   cardType: AgentCardCategory;
   agentName: string;
-  progressPct: number;
+  progressPct?: number;
   resultSummary?: string;
 }
 
@@ -85,6 +117,7 @@ export interface AmaiRunRequest {
   mode?: "auto" | "agent" | "deep_research" | "thinking" | "deep_thinking" | "fast";
   conversationId?: string;
   projectId?: string;
+  idempotencyKey?: string;
   memoriesEnabled?: boolean;
   isTemporaryChat?: boolean;
   isUnpersonalized?: boolean;
@@ -102,10 +135,15 @@ export interface AmaiRunRequest {
 
 export interface AmaiRunResponse {
   runId: string;
+  idempotencyKey?: string;
+  runStatus: "running" | "completed" | "failed" | "requires_approval" | "cancelled";
+  needsTools: boolean;
+  replayed?: boolean;
   selectedAgents: AmaiAgentId[];
   selectionRationale: string;
   plan: AmaiSubtask[];
   subtaskResults: AmaiSubtaskResult[];
+  toolExecutionLedger?: AmaiToolExecutionRecord[];
   conflictsDetected: AmaiConflictReport[];
   verificationSummary: string;
   finalResponse: string;
@@ -114,9 +152,12 @@ export interface AmaiRunResponse {
   pluginSources: PluginProvenanceSource[];
   timelineCards: AmaiTimelineCard[];
   pendingConfirmations: Array<{
+    toolId?: string;
     toolName: string;
+    displayName?: string;
     confirmationToken?: string;
     reason: string;
+    argsSummary?: Record<string, any>;
   }>;
   durationMs: number;
 }

@@ -1,6 +1,7 @@
 import express from "express";
 import { resolveCallerIdentity } from "../security/firebaseAuth.ts";
 import { listPublicAgentProfiles } from "./agents.ts";
+import { cancelAmaiRun, getAmaiRunRecord } from "./runStore.ts";
 import { runAmaiOrchestration } from "./supervisor.ts";
 
 export function createAmaiRoutes(deps: { authAdmin: any }) {
@@ -22,9 +23,38 @@ export function createAmaiRoutes(deps: { authAdmin: any }) {
     return {
       ...body,
       prompt,
+      ...(typeof body?.idempotencyKey === "string" && body.idempotencyKey.trim()
+        ? { idempotencyKey: body.idempotencyKey.trim() }
+        : {}),
       ...(attachments ? { attachments } : {}),
     };
   };
+
+  router.get("/api/amai/runs/:runId", async (req, res) => {
+    const caller = await resolveCallerIdentity(req, deps.authAdmin);
+    const runId = String(req.params.runId || "").trim();
+    if (!runId) {
+      return res.status(400).json({ error: "runId is required." });
+    }
+    const record = await getAmaiRunRecord(caller.userId || "anonymous", runId);
+    if (!record) {
+      return res.status(404).json({ error: "AMAI run not found." });
+    }
+    return res.json(record);
+  });
+
+  router.post("/api/amai/runs/:runId/cancel", async (req, res) => {
+    const caller = await resolveCallerIdentity(req, deps.authAdmin);
+    const runId = String(req.params.runId || "").trim();
+    if (!runId) {
+      return res.status(400).json({ error: "runId is required." });
+    }
+    const outcome = await cancelAmaiRun(caller.userId || "anonymous", runId);
+    if (!outcome.cancelled && !outcome.record) {
+      return res.status(404).json({ error: outcome.reason || "Run not found." });
+    }
+    return res.json(outcome);
+  });
 
   router.post("/api/amai/run", async (req, res) => {
     const caller = await resolveCallerIdentity(req, deps.authAdmin);
@@ -32,22 +62,14 @@ export function createAmaiRoutes(deps: { authAdmin: any }) {
     if (!prompt) {
       return res.status(400).json({ error: "prompt is required." });
     }
-    const ac = new AbortController();
-    req.on("close", () => {
-      if (!res.writableEnded) ac.abort();
-    });
     try {
       const result = await runAmaiOrchestration({
         userId: caller.userId || "anonymous",
         isAuthenticated: caller.isAuthenticated,
         request: normalizeRequestBody(req.body, prompt),
-        signal: ac.signal,
       });
       return res.json(result);
     } catch (err: any) {
-      if (ac.signal.aborted) {
-        return res.status(499).json({ error: "AMAI orchestration stopped by client." });
-      }
       return res.status(500).json({ error: err?.message || "AMAI orchestration failed." });
     }
   });
@@ -61,17 +83,14 @@ export function createAmaiRoutes(deps: { authAdmin: any }) {
 
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
     if (typeof (res as any).flushHeaders === "function") {
       (res as any).flushHeaders();
     }
 
     let closed = false;
-    const ac = new AbortController();
-    req.on("close", () => {
+    res.on("close", () => {
       closed = true;
-      if (!res.writableEnded) ac.abort();
     });
 
     const keepaliveTimer = setInterval(() => {
@@ -94,9 +113,14 @@ export function createAmaiRoutes(deps: { authAdmin: any }) {
         userId: caller.userId || "anonymous",
         isAuthenticated: caller.isAuthenticated,
         request: normalizeRequestBody(req.body, prompt),
-        signal: ac.signal,
+        onRunStarted: (info) => {
+          sendEvent("run_started", info);
+        },
         onTimelineCard: (card) => {
           sendEvent("timeline_card", card);
+        },
+        onTextDelta: (delta, fullText) => {
+          sendEvent("text_delta", { delta, fullText });
         },
       });
       if (!closed && !res.writableEnded) {

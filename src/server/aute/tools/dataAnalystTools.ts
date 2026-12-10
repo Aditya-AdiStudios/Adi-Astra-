@@ -1,5 +1,4 @@
 import fs from 'fs';
-import path from 'path';
 import type { AuteToolDefinition } from '../../../types/aute.ts';
 import {
   analyzeTabularData,
@@ -7,18 +6,13 @@ import {
   loadTabularDataset,
   runSandboxedPythonAnalysis,
 } from '../../data/dataAnalystEngine.ts';
-import { getUserFileRecord } from '../../files/fileIntelligenceEngine.ts';
+import { getUserFileRecord, resolveUserFilePath } from '../../files/fileIntelligenceEngine.ts';
 
 async function loadFromArgs(userId: string, args: Record<string, any>) {
   if (args.fileId) {
     const rec = getUserFileRecord(userId, String(args.fileId));
     if (!rec) throw new Error('File not found in user vault.');
-    const absPath = path.resolve(
-      process.cwd(),
-      '.adi_user_files',
-      userId.replace(/[^a-zA-Z0-9._-]/g, '_'),
-      rec.relativePath
-    );
+    const absPath = resolveUserFilePath(userId, rec.relativePath);
     if (rec.format === 'xlsx') return loadTabularDataset({ xlsxBuffer: fs.readFileSync(absPath) });
     if (rec.format === 'json') {
       const p = JSON.parse(fs.readFileSync(absPath, 'utf8'));

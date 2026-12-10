@@ -3,9 +3,13 @@ import { sanitizeGeminiFunctionDeclarations } from "../aute/adapters/providerAda
 import {
   ALL_ROBUST_FALLBACK_MODELS,
   CONTINUITY_RESCUE_MODELS,
-  getAI,
+  type GeminiKeyEntry,
+  getAIForKey,
+  isInvalidApiKeyError,
+  isKeyFailoverWorthyError,
   isModelExhausted,
   markModelExhausted,
+  resolveGeminiKeyPool,
   tryServerPuterFallback,
 } from "../core/aiClients.ts";
 import { optionalApiKey } from "../core/expressFactory.ts";
@@ -46,6 +50,40 @@ export function createGeminiRoutes(): Router {
       let requestContents = contents || prompt;
       if (!requestContents) return res.status(400).json({ error: "Missing contents or prompt" });
 
+      const keyPool = resolveGeminiKeyPool(req);
+      if (keyPool.length === 0) {
+        const puterRescue = await tryServerPuterFallback({
+          req,
+          contents: requestContents,
+          systemInstruction,
+        });
+        if (puterRescue?.text) {
+          return res.json({
+            success: true,
+            text: puterRescue.text,
+            model: `puter:${puterRescue.model}`,
+            candidates: [],
+          });
+        }
+        return res.status(500).json({
+          success: false,
+          error:
+            "No Gemini API key is configured. Add one in Settings → Adi Engine → Gemini or configure GEMINI_API_KEY on the server.",
+        });
+      }
+      const userKeys = keyPool.filter((k) => k.source === "user");
+      const userKeyErrorsByTag = new Map<string, unknown>();
+      const getCandidateKeysForModel = (modelId: string): GeminiKeyEntry[] => {
+        const allUserInvalid =
+          userKeys.length > 0 &&
+          userKeys.every((uk) => userKeyErrorsByTag.has(uk.tag) && isInvalidApiKeyError(userKeyErrorsByTag.get(uk.tag)));
+        const eligible = allUserInvalid ? userKeys : keyPool;
+        return [
+          ...eligible.filter((k) => !isModelExhausted(modelId, k.tag)),
+          ...eligible.filter((k) => isModelExhausted(modelId, k.tag)),
+        ];
+      };
+
       const reqModel = (model || "").toLowerCase();
       let targetModel = "gemini-3.5-flash-lite";
       let fallbackChain =
@@ -65,7 +103,6 @@ export function createGeminiRoutes(): Router {
             : ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
       } else if (
         reqModel.includes("4-hydrogen") ||
-        reqModel.includes("3.8") ||
         reqModel.includes("plus") ||
         reqModel === "standard"
       ) {
@@ -125,7 +162,10 @@ export function createGeminiRoutes(): Router {
       const rawList = Array.from(
         new Set([targetModel, ...fallbackChain, ...(strictFamilyOnly ? [] : ALL_ROBUST_FALLBACK_MODELS)])
       ).filter((m) => m !== "gemini-flash-latest");
-      const modelsToTry = rawList.sort((a, b) => (isModelExhausted(a) ? 1 : 0) - (isModelExhausted(b) ? 1 : 0));
+      const hasAnyHealthyKeyForModel = (m: string) => keyPool.some((k) => !isModelExhausted(m, k.tag));
+      const modelsToTry = rawList.sort(
+        (a, b) => (hasAnyHealthyKeyForModel(a) ? 0 : 1) - (hasAnyHealthyKeyForModel(b) ? 0 : 1)
+      );
 
       let response: any;
       let lastErr: any;
@@ -134,109 +174,172 @@ export function createGeminiRoutes(): Router {
 
       for (let idx = 0; idx < modelsToTry.length; idx++) {
         const m = modelsToTry[idx];
-        try {
-          const currentConfig: any = { ...reqConfig };
-          const rescueThinking = currentConfig.rescueThinkingLevel;
-          delete currentConfig.rescueThinkingLevel;
-          if (m === "gemini-3.1-flash-lite" && rescueThinking) {
-            currentConfig.thinkingConfig = {
-              ...(currentConfig.thinkingConfig || {}),
-              thinkingLevel: String(rescueThinking).toUpperCase(),
-            };
+        const currentConfig: any = { ...reqConfig };
+        const rescueThinking = currentConfig.rescueThinkingLevel;
+        delete currentConfig.rescueThinkingLevel;
+        if (m === "gemini-3.1-flash-lite" && rescueThinking) {
+          currentConfig.thinkingConfig = {
+            ...(currentConfig.thinkingConfig || {}),
+            thinkingLevel: String(rescueThinking).toUpperCase(),
+          };
+        }
+        const supportsThinking = m.includes("pro-preview") || m.includes("flash") || m.includes("gemini-4");
+        if (!supportsThinking && currentConfig.thinkingConfig) {
+          delete currentConfig.thinkingConfig;
+        } else if (m.includes("gemini-4-hydrogen") && String(model || "").toLowerCase().includes("pro")) {
+          currentConfig.thinkingConfig = { ...(currentConfig.thinkingConfig || {}), thinkingLevel: "XHIGH" };
+        } else if (currentConfig.thinkingConfig?.thinkingLevel) {
+          const lvlNorm = String(currentConfig.thinkingConfig.thinkingLevel).toUpperCase();
+          if (lvlNorm === "XHIGH" && !m.includes("gemini-4-hydrogen")) {
+            currentConfig.thinkingConfig = { ...currentConfig.thinkingConfig, thinkingLevel: "HIGH" };
+          } else if (lvlNorm === "MINIMAL" && m.includes("gemini-4")) {
+            currentConfig.thinkingConfig = { ...currentConfig.thinkingConfig, thinkingLevel: "LOW" };
           }
-          const supportsThinking = m.includes("pro-preview") || m.includes("flash") || m.includes("gemini-4");
-          if (!supportsThinking && currentConfig.thinkingConfig) {
-            delete currentConfig.thinkingConfig;
-          } else if (m.includes("gemini-4-hydrogen") && String(model || "").toLowerCase().includes("pro")) {
-            currentConfig.thinkingConfig = { ...(currentConfig.thinkingConfig || {}), thinkingLevel: "XHIGH" };
-          } else if (currentConfig.thinkingConfig?.thinkingLevel) {
-            const lvlNorm = String(currentConfig.thinkingConfig.thinkingLevel).toUpperCase();
-            if (lvlNorm === "XHIGH" && !m.includes("gemini-4-hydrogen")) {
-              currentConfig.thinkingConfig = { ...currentConfig.thinkingConfig, thinkingLevel: "HIGH" };
-            } else if (lvlNorm === "MINIMAL" && m.includes("gemini-4")) {
-              currentConfig.thinkingConfig = { ...currentConfig.thinkingConfig, thinkingLevel: "LOW" };
-            }
+        }
+        if (m.includes("gemini-4")) {
+          delete currentConfig.temperature;
+          delete currentConfig.topP;
+          delete currentConfig.topK;
+          delete currentConfig.candidateCount;
+          if (currentConfig.thinkingConfig) {
+            const { thinkingBudget: _omitBudget, ...restThinking } = currentConfig.thinkingConfig;
+            currentConfig.thinkingConfig = restThinking;
           }
-          if (m.includes("gemini-4")) {
-            delete currentConfig.temperature;
-            delete currentConfig.topP;
-            delete currentConfig.topK;
-            delete currentConfig.candidateCount;
-            if (currentConfig.thinkingConfig) {
-              const { thinkingBudget: _omitBudget, ...restThinking } = currentConfig.thinkingConfig;
-              currentConfig.thinkingConfig = restThinking;
-            }
-          }
-          const hasSearch = Array.isArray(currentConfig.tools) && currentConfig.tools.some((t: any) => t.googleSearch);
-          const isFastVerified =
-            m === "gemini-3.5-flash-lite" || m === "gemini-3.1-flash-lite" || m === "gemini-3-flash-preview";
-          const isLegacyFlashAlias = m.includes("3.8-flash") || m.includes("3.7-flash") || m.includes("3.6-flash");
-          const isPlusOrPro = m.includes("gemini-4") || m.includes("pro-preview");
-          const genLvl = String(currentConfig.thinkingConfig?.thinkingLevel || "").toUpperCase();
-          const isGenDeep = genLvl === "XHIGH" || genLvl === "HIGH" || genLvl === "MEDIUM";
-          const perModelTimeoutMs = isLegacyFlashAlias
-            ? 4500
-            : hasSearch
-            ? isPlusOrPro
-              ? 16000
-              : 12000
-            : isFastVerified
-            ? 22000
-            : isGenDeep
-            ? 20000
-            : isPlusOrPro
-            ? 14000
-            : 10000;
-          response = await Promise.race([
-            getAI().models.generateContent({
-              model: m,
-              contents: requestContents,
-              config: currentConfig,
-            }),
-            new Promise((_, reject) =>
-              setTimeout(() => reject(new Error(`Timeout after ${perModelTimeoutMs}ms`)), perModelTimeoutMs)
-            ),
-          ]);
-          targetModel = m;
-          break;
-        } catch (e: any) {
-          lastErr = e;
-          const msg = e.message || String(e || "");
-          attemptErrors.push({ model: m, error: msg.slice(0, 220) });
+        }
+        const hasSearch = Array.isArray(currentConfig.tools) && currentConfig.tools.some((t: any) => t.googleSearch);
+        const isFastVerified =
+          m === "gemini-3.5-flash-lite" ||
+          m === "gemini-3.1-flash-lite" ||
+          m === "gemini-3-flash-preview" ||
+          m === "gemini-3.7-flash" ||
+          m === "gemini-3.8-flash";
+        const isLegacyFlashAlias = m.includes("3.6-flash");
+        const isPlusOrPro = m.includes("gemini-4") || m.includes("pro-preview");
+        const genLvl = String(currentConfig.thinkingConfig?.thinkingLevel || "").toUpperCase();
+        const isGenDeep = genLvl === "XHIGH" || genLvl === "HIGH" || genLvl === "MEDIUM";
+        const perModelTimeoutMs = isLegacyFlashAlias
+          ? 4500
+          : hasSearch
+          ? isPlusOrPro
+            ? 16000
+            : 12000
+          : isFastVerified
+          ? 22000
+          : isGenDeep
+          ? 20000
+          : isPlusOrPro
+          ? 14000
+          : 10000;
 
-          const hasSearchInReq = Array.isArray(reqConfig.tools) && reqConfig.tools.some((t: any) => t.googleSearch);
-          const isSearchErr =
-            msg.includes("429") ||
-            msg.includes("403") ||
-            msg.includes("RESOURCE_EXHAUSTED") ||
-            msg.toLowerCase().includes("quota") ||
-            msg.includes("PERMISSION_DENIED") ||
-            msg.includes("Timeout");
-          if (hasSearchInReq && isSearchErr && !switchedToLiveSearch) {
-            markSearchQuotaExhausted();
-            switchedToLiveSearch = true;
-            const rawUserQ = extractLatestUserText(requestContents);
-            if (rawUserQ) {
-              const liveSearch = await performLiveWebSearch(rawUserQ);
-              if (liveSearch.groundingMetadata) {
-                webSearchMeta = liveSearch.groundingMetadata;
-                requestContents = appendSearchContextToContents(requestContents, liveSearch.contextPromptBlock);
+        let restartForLiveSearch = false;
+        const keysForModel = getCandidateKeysForModel(m);
+        for (let kIdx = 0; kIdx < keysForModel.length; kIdx++) {
+          const keyEntry = keysForModel[kIdx];
+          try {
+            response = await Promise.race([
+              getAIForKey(keyEntry.key).models.generateContent({
+                model: m,
+                contents: requestContents,
+                config: currentConfig,
+              }),
+              new Promise((_, reject) =>
+                setTimeout(() => reject(new Error(`Timeout after ${perModelTimeoutMs}ms`)), perModelTimeoutMs)
+              ),
+            ]);
+            targetModel = m;
+            break;
+          } catch (e: any) {
+            lastErr = e;
+            if (keyEntry.source === "user") {
+              userKeyErrorsByTag.set(keyEntry.tag, e);
+            }
+            const msg = e.message || String(e || "");
+            attemptErrors.push({ model: m, error: `[${keyEntry.label}] ${msg.slice(0, 190)}` });
+
+            const hasSearchInReq = Array.isArray(reqConfig.tools) && reqConfig.tools.some((t: any) => t.googleSearch);
+            const isSearchErr =
+              msg.includes("429") ||
+              msg.includes("403") ||
+              msg.includes("RESOURCE_EXHAUSTED") ||
+              msg.toLowerCase().includes("quota") ||
+              msg.includes("PERMISSION_DENIED") ||
+              msg.includes("Timeout");
+            if (hasSearchInReq && isSearchErr && !switchedToLiveSearch) {
+              markSearchQuotaExhausted();
+              switchedToLiveSearch = true;
+              const rawUserQ = extractLatestUserText(requestContents);
+              if (rawUserQ) {
+                const liveSearch = await performLiveWebSearch(rawUserQ);
+                if (liveSearch.groundingMetadata) {
+                  webSearchMeta = liveSearch.groundingMetadata;
+                  requestContents = appendSearchContextToContents(requestContents, liveSearch.contextPromptBlock);
+                }
               }
+              reqConfig.tools = reqConfig.tools.filter((t: any) => !t.googleSearch);
+              if (reqConfig.tools.length === 0) delete reqConfig.tools;
+              restartForLiveSearch = true;
+              break;
             }
-            reqConfig.tools = reqConfig.tools.filter((t: any) => !t.googleSearch);
-            if (reqConfig.tools.length === 0) delete reqConfig.tools;
-            idx = -1;
-            continue;
-          }
 
-          if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("Quota exceeded")) {
-            markModelExhausted(m, /limit:\s*0\b/i.test(msg) ? 43200000 : 300000);
-          } else if (msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("404") || msg.includes("NOT_FOUND")) {
-            markModelExhausted(m, 90000);
-          } else if (msg.includes("Timeout")) {
-            markModelExhausted(m, m.includes("3.8-flash") || m.includes("3.7-flash") || m.includes("3.6-flash") ? 180000 : 30000);
+            const isQuota =
+              msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || /quota/i.test(msg);
+            const is503 =
+              msg.includes("503") || msg.includes("UNAVAILABLE") || /high demand|overloaded|spike/i.test(msg);
+            const isAuth =
+              isInvalidApiKeyError(e) ||
+              msg.includes("403") ||
+              msg.includes("PERMISSION_DENIED") ||
+              msg.includes("401");
+            const isNotFound = msg.includes("404") || msg.includes("NOT_FOUND");
+            const isTimeout = msg.includes("Timeout");
+
+            const reasonTag = isQuota
+              ? "quota_429"
+              : is503
+              ? "high_demand_503"
+              : isAuth
+              ? "auth"
+              : isNotFound
+              ? "not_found_404"
+              : isTimeout
+              ? "timeout"
+              : "upstream";
+
+            if (isQuota) {
+              markModelExhausted(m, /limit:\s*0\b/i.test(msg) ? 43200000 : 300000, keyEntry.tag);
+            } else if (is503) {
+              if (keyEntry.source === "env") {
+                for (const k of keyPool) {
+                  if (k.source === "env") markModelExhausted(m, 90000, k.tag);
+                }
+              } else {
+                markModelExhausted(m, 90000, keyEntry.tag);
+              }
+            } else if (isAuth) {
+              markModelExhausted(m, 300000, keyEntry.tag);
+            } else if (isNotFound) {
+              for (const k of keyPool) markModelExhausted(m, 600000, k.tag);
+            } else if (isTimeout) {
+              markModelExhausted(
+                m,
+                m.includes("3.6-flash") ? 180000 : 30000,
+                keyEntry.tag
+              );
+            }
+            console.info(
+              `[server.ts /api/gemini/generate] Failover from ${m} (${keyEntry.label}, ${reasonTag}) -> next candidate`
+            );
+
+            if ((isQuota || isAuth || (is503 && keyEntry.source === "user")) && kIdx + 1 < keysForModel.length) {
+              continue;
+            }
+            break;
           }
-          console.log(`[server.ts /api/gemini/generate] Failover from ${m}: ${msg.split("\n")[0].slice(0, 140)}`);
+        }
+        if (response) break;
+        if (restartForLiveSearch) {
+          idx = -1;
+          continue;
         }
       }
 
@@ -245,44 +348,66 @@ export function createGeminiRoutes(): Router {
           (rm) => !modelsToTry.includes(rm) || attemptErrors.some((ae) => ae.model === rm && !ae.error.includes("429"))
         );
         for (const rm of Array.from(new Set([...rescueSet, ...CONTINUITY_RESCUE_MODELS]))) {
-          try {
-            const rescueCfg: any = { ...reqConfig };
-            delete rescueCfg.rescueThinkingLevel;
-            if (Array.isArray(rescueCfg.tools)) {
-              rescueCfg.tools = rescueCfg.tools.filter((t: any) => !t.googleSearch && !t.functionDeclarations);
-              if (rescueCfg.tools.length === 0) delete rescueCfg.tools;
-            }
-            if (rescueCfg.toolConfig) delete rescueCfg.toolConfig;
-            if (rm.includes("gemini-4")) {
-              delete rescueCfg.temperature;
-              delete rescueCfg.topP;
-              delete rescueCfg.topK;
-              delete rescueCfg.candidateCount;
-              if (rescueCfg.thinkingConfig?.thinkingLevel === "MINIMAL") {
-                rescueCfg.thinkingConfig = { thinkingLevel: "LOW" };
-              }
-            } else if (rescueCfg.thinkingConfig?.thinkingLevel === "XHIGH") {
-              rescueCfg.thinkingConfig = { ...rescueCfg.thinkingConfig, thinkingLevel: "HIGH" };
-            }
-            response = await Promise.race([
-              getAI().models.generateContent({
-                model: rm,
-                contents: requestContents,
-                config: rescueCfg,
-              }),
-              new Promise((_, reject) => setTimeout(() => reject(new Error(`Rescue timeout (${rm})`)), 24000)),
-            ]);
-            if (response?.text) {
-              targetModel = rm;
-              break;
-            }
-          } catch (rErr: any) {
-            attemptErrors.push({ model: rm, error: String(rErr?.message || "").slice(0, 160) });
+          const rescueCfg: any = { ...reqConfig };
+          delete rescueCfg.rescueThinkingLevel;
+          if (Array.isArray(rescueCfg.tools)) {
+            rescueCfg.tools = rescueCfg.tools.filter((t: any) => !t.googleSearch && !t.functionDeclarations);
+            if (rescueCfg.tools.length === 0) delete rescueCfg.tools;
           }
+          if (rescueCfg.toolConfig) delete rescueCfg.toolConfig;
+          if (rm.includes("gemini-4")) {
+            delete rescueCfg.temperature;
+            delete rescueCfg.topP;
+            delete rescueCfg.topK;
+            delete rescueCfg.candidateCount;
+            if (rescueCfg.thinkingConfig?.thinkingLevel === "MINIMAL") {
+              rescueCfg.thinkingConfig = { thinkingLevel: "LOW" };
+            }
+          } else if (rescueCfg.thinkingConfig?.thinkingLevel === "XHIGH") {
+            rescueCfg.thinkingConfig = { ...rescueCfg.thinkingConfig, thinkingLevel: "HIGH" };
+          }
+
+          for (const keyEntry of getCandidateKeysForModel(rm)) {
+            try {
+              response = await Promise.race([
+                getAIForKey(keyEntry.key).models.generateContent({
+                  model: rm,
+                  contents: requestContents,
+                  config: rescueCfg,
+                }),
+                new Promise((_, reject) => setTimeout(() => reject(new Error(`Rescue timeout (${rm})`)), 24000)),
+              ]);
+              if (response?.text) {
+                targetModel = rm;
+                break;
+              }
+            } catch (rErr: any) {
+              lastErr = rErr;
+              if (keyEntry.source === "user") {
+                userKeyErrorsByTag.set(keyEntry.tag, rErr);
+              }
+              attemptErrors.push({ model: rm, error: `[${keyEntry.label}] ${String(rErr?.message || "").slice(0, 140)}` });
+              if (!isKeyFailoverWorthyError(rErr) || String(rErr?.message || "").includes("timeout")) {
+                break;
+              }
+            }
+          }
+          if (response) break;
         }
       }
 
       if (!response) {
+        const allUserKeysInvalid =
+          userKeys.length > 0 &&
+          userKeys.every((uk) => userKeyErrorsByTag.has(uk.tag) && isInvalidApiKeyError(userKeyErrorsByTag.get(uk.tag)));
+        if (allUserKeysInvalid) {
+          return res.status(401).json({
+            success: false,
+            error:
+              "Your custom Gemini API key(s) appear invalid or unauthorized. Please check or remove them in Settings → Adi Engine → Gemini.",
+            attemptErrors,
+          });
+        }
         const puterRescue = await tryServerPuterFallback({
           req,
           contents: requestContents,
@@ -327,7 +452,6 @@ export function createGeminiRoutes(): Router {
   router.post(["/api/gemini/chat/stream", "/api/gemini/stream"], optionalApiKey, async (req, res) => {
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
     if (typeof (res as any).flushHeaders === "function") {
       (res as any).flushHeaders();
@@ -363,6 +487,49 @@ export function createGeminiRoutes(): Router {
         return res.end();
       }
 
+      const keyPool = resolveGeminiKeyPool(req);
+      if (keyPool.length === 0) {
+        const puterStreamed = await tryServerPuterFallback({
+          req,
+          contents,
+          systemInstruction: config?.systemInstruction,
+          onChunk: (chunkText, puterModelName) => {
+            if (!isClientDisconnected && !res.writableEnded) {
+              sendSSE({ type: "chunk", text: chunkText, model: `puter:${puterModelName}` });
+            }
+          },
+        });
+        if (puterStreamed?.text) {
+          sendSSE({ type: "switched", from: model, to: `puter:${puterStreamed.model}` });
+          sendSSE({ type: "done", model: `puter:${puterStreamed.model}`, finishReason: "STOP", truncated: false });
+          return res.end();
+        }
+        sendSSE({
+          type: "error",
+          status: 500,
+          error:
+            "No Gemini API key is configured. Add one in Settings → Adi Engine → Gemini or configure GEMINI_API_KEY on the server.",
+        });
+        return res.end();
+      }
+      const userKeys = keyPool.filter((k) => k.source === "user");
+      const userKeyErrorsByTag = new Map<string, unknown>();
+      let activeKeyEntry: GeminiKeyEntry | null = null;
+      const getCandidateKeysForModel = (modelId: string, preferEntry?: GeminiKeyEntry | null): GeminiKeyEntry[] => {
+        const allUserInvalid =
+          userKeys.length > 0 &&
+          userKeys.every((uk) => userKeyErrorsByTag.has(uk.tag) && isInvalidApiKeyError(userKeyErrorsByTag.get(uk.tag)));
+        const eligible = allUserInvalid ? userKeys : keyPool;
+        const ordered = [
+          ...eligible.filter((k) => !isModelExhausted(modelId, k.tag)),
+          ...eligible.filter((k) => isModelExhausted(modelId, k.tag)),
+        ];
+        if (preferEntry && eligible.some((k) => k.tag === preferEntry.tag)) {
+          return [preferEntry, ...ordered.filter((k) => k.tag !== preferEntry.tag)];
+        }
+        return ordered;
+      };
+
       const inputCandidates = targetModels.length > 0 ? targetModels : candidateModels;
       const rawList = Array.from(
         new Set([
@@ -371,7 +538,10 @@ export function createGeminiRoutes(): Router {
           ...(strictFamilyOnly ? [] : ALL_ROBUST_FALLBACK_MODELS),
         ])
       ).filter((m) => m && m !== "gemini-flash-latest");
-      const modelsToTry = rawList.sort((a, b) => (isModelExhausted(a) ? 1 : 0) - (isModelExhausted(b) ? 1 : 0));
+      const hasAnyHealthyKeyForModel = (m: string) => keyPool.some((k) => !isModelExhausted(m, k.tag));
+      const modelsToTry = rawList.sort(
+        (a, b) => (hasAnyHealthyKeyForModel(a) ? 0 : 1) - (hasAnyHealthyKeyForModel(b) ? 0 : 1)
+      );
 
       let streamIterator: any = null;
       let firstChunk: any = null;
@@ -488,171 +658,214 @@ export function createGeminiRoutes(): Router {
       const attemptFailureReasons = new Map<string, "quota" | "503" | "timeout" | "other">();
       const rescueModelsAvailable = CONTINUITY_RESCUE_MODELS.filter((rm) => !modelsToTry.includes(rm));
       const isVerifiedFastModel = (name: string) =>
-        name === "gemini-3.1-flash-lite" || name === "gemini-3.5-flash-lite" || name === "gemini-3-flash-preview";
+        name === "gemini-3.1-flash-lite" ||
+        name === "gemini-3.5-flash-lite" ||
+        name === "gemini-3-flash-preview" ||
+        name === "gemini-3.7-flash" ||
+        name === "gemini-3.8-flash";
 
       for (let i = 0; i < modelsToTry.length; i++) {
-        if (isClientDisconnected || res.writableEnded) break;
+        if (isClientDisconnected || res.writableEnded || streamIterator) break;
         const m = modelsToTry[i];
-        const isFinalCandidate = i === modelsToTry.length - 1;
-        const hasRemainingFallback = !isFinalCandidate || rescueModelsAvailable.length > 0;
-        try {
-          selectedModel = m;
-          const currentConfig = normalizeConfigForModel(m, sanitizedConfig);
-          if (droppedMaxOutputTokens && currentConfig.maxOutputTokens !== undefined) {
-            delete currentConfig.maxOutputTokens;
-          }
+        const isFinalModel = i === modelsToTry.length - 1;
+        let restartOuterForLiveSearch = false;
+        const keysForModel = getCandidateKeysForModel(m);
 
-          const lvl = String(currentConfig.thinkingConfig?.thinkingLevel || "").toUpperCase();
-          const isDeepThinking = lvl === "XHIGH" || lvl === "HIGH";
-          const isFlashOrLite = m.includes("flash");
-          const isVerified = isVerifiedFastModel(m);
-          const firstChunkTimeoutMs = !hasRemainingFallback
-            ? isDeepThinking
-              ? 22000
-              : hasGoogleSearch
-              ? 18000
-              : 14000
-            : isVerified
-            ? isDeepThinking
-              ? 12000
-              : hasGoogleSearch
-              ? 9500
-              : 7500
-            : isFlashOrLite
-            ? isDeepThinking
-              ? 6500
-              : hasGoogleSearch
-              ? 6000
-              : 4000
-            : isDeepThinking
-            ? 8500
-            : hasGoogleSearch
-            ? 7500
-            : 5500;
-          const firstChunkWaitHeartbeat = setInterval(() => {
-            if (!isClientDisconnected && !res.writableEnded) {
-              sendSSE({ type: "heartbeat", model: m });
-            }
-          }, 2500);
-          let firstChunkTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
-          const firstChunkTimeout = new Promise<never>((_, reject) => {
-            firstChunkTimeoutHandle = setTimeout(
-              () => reject(new Error(`Timeout waiting for model ${m}`)),
-              firstChunkTimeoutMs
-            );
-          });
-          let iterator: any;
-          let firstResult: any;
+        for (let kIdx = 0; kIdx < keysForModel.length; kIdx++) {
+          if (isClientDisconnected || res.writableEnded) break;
+          const keyEntry = keysForModel[kIdx];
+          const isFinalCandidate = isFinalModel && kIdx === keysForModel.length - 1;
+          const hasRemainingFallback = !isFinalCandidate || rescueModelsAvailable.length > 0;
           try {
-            const streamAttempt = (async () => {
-              const streamObj = await getAI().models.generateContentStream({
-                model: m,
-                contents: effectiveContents,
-                config: currentConfig,
-              });
-              const iter = streamObj[Symbol.asyncIterator]();
-              const first = await iter.next();
-              return { iter, first };
-            })();
-            const resolved = await Promise.race([streamAttempt, firstChunkTimeout]);
-            iterator = resolved.iter;
-            firstResult = resolved.first;
-          } finally {
-            clearInterval(firstChunkWaitHeartbeat);
-            if (firstChunkTimeoutHandle) clearTimeout(firstChunkTimeoutHandle);
-          }
+            selectedModel = m;
+            const currentConfig = normalizeConfigForModel(m, sanitizedConfig);
+            if (droppedMaxOutputTokens && currentConfig.maxOutputTokens !== undefined) {
+              delete currentConfig.maxOutputTokens;
+            }
 
-          streamIterator = iterator;
-          firstChunk = firstResult ? firstResult.value : null;
-          isFirstChunkDone = !!(firstResult && firstResult.done);
-
-          if (m !== model) {
-            sendSSE({ type: "switched", from: model, to: m });
-          }
-          break;
-        } catch (err: any) {
-          lastError = err;
-          const errMessage = typeof err?.message === "string" ? err.message : JSON.stringify(err || "");
-          const isQuotaErr =
-            errMessage.includes("429") ||
-            errMessage.includes("RESOURCE_EXHAUSTED") ||
-            errMessage.includes("Quota exceeded") ||
-            errMessage.toLowerCase().includes("quota");
-          const is503Err =
-            errMessage.includes("503") ||
-            errMessage.includes("UNAVAILABLE") ||
-            errMessage.includes("404") ||
-            errMessage.includes("NOT_FOUND") ||
-            /high demand|overloaded|spike/i.test(errMessage);
-          const isTimeoutErr = errMessage.includes("Timeout");
-          const reasonTag: "quota" | "503" | "timeout" | "other" = isQuotaErr
-            ? "quota"
-            : is503Err
-            ? "503"
-            : isTimeoutErr
-            ? "timeout"
-            : "other";
-          attemptFailureReasons.set(m, reasonTag);
-
-          if (i < modelsToTry.length - 1) {
-            console.info(`[server.ts chat/stream] Failover from ${m} (${reasonTag}) -> next candidate`);
-          } else {
-            console.info(`[server.ts chat/stream] Final streaming candidate ${m} stopped (${reasonTag})`);
-          }
-
-          if (!droppedMaxOutputTokens && /maxOutputTokens|max_output_tokens/i.test(errMessage)) {
-            droppedMaxOutputTokens = true;
-            i--;
-            continue;
-          }
-
-          const isQuotaOrTimeout =
-            isQuotaErr || errMessage.includes("403") || errMessage.includes("PERMISSION_DENIED") || isTimeoutErr;
-          if (hasGoogleSearch && isQuotaOrTimeout && !switchedToLiveSearch) {
-            markSearchQuotaExhausted();
-            switchedToLiveSearch = true;
-            const rawUserQ = extractLatestUserText(effectiveContents);
-            if (rawUserQ) {
-              const liveSearch = await performLiveWebSearch(rawUserQ);
-              if (liveSearch.groundingMetadata) {
-                liveSearchGroundingMeta = liveSearch.groundingMetadata;
-                effectiveContents = appendSearchContextToContents(effectiveContents, liveSearch.contextPromptBlock);
-                sendSSE({ type: "chunk", text: "", model: selectedModel, groundingMetadata: liveSearchGroundingMeta });
+            const lvl = String(currentConfig.thinkingConfig?.thinkingLevel || "").toUpperCase();
+            const isDeepThinking = lvl === "XHIGH" || lvl === "HIGH";
+            const isFlashOrLite = m.includes("flash");
+            const isVerified = isVerifiedFastModel(m);
+            const firstChunkTimeoutMs = !hasRemainingFallback
+              ? isDeepThinking
+                ? 22000
+                : hasGoogleSearch
+                ? 18000
+                : 14000
+              : isVerified
+              ? isDeepThinking
+                ? 12000
+                : hasGoogleSearch
+                ? 9500
+                : 7500
+              : isFlashOrLite
+              ? isDeepThinking
+                ? 6500
+                : hasGoogleSearch
+                ? 6000
+                : 4000
+              : isDeepThinking
+              ? 8500
+              : hasGoogleSearch
+              ? 7500
+              : 5500;
+            const firstChunkWaitHeartbeat = setInterval(() => {
+              if (!isClientDisconnected && !res.writableEnded) {
+                sendSSE({ type: "heartbeat", model: m });
               }
+            }, 2500);
+            let firstChunkTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
+            const firstChunkTimeout = new Promise<never>((_, reject) => {
+              firstChunkTimeoutHandle = setTimeout(
+                () => reject(new Error(`Timeout waiting for model ${m}`)),
+                firstChunkTimeoutMs
+              );
+            });
+            let iterator: any;
+            let firstResult: any;
+            try {
+              const streamAttempt = (async () => {
+                const streamObj = await getAIForKey(keyEntry.key).models.generateContentStream({
+                  model: m,
+                  contents: effectiveContents,
+                  config: currentConfig,
+                });
+                const iter = streamObj[Symbol.asyncIterator]();
+                const first = await iter.next();
+                return { iter, first };
+              })();
+              const resolved = await Promise.race([streamAttempt, firstChunkTimeout]);
+              iterator = resolved.iter;
+              firstResult = resolved.first;
+            } finally {
+              clearInterval(firstChunkWaitHeartbeat);
+              if (firstChunkTimeoutHandle) clearTimeout(firstChunkTimeoutHandle);
             }
-            if (Array.isArray(sanitizedConfig.tools)) {
-              sanitizedConfig.tools = sanitizedConfig.tools.filter((t: any) => !t.googleSearch);
-              if (sanitizedConfig.tools.length === 0) delete sanitizedConfig.tools;
+
+            streamIterator = iterator;
+            firstChunk = firstResult ? firstResult.value : null;
+            isFirstChunkDone = !!(firstResult && firstResult.done);
+            activeKeyEntry = keyEntry;
+
+            if (m !== model) {
+              sendSSE({ type: "switched", from: model, to: m });
             }
-            hasGoogleSearch = false;
-            i = -1;
-            continue;
-          }
+            break;
+          } catch (err: any) {
+            lastError = err;
+            if (keyEntry.source === "user") {
+              userKeyErrorsByTag.set(keyEntry.tag, err);
+            }
+            const errMessage = typeof err?.message === "string" ? err.message : JSON.stringify(err || "");
+            const isQuotaErr =
+              errMessage.includes("429") ||
+              errMessage.includes("RESOURCE_EXHAUSTED") ||
+              errMessage.includes("Quota exceeded") ||
+              errMessage.toLowerCase().includes("quota");
+            const is503Err =
+              errMessage.includes("503") ||
+              errMessage.includes("UNAVAILABLE") ||
+              /high demand|overloaded|spike/i.test(errMessage);
+            const isNotFoundErr = errMessage.includes("404") || errMessage.includes("NOT_FOUND");
+            const isAuthErr =
+              isInvalidApiKeyError(err) ||
+              errMessage.includes("403") ||
+              errMessage.includes("PERMISSION_DENIED") ||
+              errMessage.includes("401");
+            const isTimeoutErr = errMessage.includes("Timeout");
+            const reasonTag: "quota" | "503" | "timeout" | "other" = isQuotaErr
+              ? "quota"
+              : is503Err || isNotFoundErr
+              ? "503"
+              : isTimeoutErr
+              ? "timeout"
+              : "other";
+            attemptFailureReasons.set(m, reasonTag);
 
-          const verifiedCooldown = isVerifiedFastModel(m) ? 20000 : 180000;
-          if (isQuotaErr) {
-            markModelExhausted(m, /limit:\s*0\b/i.test(errMessage) ? 43200000 : 300000);
-          } else if (is503Err) {
-            markModelExhausted(m, verifiedCooldown);
-          } else if (isTimeoutErr) {
-            markModelExhausted(m, isVerifiedFastModel(m) ? 20000 : 120000);
-          }
+            if (!isFinalCandidate) {
+              console.info(
+                `[server.ts chat/stream] Failover from ${m} (${keyEntry.label}, ${reasonTag}) -> next candidate`
+              );
+            } else {
+              console.info(
+                `[server.ts chat/stream] Final streaming candidate ${m} (${keyEntry.label}) stopped (${reasonTag})`
+              );
+            }
 
-          const isToolComboErr = /400|INVALID_ARGUMENT|tool|function|Search Grounding/i.test(errMessage);
-          if (
-            hasGoogleSearch &&
-            !droppedFuncDeclsForSearch &&
-            isToolComboErr &&
-            Array.isArray(sanitizedConfig.tools) &&
-            sanitizedConfig.tools.length > 1
-          ) {
-            sanitizedConfig.tools = sanitizedConfig.tools.filter((t: any) => !t.functionDeclarations);
-            droppedFuncDeclsForSearch = true;
-            i--;
-            continue;
-          }
+            if (!droppedMaxOutputTokens && /maxOutputTokens|max_output_tokens/i.test(errMessage)) {
+              droppedMaxOutputTokens = true;
+              kIdx--;
+              continue;
+            }
 
-          await new Promise((r) => setTimeout(r, 20));
+            const isQuotaOrTimeout =
+              isQuotaErr || errMessage.includes("403") || errMessage.includes("PERMISSION_DENIED") || isTimeoutErr;
+            if (hasGoogleSearch && isQuotaOrTimeout && !switchedToLiveSearch) {
+              markSearchQuotaExhausted();
+              switchedToLiveSearch = true;
+              const rawUserQ = extractLatestUserText(effectiveContents);
+              if (rawUserQ) {
+                const liveSearch = await performLiveWebSearch(rawUserQ);
+                if (liveSearch.groundingMetadata) {
+                  liveSearchGroundingMeta = liveSearch.groundingMetadata;
+                  effectiveContents = appendSearchContextToContents(effectiveContents, liveSearch.contextPromptBlock);
+                  sendSSE({ type: "chunk", text: "", model: selectedModel, groundingMetadata: liveSearchGroundingMeta });
+                }
+              }
+              if (Array.isArray(sanitizedConfig.tools)) {
+                sanitizedConfig.tools = sanitizedConfig.tools.filter((t: any) => !t.googleSearch);
+                if (sanitizedConfig.tools.length === 0) delete sanitizedConfig.tools;
+              }
+              hasGoogleSearch = false;
+              restartOuterForLiveSearch = true;
+              break;
+            }
+
+            const verifiedCooldown = isVerifiedFastModel(m) ? 20000 : 180000;
+            if (isQuotaErr) {
+              markModelExhausted(m, /limit:\s*0\b/i.test(errMessage) ? 43200000 : 300000, keyEntry.tag);
+            } else if (is503Err) {
+              if (keyEntry.source === "env") {
+                for (const k of keyPool) {
+                  if (k.source === "env") markModelExhausted(m, Math.max(verifiedCooldown, 60000), k.tag);
+                }
+              } else {
+                markModelExhausted(m, verifiedCooldown, keyEntry.tag);
+              }
+            } else if (isNotFoundErr) {
+              for (const k of keyPool) markModelExhausted(m, 600000, k.tag);
+            } else if (isAuthErr) {
+              markModelExhausted(m, 300000, keyEntry.tag);
+            } else if (isTimeoutErr) {
+              markModelExhausted(m, isVerifiedFastModel(m) ? 20000 : 120000, keyEntry.tag);
+            }
+
+            const isToolComboErr = /400|INVALID_ARGUMENT|tool|function|Search Grounding/i.test(errMessage);
+            if (
+              hasGoogleSearch &&
+              !droppedFuncDeclsForSearch &&
+              isToolComboErr &&
+              Array.isArray(sanitizedConfig.tools) &&
+              sanitizedConfig.tools.length > 1
+            ) {
+              sanitizedConfig.tools = sanitizedConfig.tools.filter((t: any) => !t.functionDeclarations);
+              droppedFuncDeclsForSearch = true;
+              kIdx--;
+              continue;
+            }
+
+            await new Promise((r) => setTimeout(r, 20));
+            if ((isQuotaErr || isAuthErr || (is503Err && keyEntry.source === "user")) && kIdx + 1 < keysForModel.length) {
+              continue;
+            }
+            break;
+          }
+        }
+        if (streamIterator) break;
+        if (restartOuterForLiveSearch) {
+          i = -1;
+          continue;
         }
       }
 
@@ -673,80 +886,115 @@ export function createGeminiRoutes(): Router {
 
         for (let rIdx = 0; rIdx < fallbackPassModels.length; rIdx++) {
           const m = fallbackPassModels[rIdx];
-          if (isClientDisconnected || res.writableEnded) break;
-          let rescueHeartbeat: ReturnType<typeof setInterval> | null = null;
-          let rescueTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
-          try {
-            const currentConfig = normalizeConfigForModel(m, sanitizedConfig);
-            if (droppedMaxOutputTokens && currentConfig.maxOutputTokens !== undefined) {
-              delete currentConfig.maxOutputTokens;
-            }
-            if (m.includes("flash") && currentConfig.thinkingConfig?.thinkingLevel) {
-              const lvlNow = String(currentConfig.thinkingConfig.thinkingLevel).toUpperCase();
-              if (lvlNow === "HIGH" || lvlNow === "XHIGH") {
-                currentConfig.thinkingConfig = {
-                  ...currentConfig.thinkingConfig,
-                  thinkingLevel: m === "gemini-3.1-flash-lite" ? "MEDIUM" : "LOW",
-                };
+          if (isClientDisconnected || res.writableEnded || streamIterator) break;
+          const rescueKeys = getCandidateKeysForModel(m);
+          for (let rkIdx = 0; rkIdx < rescueKeys.length; rkIdx++) {
+            const keyEntry = rescueKeys[rkIdx];
+            if (isClientDisconnected || res.writableEnded) break;
+            let rescueHeartbeat: ReturnType<typeof setInterval> | null = null;
+            let rescueTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
+            try {
+              const currentConfig = normalizeConfigForModel(m, sanitizedConfig);
+              if (droppedMaxOutputTokens && currentConfig.maxOutputTokens !== undefined) {
+                delete currentConfig.maxOutputTokens;
               }
-            }
-            if (Array.isArray(currentConfig.tools)) {
-              currentConfig.tools = currentConfig.tools.filter((t: any) => !t.googleSearch);
-              if (rescueNotYetTried.includes(m)) {
-                currentConfig.tools = currentConfig.tools.filter((t: any) => !t.functionDeclarations);
+              if (m.includes("flash") && currentConfig.thinkingConfig?.thinkingLevel) {
+                const lvlNow = String(currentConfig.thinkingConfig.thinkingLevel).toUpperCase();
+                if (lvlNow === "HIGH" || lvlNow === "XHIGH") {
+                  currentConfig.thinkingConfig = {
+                    ...currentConfig.thinkingConfig,
+                    thinkingLevel: m === "gemini-3.1-flash-lite" ? "MEDIUM" : "LOW",
+                  };
+                }
               }
-              if (currentConfig.tools.length === 0) delete currentConfig.tools;
-            }
-            if (!Array.isArray(currentConfig.tools) || currentConfig.tools.length === 0) {
-              delete currentConfig.toolConfig;
-            }
-            if (!rescueNotYetTried.includes(m)) {
-              sendSSE({ type: "heartbeat", model: m });
-              await new Promise((r) => setTimeout(r, 350));
-            }
-            const rescueFirstChunkMs = rIdx === fallbackPassModels.length - 1 ? 16000 : isVerifiedFastModel(m) ? 13500 : 6000;
-            rescueHeartbeat = setInterval(() => {
-              if (!isClientDisconnected && !res.writableEnded) {
+              if (Array.isArray(currentConfig.tools)) {
+                currentConfig.tools = currentConfig.tools.filter((t: any) => !t.googleSearch);
+                if (rescueNotYetTried.includes(m)) {
+                  currentConfig.tools = currentConfig.tools.filter((t: any) => !t.functionDeclarations);
+                }
+                if (currentConfig.tools.length === 0) delete currentConfig.tools;
+              }
+              if (!Array.isArray(currentConfig.tools) || currentConfig.tools.length === 0) {
+                delete currentConfig.toolConfig;
+              }
+              if (!rescueNotYetTried.includes(m)) {
                 sendSSE({ type: "heartbeat", model: m });
+                await new Promise((r) => setTimeout(r, 250));
               }
-            }, 2500);
-            const rescueTimeoutPromise = new Promise<never>((_, reject) => {
-              rescueTimeoutHandle = setTimeout(() => reject(new Error(`Rescue stream timeout for ${m}`)), rescueFirstChunkMs);
-            });
-            const rescueAttempt = (async () => {
-              const streamObj = await getAI().models.generateContentStream({
-                model: m,
-                contents: effectiveContents,
-                config: currentConfig,
+              const rescueFirstChunkMs =
+                rIdx === fallbackPassModels.length - 1 && rkIdx === rescueKeys.length - 1
+                  ? 16000
+                  : isVerifiedFastModel(m)
+                  ? 13500
+                  : 6000;
+              rescueHeartbeat = setInterval(() => {
+                if (!isClientDisconnected && !res.writableEnded) {
+                  sendSSE({ type: "heartbeat", model: m });
+                }
+              }, 2500);
+              const rescueTimeoutPromise = new Promise<never>((_, reject) => {
+                rescueTimeoutHandle = setTimeout(() => reject(new Error(`Rescue stream timeout for ${m}`)), rescueFirstChunkMs);
               });
-              const iter = streamObj[Symbol.asyncIterator]();
-              const first = await iter.next();
-              return { iter, first };
-            })();
-            const resolvedRescue = (await Promise.race([rescueAttempt, rescueTimeoutPromise])) as any;
-            streamIterator = resolvedRescue.iter;
-            firstChunk = resolvedRescue.first ? resolvedRescue.first.value : null;
-            isFirstChunkDone = !!(resolvedRescue.first && resolvedRescue.first.done);
-            selectedModel = m;
-            if (m !== model) {
-              sendSSE({ type: "switched", from: model, to: m });
+              const rescueAttempt = (async () => {
+                const streamObj = await getAIForKey(keyEntry.key).models.generateContentStream({
+                  model: m,
+                  contents: effectiveContents,
+                  config: currentConfig,
+                });
+                const iter = streamObj[Symbol.asyncIterator]();
+                const first = await iter.next();
+                return { iter, first };
+              })();
+              const resolvedRescue = (await Promise.race([rescueAttempt, rescueTimeoutPromise])) as any;
+              streamIterator = resolvedRescue.iter;
+              firstChunk = resolvedRescue.first ? resolvedRescue.first.value : null;
+              isFirstChunkDone = !!(resolvedRescue.first && resolvedRescue.first.done);
+              selectedModel = m;
+              activeKeyEntry = keyEntry;
+              if (m !== model) {
+                sendSSE({ type: "switched", from: model, to: m });
+              }
+              break;
+            } catch (e: any) {
+              lastError = e;
+              if (keyEntry.source === "user") {
+                userKeyErrorsByTag.set(keyEntry.tag, e);
+              }
+              const fallbackReason = String(e?.message || "");
+              if (fallbackReason.includes("429") || fallbackReason.includes("RESOURCE_EXHAUSTED")) {
+                markModelExhausted(m, /limit:\s*0\b/i.test(fallbackReason) ? 43200000 : 300000, keyEntry.tag);
+              } else {
+                markModelExhausted(m, isVerifiedFastModel(m) ? 20000 : 90000, keyEntry.tag);
+              }
+              console.info(
+                `[server.ts chat/stream] Continuity rescue skipped for ${m} (${keyEntry.label}):`,
+                fallbackReason.slice(0, 100)
+              );
+              if (!isKeyFailoverWorthyError(e) || fallbackReason.includes("timeout")) {
+                break;
+              }
+            } finally {
+              if (rescueHeartbeat) clearInterval(rescueHeartbeat);
+              if (rescueTimeoutHandle) clearTimeout(rescueTimeoutHandle);
             }
-            break;
-          } catch (e: any) {
-            const fallbackReason = String(e?.message || "");
-            if (fallbackReason.includes("429") || fallbackReason.includes("RESOURCE_EXHAUSTED")) {
-              markModelExhausted(m, /limit:\s*0\b/i.test(fallbackReason) ? 43200000 : 300000);
-            } else {
-              markModelExhausted(m, isVerifiedFastModel(m) ? 20000 : 90000);
-            }
-            console.info(`[server.ts chat/stream] Continuity rescue skipped for ${m}:`, fallbackReason.slice(0, 100));
-          } finally {
-            if (rescueHeartbeat) clearInterval(rescueHeartbeat);
-            if (rescueTimeoutHandle) clearTimeout(rescueTimeoutHandle);
           }
+          if (streamIterator) break;
         }
 
         if (!streamIterator && !isClientDisconnected && !res.writableEnded) {
+          const allUserKeysInvalid =
+            userKeys.length > 0 &&
+            userKeys.every((uk) => userKeyErrorsByTag.has(uk.tag) && isInvalidApiKeyError(userKeyErrorsByTag.get(uk.tag)));
+          if (allUserKeysInvalid) {
+            sendSSE({
+              type: "error",
+              status: 401,
+              error:
+                "Your custom Gemini API key(s) appear invalid or unauthorized. Please check or remove them in Settings → Adi Engine → Gemini.",
+            });
+            return res.end();
+          }
+
           if (!isClientDisconnected && !res.writableEnded) {
             sendSSE({ type: "heartbeat", model: "puter-rescue" });
             const puterStreamed = await tryServerPuterFallback({
@@ -891,8 +1139,8 @@ export function createGeminiRoutes(): Router {
         const failedMidway = Boolean(streamIterError);
         const failedModel = selectedModel;
         const unclosedCode = hasUnclosedServerCodeFence();
-        if (failedMidway) {
-          markModelExhausted(failedModel, 120000);
+        if (failedMidway && activeKeyEntry) {
+          markModelExhausted(failedModel, 120000, activeKeyEntry.tag);
         }
         streamIterError = null;
         lastFinishReason = undefined;
@@ -917,77 +1165,93 @@ export function createGeminiRoutes(): Router {
         ];
 
         const healthyContPool = Array.from(new Set([...modelsToTry, ...CONTINUITY_RESCUE_MODELS]));
+        const hasAnyHealthyContKey = (m: string) => keyPool.some((k) => !isModelExhausted(m, k.tag));
         const contCandidates = failedMidway
           ? [
-              ...healthyContPool.filter((m) => m !== failedModel && !isModelExhausted(m)),
-              ...healthyContPool.filter((m) => m !== failedModel && isModelExhausted(m)),
+              ...healthyContPool.filter((m) => hasAnyHealthyContKey(m)),
+              ...healthyContPool.filter((m) => !hasAnyHealthyContKey(m)),
               failedModel,
             ]
-          : [selectedModel, ...healthyContPool.filter((m) => m !== selectedModel && !isModelExhausted(m))];
+          : [selectedModel, ...healthyContPool.filter((m) => m !== selectedModel && hasAnyHealthyContKey(m))];
 
         let recoveredPass = false;
         for (const cm of Array.from(new Set(contCandidates))) {
-          if (isClientDisconnected || res.writableEnded) break;
-          let contHeartbeat: ReturnType<typeof setInterval> | null = null;
-          let contTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
-          try {
-            const contConfig = normalizeConfigForModel(cm, sanitizedConfig);
-            if (droppedMaxOutputTokens && contConfig.maxOutputTokens !== undefined) {
-              delete contConfig.maxOutputTokens;
-            }
-            if (Array.isArray(contConfig.tools)) {
-              contConfig.tools = contConfig.tools.filter((t: any) => !t.googleSearch);
-              if (contConfig.tools.length === 0) delete contConfig.tools;
-            }
-            if (!Array.isArray(contConfig.tools) || contConfig.tools.length === 0) {
-              delete contConfig.toolConfig;
-            }
-            if (cm.includes("flash") || cm.includes("gemini-4") || cm.includes("pro-preview")) {
-              contConfig.thinkingConfig = { thinkingLevel: "LOW" };
-            }
-            contHeartbeat = setInterval(() => {
-              if (!isClientDisconnected && !res.writableEnded) {
-                lastKeepaliveAt = Date.now();
-                sendSSE({ type: "heartbeat", model: cm });
+          if (isClientDisconnected || res.writableEnded || recoveredPass) break;
+          const contKeys = getCandidateKeysForModel(cm, failedMidway ? null : activeKeyEntry);
+          for (const contKey of contKeys) {
+            if (isClientDisconnected || res.writableEnded) break;
+            let contHeartbeat: ReturnType<typeof setInterval> | null = null;
+            let contTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
+            try {
+              const contConfig = normalizeConfigForModel(cm, sanitizedConfig);
+              if (droppedMaxOutputTokens && contConfig.maxOutputTokens !== undefined) {
+                delete contConfig.maxOutputTokens;
               }
-            }, 3000);
-            const contTimeoutMs = cm.includes("flash") ? 10000 : 14000;
-            const contAttempt = (async () => {
-              const contStreamObj = await getAI().models.generateContentStream({
-                model: cm,
-                contents: continuationContents,
-                config: contConfig,
-              });
-              const iter = contStreamObj[Symbol.asyncIterator]();
-              const first = await iter.next();
-              return { iter, first };
-            })();
-            const resolvedCont = (await Promise.race([
-              contAttempt,
-              new Promise<never>((_, reject) => {
-                contTimeoutHandle = setTimeout(() => reject(new Error(`Continuation timeout for ${cm}`)), contTimeoutMs);
-              }),
-            ])) as any;
-            clearInterval(contHeartbeat);
-            contHeartbeat = null;
-            if (contTimeoutHandle) {
-              clearTimeout(contTimeoutHandle);
-              contTimeoutHandle = null;
+              if (Array.isArray(contConfig.tools)) {
+                contConfig.tools = contConfig.tools.filter((t: any) => !t.googleSearch);
+                if (contConfig.tools.length === 0) delete contConfig.tools;
+              }
+              if (!Array.isArray(contConfig.tools) || contConfig.tools.length === 0) {
+                delete contConfig.toolConfig;
+              }
+              if (cm.includes("flash") || cm.includes("gemini-4") || cm.includes("pro-preview")) {
+                contConfig.thinkingConfig = { thinkingLevel: "LOW" };
+              }
+              contHeartbeat = setInterval(() => {
+                if (!isClientDisconnected && !res.writableEnded) {
+                  lastKeepaliveAt = Date.now();
+                  sendSSE({ type: "heartbeat", model: cm });
+                }
+              }, 3000);
+              const contTimeoutMs = cm.includes("flash") ? 10000 : 14000;
+              const contAttempt = (async () => {
+                const contStreamObj = await getAIForKey(contKey.key).models.generateContentStream({
+                  model: cm,
+                  contents: continuationContents,
+                  config: contConfig,
+                });
+                const iter = contStreamObj[Symbol.asyncIterator]();
+                const first = await iter.next();
+                return { iter, first };
+              })();
+              const resolvedCont = (await Promise.race([
+                contAttempt,
+                new Promise<never>((_, reject) => {
+                  contTimeoutHandle = setTimeout(() => reject(new Error(`Continuation timeout for ${cm}`)), contTimeoutMs);
+                }),
+              ])) as any;
+              clearInterval(contHeartbeat);
+              contHeartbeat = null;
+              if (contTimeoutHandle) {
+                clearTimeout(contTimeoutHandle);
+                contTimeoutHandle = null;
+              }
+              activeKeyEntry = contKey;
+              if (cm !== selectedModel) {
+                selectedModel = cm;
+                sendSSE({ type: "switched", from: failedModel, to: cm });
+              }
+              await consumeStreamPass(
+                resolvedCont.iter,
+                resolvedCont.first?.value || null,
+                Boolean(resolvedCont.first?.done),
+                cm
+              );
+              recoveredPass = true;
+              break;
+            } catch (contErr: any) {
+              markModelExhausted(cm, 60000, contKey.tag);
+              console.info(
+                `[server.ts chat/stream] Continuation switching past ${cm} (${contKey.label}):`,
+                contErr?.message?.slice(0, 120)
+              );
+              if (!isKeyFailoverWorthyError(contErr)) break;
+            } finally {
+              if (contHeartbeat) clearInterval(contHeartbeat);
+              if (contTimeoutHandle) clearTimeout(contTimeoutHandle);
             }
-            if (cm !== selectedModel) {
-              selectedModel = cm;
-              sendSSE({ type: "switched", from: failedModel, to: cm });
-            }
-            await consumeStreamPass(resolvedCont.iter, resolvedCont.first?.value || null, Boolean(resolvedCont.first?.done), cm);
-            recoveredPass = true;
-            break;
-          } catch (contErr: any) {
-            markModelExhausted(cm, 60000);
-            console.info(`[server.ts chat/stream] Continuation switching past ${cm}:`, contErr?.message?.slice(0, 120));
-          } finally {
-            if (contHeartbeat) clearInterval(contHeartbeat);
-            if (contTimeoutHandle) clearTimeout(contTimeoutHandle);
           }
+          if (recoveredPass) break;
         }
         if (!recoveredPass) {
           if (failedMidway) hadMidwayInterruption = true;
@@ -1001,46 +1265,55 @@ export function createGeminiRoutes(): Router {
         );
         const recoveryModels = Array.from(new Set([selectedModel, ...modelsToTry]));
         for (const rm of recoveryModels) {
-          if (isClientDisconnected || res.writableEnded) break;
-          try {
-            const recoveryCfg = normalizeConfigForModel(rm, sanitizedConfig);
-            if (droppedMaxOutputTokens && recoveryCfg.maxOutputTokens !== undefined) {
-              delete recoveryCfg.maxOutputTokens;
-            }
-            if (hasGoogleSearch && Array.isArray(recoveryCfg.tools) && recoveryCfg.tools.length > 1) {
-              recoveryCfg.tools = recoveryCfg.tools.filter((t: any) => !t.functionDeclarations);
-            }
-            const recoveryRes = (await Promise.race([
-              getAI().models.generateContent({
-                model: rm,
-                contents: effectiveContents,
-                config: recoveryCfg,
-              }),
-              new Promise((_, reject) => setTimeout(() => reject(new Error("Recovery timeout")), 15000)),
-            ])) as any;
-            const recoveryText = extractChunkText(recoveryRes);
-            const recoveryParts = recoveryRes.candidates?.[0]?.content?.parts;
-            const recoveryFnCalls = Array.isArray(recoveryParts)
-              ? recoveryParts.filter((p: any) => p?.functionCall).map((p: any) => p.functionCall)
-              : [];
-            const recoveryGrounding = recoveryRes.candidates?.[0]?.groundingMetadata || liveSearchGroundingMeta || null;
-            if (recoveryText || recoveryFnCalls.length > 0) {
-              selectedModel = rm;
-              lastFinishReason = recoveryRes.candidates?.[0]?.finishReason || "STOP";
-              const payload: any = { type: "chunk", text: recoveryText || "", model: rm };
-              if (recoveryGrounding) payload.groundingMetadata = recoveryGrounding;
-              if (recoveryFnCalls.length > 0) {
-                payload.functionCalls = recoveryFnCalls;
-                payload.modelParts = recoveryParts;
-                sentFunctionCall = true;
+          if (isClientDisconnected || res.writableEnded || sentAnyText || sentFunctionCall) break;
+          for (const recKey of getCandidateKeysForModel(rm, activeKeyEntry)) {
+            if (isClientDisconnected || res.writableEnded) break;
+            try {
+              const recoveryCfg = normalizeConfigForModel(rm, sanitizedConfig);
+              if (droppedMaxOutputTokens && recoveryCfg.maxOutputTokens !== undefined) {
+                delete recoveryCfg.maxOutputTokens;
               }
-              sendSSE(payload);
-              if (recoveryText) sentAnyText = true;
-              break;
+              if (hasGoogleSearch && Array.isArray(recoveryCfg.tools) && recoveryCfg.tools.length > 1) {
+                recoveryCfg.tools = recoveryCfg.tools.filter((t: any) => !t.functionDeclarations);
+              }
+              const recoveryRes = (await Promise.race([
+                getAIForKey(recKey.key).models.generateContent({
+                  model: rm,
+                  contents: effectiveContents,
+                  config: recoveryCfg,
+                }),
+                new Promise((_, reject) => setTimeout(() => reject(new Error("Recovery timeout")), 15000)),
+              ])) as any;
+              const recoveryText = extractChunkText(recoveryRes);
+              const recoveryParts = recoveryRes.candidates?.[0]?.content?.parts;
+              const recoveryFnCalls = Array.isArray(recoveryParts)
+                ? recoveryParts.filter((p: any) => p?.functionCall).map((p: any) => p.functionCall)
+                : [];
+              const recoveryGrounding = recoveryRes.candidates?.[0]?.groundingMetadata || liveSearchGroundingMeta || null;
+              if (recoveryText || recoveryFnCalls.length > 0) {
+                selectedModel = rm;
+                activeKeyEntry = recKey;
+                lastFinishReason = recoveryRes.candidates?.[0]?.finishReason || "STOP";
+                const payload: any = { type: "chunk", text: recoveryText || "", model: rm };
+                if (recoveryGrounding) payload.groundingMetadata = recoveryGrounding;
+                if (recoveryFnCalls.length > 0) {
+                  payload.functionCalls = recoveryFnCalls;
+                  payload.modelParts = recoveryParts;
+                  sentFunctionCall = true;
+                }
+                sendSSE(payload);
+                if (recoveryText) sentAnyText = true;
+                break;
+              }
+            } catch (recErr: any) {
+              console.warn(
+                `[server.ts chat/stream] Recovery failed for ${rm} (${recKey.label}):`,
+                recErr?.message?.slice(0, 120)
+              );
+              if (!isKeyFailoverWorthyError(recErr)) break;
             }
-          } catch (recErr: any) {
-            console.warn(`[server.ts chat/stream] Recovery failed for ${rm}:`, recErr?.message?.slice(0, 120));
           }
+          if (sentAnyText || sentFunctionCall) break;
         }
       }
 
@@ -1066,31 +1339,51 @@ export function createGeminiRoutes(): Router {
     try {
       const { prompt, length = "clip" } = req.body;
       if (!prompt) return res.status(400).json({ error: "Missing prompt" });
+      const keyPool = resolveGeminiKeyPool(req);
+      if (keyPool.length === 0) {
+        return res.status(500).json({
+          error:
+            "No Gemini API key is configured. Add one in Settings → Adi Engine → Gemini or configure GEMINI_API_KEY on the server.",
+        });
+      }
       const isFullLength = length === "full_length";
       const model = isFullLength ? "lyria-3-pro-preview" : "lyria-3-clip-preview";
 
-      const musicResponse = await getAI().models.generateContentStream({
-        model,
-        contents: prompt,
-      });
-
       let audioBase64 = "";
       let mimeType = "audio/wav";
+      let lastMusicErr: any = null;
 
-      for await (const chunk of musicResponse) {
-        const parts = chunk.candidates?.[0]?.content?.parts;
-        if (!parts) continue;
-        for (const part of parts) {
-          if (part.inlineData?.data) {
-            if (!audioBase64 && part.inlineData.mimeType) {
-              mimeType = part.inlineData.mimeType;
+      for (const keyEntry of keyPool) {
+        try {
+          const musicResponse = await getAIForKey(keyEntry.key).models.generateContentStream({
+            model,
+            contents: prompt,
+          });
+
+          audioBase64 = "";
+          for await (const chunk of musicResponse) {
+            const parts = chunk.candidates?.[0]?.content?.parts;
+            if (!parts) continue;
+            for (const part of parts) {
+              if (part.inlineData?.data) {
+                if (!audioBase64 && part.inlineData.mimeType) {
+                  mimeType = part.inlineData.mimeType;
+                }
+                audioBase64 += part.inlineData.data;
+              }
             }
-            audioBase64 += part.inlineData.data;
+          }
+          if (audioBase64) break;
+        } catch (musicErr: any) {
+          lastMusicErr = musicErr;
+          if (!isKeyFailoverWorthyError(musicErr)) {
+            throw musicErr;
           }
         }
       }
 
       if (!audioBase64) {
+        if (lastMusicErr) throw lastMusicErr;
         return res.status(500).json({ error: "No music audio was generated" });
       }
 

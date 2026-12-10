@@ -1,5 +1,4 @@
 import { Router } from "express";
-import { getLiveAI } from "../core/aiClients.ts";
 import {
   ADI_VOICE_PROFILES,
   INDIAN_LANGUAGE_TTS_CATALOG,
@@ -78,13 +77,25 @@ export function createVoiceRoutes(): Router {
           }) with native pronunciation and ${toneHint}.`
         : `Speak clearly and naturally matching the exact language of the text with authentic native pronunciation and ${toneHint}.`;
 
+      const { getLiveAIForKey, isKeyFailoverWorthyError, resolveGeminiKeyPool } = await import(
+        "../core/aiClients.ts"
+      );
+      const keyPool = resolveGeminiKeyPool(req);
+      if (keyPool.length === 0) {
+        return res.status(500).json({
+          error:
+            "No Gemini API key is configured. Add one in Settings → Adi Engine → Gemini or configure GEMINI_API_KEY on the server.",
+        });
+      }
+
       const invokeTts = async (
+        apiKey: string,
         apiVersion: "v1beta" | "v1alpha",
         modelId: string,
         voiceName: string,
         withSpeechMetadata: boolean
       ) => {
-        const client = getLiveAI(apiVersion);
+        const client = getLiveAIForKey(apiKey, apiVersion);
         const part: any = { text: cleanText.slice(0, 3500) };
         if (withSpeechMetadata) {
           part.speechMetadata = { style: styleDirective };
@@ -134,25 +145,32 @@ export function createVoiceRoutes(): Router {
       let lastErr: any = null;
 
       for (const attempt of attempts) {
-        try {
-          const resp = await invokeTts(
-            attempt.apiVersion,
-            attempt.modelId,
-            attempt.voiceName,
-            attempt.withSpeechMetadata
-          );
-          const audioData =
-            resp?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data ||
-            resp?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data)?.inlineData?.data;
-          if (audioData) {
-            ttsResponse = resp;
-            usedModel = attempt.modelId;
-            usedVoice = attempt.voiceName;
-            break;
+        for (const keyEntry of keyPool) {
+          try {
+            const resp = await invokeTts(
+              keyEntry.key,
+              attempt.apiVersion,
+              attempt.modelId,
+              attempt.voiceName,
+              attempt.withSpeechMetadata
+            );
+            const audioData =
+              resp?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data ||
+              resp?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data)?.inlineData?.data;
+            if (audioData) {
+              ttsResponse = resp;
+              usedModel = attempt.modelId;
+              usedVoice = attempt.voiceName;
+              break;
+            }
+          } catch (err: any) {
+            lastErr = err;
+            if (!isKeyFailoverWorthyError(err)) {
+              break;
+            }
           }
-        } catch (err: any) {
-          lastErr = err;
         }
+        if (ttsResponse) break;
       }
 
       const base64Audio =
@@ -234,9 +252,19 @@ export function createVoiceRoutes(): Router {
         { apiVersion: "v1beta", modelId: primaryModel, voiceName: "Zephyr", withSpeechMetadata: true },
       ];
 
+      const { getLiveAIForKey, isKeyFailoverWorthyError, resolveGeminiKeyPool } = await import(
+        "../core/aiClients.ts"
+      );
+      const keyPool = resolveGeminiKeyPool(req);
+      if (keyPool.length === 0) {
+        return res.status(500).json({
+          error:
+            "No Gemini API key is configured. Add one in Settings → Adi Engine → Gemini or configure GEMINI_API_KEY on the server.",
+        });
+      }
+
       res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
       res.setHeader("Cache-Control", "no-cache, no-transform");
-      res.setHeader("Connection", "keep-alive");
       res.setHeader("X-Accel-Buffering", "no");
       if (typeof (res as any).flushHeaders === "function") {
         (res as any).flushHeaders();
@@ -248,53 +276,57 @@ export function createVoiceRoutes(): Router {
       let usedVoice: string = requestedVoice;
 
       for (const attempt of attempts) {
-        if (clientClosed) break;
-        try {
-          const client = getLiveAI(attempt.apiVersion);
-          const part: any = { text: cleanText.slice(0, 3500) };
-          if (attempt.withSpeechMetadata) {
-            part.speechMetadata = { style: styleDirective };
-          }
-          const responseStream = await client.models.generateContentStream({
-            model: attempt.modelId,
-            contents: [{ role: "user", parts: [part] }],
-            config: {
-              responseModalities: ["AUDIO"],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: attempt.voiceName },
+        if (clientClosed || streamedAnyChunk) break;
+        for (const keyEntry of keyPool) {
+          if (clientClosed) break;
+          try {
+            const client = getLiveAIForKey(keyEntry.key, attempt.apiVersion);
+            const part: any = { text: cleanText.slice(0, 3500) };
+            if (attempt.withSpeechMetadata) {
+              part.speechMetadata = { style: styleDirective };
+            }
+            const responseStream = await client.models.generateContentStream({
+              model: attempt.modelId,
+              contents: [{ role: "user", parts: [part] }],
+              config: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: attempt.voiceName },
+                  },
                 },
-              },
-            } as any,
-          });
+              } as any,
+            });
 
-          for await (const chunk of responseStream) {
-            if (clientClosed) break;
-            const parts = chunk?.candidates?.[0]?.content?.parts || [];
-            for (const p of parts) {
-              const b64 = p?.inlineData?.data;
-              if (b64) {
-                streamedAnyChunk = true;
-                usedModel = attempt.modelId;
-                usedVoice = attempt.voiceName;
-                res.write(
-                  JSON.stringify({
-                    audio: b64,
-                    mimeType: p?.inlineData?.mimeType || "audio/l16;rate=24000",
-                  }) + "\n"
-                );
-                if (typeof (res as any).flush === "function") {
-                  (res as any).flush();
+            for await (const chunk of responseStream) {
+              if (clientClosed) break;
+              const parts = chunk?.candidates?.[0]?.content?.parts || [];
+              for (const p of parts) {
+                const b64 = p?.inlineData?.data;
+                if (b64) {
+                  streamedAnyChunk = true;
+                  usedModel = attempt.modelId;
+                  usedVoice = attempt.voiceName;
+                  res.write(
+                    JSON.stringify({
+                      audio: b64,
+                      mimeType: p?.inlineData?.mimeType || "audio/l16;rate=24000",
+                    }) + "\n"
+                  );
+                  if (typeof (res as any).flush === "function") {
+                    (res as any).flush();
+                  }
                 }
               }
             }
-          }
 
-          if (streamedAnyChunk) break;
-        } catch (err: any) {
-          lastErr = err;
-          if (streamedAnyChunk) break;
+            if (streamedAnyChunk) break;
+          } catch (err: any) {
+            lastErr = err;
+            if (streamedAnyChunk || !isKeyFailoverWorthyError(err)) break;
+          }
         }
+        if (streamedAnyChunk) break;
       }
 
       if (!clientClosed) {

@@ -412,6 +412,9 @@ export function StudioWorkspaceViews({
                   <div className="text-[10px] text-slate-400 pt-1 tabular-nums">
                     {m.provider} · {m.quality} · {(m.fileSize / 1024).toFixed(0)} KB
                     {m.semanticValidation ? ` · QA ${m.semanticValidation.score}/100` : ""}
+                    {m.pipelineTelemetry?.qaStageStatus
+                      ? ` · ${m.pipelineTelemetry.qaStageStatus.replace(/_/g, " ")}`
+                      : ""}
                   </div>
                 </div>
 

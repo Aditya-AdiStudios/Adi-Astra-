@@ -364,11 +364,21 @@ export class ToolPermissionManager {
     if (!baseDecision.allowed) return baseDecision;
 
     if (this.needsConfirmationCheck(tool, args)) {
-      const alreadyConfirmedInCtx =
+      let alreadyConfirmedInCtx = Boolean(
         ctx.confirmedActions?.has(tool.id) ||
         ctx.confirmedActions?.has(tool.name) ||
         (providedConfirmationToken &&
-          (await consumeConfirmationTokenAsync(providedConfirmationToken, ctx.userId, tool.id, args)));
+          (await consumeConfirmationTokenAsync(providedConfirmationToken, ctx.userId, tool.id, args)))
+      );
+
+      if (!alreadyConfirmedInCtx && ctx.confirmationTokens?.size) {
+        for (const tok of ctx.confirmationTokens) {
+          if (await consumeConfirmationTokenAsync(tok, ctx.userId, tool.id, args)) {
+            alreadyConfirmedInCtx = true;
+            break;
+          }
+        }
+      }
 
       if (!alreadyConfirmedInCtx) {
         const confirmationToken = await issueConfirmationTokenAsync(ctx.userId, tool.id, args);
@@ -457,11 +467,21 @@ export class ToolPermissionManager {
     if (!baseDecision.allowed) return baseDecision;
 
     if (this.needsConfirmationCheck(tool, args)) {
-      const alreadyConfirmedInCtx =
+      let alreadyConfirmedInCtx = Boolean(
         ctx.confirmedActions?.has(tool.id) ||
         ctx.confirmedActions?.has(tool.name) ||
         (providedConfirmationToken &&
-          consumeConfirmationToken(providedConfirmationToken, ctx.userId, tool.id, args));
+          consumeConfirmationToken(providedConfirmationToken, ctx.userId, tool.id, args))
+      );
+
+      if (!alreadyConfirmedInCtx && ctx.confirmationTokens?.size) {
+        for (const tok of ctx.confirmationTokens) {
+          if (consumeConfirmationToken(tok, ctx.userId, tool.id, args)) {
+            alreadyConfirmedInCtx = true;
+            break;
+          }
+        }
+      }
 
       if (!alreadyConfirmedInCtx) {
         const confirmationToken = issueConfirmationToken(ctx.userId, tool.id, args);

@@ -155,7 +155,7 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     supportsDeepThinking: true,
     maxThinkingLevel: "HIGH",
     defaultThinkingLevel: "MEDIUM",
-    providerModelId: "gemini-3.5-flash-lite",
+    providerModelId: "gemini-3.8-flash",
   },
   {
     publicId: "adi-astra-2.5-flux",
@@ -179,7 +179,7 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     supportsDeepThinking: true,
     maxThinkingLevel: "HIGH",
     defaultThinkingLevel: "MEDIUM",
-    providerModelId: "gemini-3.1-flash-lite",
+    providerModelId: "gemini-3.7-flash",
   },
   {
     publicId: "adi-astra-2.2-flux",
@@ -229,7 +229,7 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     supportsDeepThinking: true,
     maxThinkingLevel: "HIGH",
     defaultThinkingLevel: "HIGH",
-    providerModelId: "gemini-4-hydrogen",
+    providerModelId: "gemini-3.1-pro-preview",
   },
   {
     publicId: "adi-astra-3.1-pro",
@@ -253,7 +253,7 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     supportsDeepThinking: true,
     maxThinkingLevel: "XHIGH",
     defaultThinkingLevel: "HIGH",
-    providerModelId: "gemini-3.5-flash-lite",
+    providerModelId: "gemini-4-hydrogen",
   },
 
   // D. Adi Astra Ultra — Coming Soon
@@ -354,13 +354,13 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 2.2 Live",
     family: "live",
     category: "specialized",
-    shortDescription: "Real-time Live Call model powered by combined LLMs & Adi Astra 1.0 Voice",
+    shortDescription: "Real-time Live Call model powered by many combined LLMs & Adi Astra 1.0 Voice",
     description:
-      "Fast, natural real-time duplex voice and camera Live Call model built on Gemini 4.2 Live capabilities, powered by many combined LLMs, and supported by the Adi Astra 1.0 Voice model.",
+      "Fast, natural real-time duplex voice and camera Live Call model powered by many combined LLMs for the best performance and reasoning, and supported by the Adi Astra 1.0 Voice model.",
     capabilities: [
       "Ultra-low latency duplex Live Calls",
       "Live camera & real-time web search",
-      "Powered by combined LLMs & Gemini 4.2 Live",
+      "Powered by many combined LLMs",
       "Supported by Adi Astra 1.0 Voice",
     ],
     availability: "available",
@@ -377,13 +377,13 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 2.5 Live Extended Thinking",
     family: "live",
     category: "specialized",
-    shortDescription: "Deep-reasoning Live Call model powered by combined LLMs & Adi Astra 1.0 Voice",
+    shortDescription: "Deep-reasoning Live Call model powered by many combined LLMs & Adi Astra 1.0 Voice",
     description:
-      "Extended-thinking real-time Live Call model built on Gemini 4.2 Live Extended capabilities for deeper reasoning, complex problem solving, and multi-step live analysis — powered by many combined LLMs and supported by Adi Astra 1.0 Voice.",
+      "Extended-thinking real-time Live Call model powered by many combined LLMs for deeper reasoning, complex problem solving, and multi-step live analysis — supported by Adi Astra 1.0 Voice.",
     capabilities: [
       "Deep real-time voice reasoning & analysis",
       "Complex STEM & multi-turn camera logic",
-      "Powered by combined LLMs & Gemini 4.2 Live Extended",
+      "Powered by many combined LLMs",
       "Supported by Adi Astra 1.0 Voice",
     ],
     availability: "available",
@@ -472,11 +472,11 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 3D Ultra",
     family: "3d",
     category: "specialized",
-    shortDescription: "Gemini Multi-Tool AI 3D Creation Engine — Local Procedural, Blender bpy & Cloud 3D",
+    shortDescription: "Multi-Tool AI 3D Creation Engine powered by many combined LLMs",
     description:
-      "Dedicated Gemini-powered multi-tool AI 3D creation engine developed by Adi Studios orchestrating Astra 3D Planner, Procedural Generator, Geometry Builder, AST-sandboxed Blender Generator, Texture Studio, Mesh Inspector & Repair, Export Studio, plus optional fal.ai and Tripo cloud synthesis.",
+      "Dedicated multi-tool AI 3D creation engine developed by Adi Studios and powered by many combined LLMs orchestrating Astra 3D Planner, Procedural Generator, Geometry Builder, AST-sandboxed Blender Generator, Texture Studio, Mesh Inspector & Repair, Export Studio, plus optional fal.ai and Tripo cloud synthesis.",
     capabilities: [
-      "Gemini multi-tool planning, inspection & 3-pass auto-repair",
+      "Combined-LLM multi-tool planning, inspection & 3-pass auto-repair",
       "Local $0 Procedural, CAD Geometry & Blender bpy synthesis",
       "Procedural PBR textures, UV mapping & GLB/GLTF/OBJ/STL export",
       "Optional fal.ai & Tripo cloud Image-to-3D, Multi-view & Enhancement",
@@ -584,7 +584,7 @@ export function getAdiAstraToolCapabilities(spec: AdiAstraModelSpec): AdiAstraTo
         supportsAgentToolLoop: true,
         supportsWebSearch: false,
         supportsVision: true,
-        toolCallingNote: "Dedicated Gemini-orchestrated Multi-Tool 3D Engine (Planner, Procedural, Geometry Builder, Blender bpy, Texture Studio, Mesh Inspector & Repair, Export Studio, plus fal.ai / Tripo cloud).",
+        toolCallingNote: "Dedicated Multi-Tool 3D Engine powered by many combined LLMs (Planner, Procedural, Geometry Builder, Blender bpy, Texture Studio, Mesh Inspector & Repair, Export Studio, plus fal.ai / Tripo cloud).",
       };
     case "voice":
     case "tts":

@@ -372,7 +372,7 @@ export const CodexSettingsModal: React.FC<CodexSettingsModalProps> = ({
           {activeSection === "models" && (
             <div className="max-w-3xl mx-auto w-full space-y-2.5">
               <p className={`text-xs mb-2 ${mutedText}`}>
-                Select your Adi Codex AI engine. Primary routing, thinking level, and automatic fallbacks are managed server-side.
+                Select your Adi Codex AI engine. Primary routing, thinking level, and automatic fallbacks (including your custom Primary, Fallback 1 &amp; Fallback 2 Gemini API keys if added in Adi Engine Settings) are managed automatically.
               </p>
               {modelOptions.map((mName) => {
                 const info = CODEX_MODEL_MAPPINGS[mName];

@@ -1,5 +1,4 @@
 import fs from 'fs';
-import path from 'path';
 import type { AuteToolDefinition, AuteToolHandlerResult } from '../../../types/aute.ts';
 import {
   compareDocuments,
@@ -8,7 +7,7 @@ import {
   generateDocumentFile,
   listUserFiles,
   readFilePaginated,
-  sanitizeUserNamespace,
+  resolveUserFilePath,
   searchInsideDocument,
   type StoredFileRecord,
 } from '../../files/fileIntelligenceEngine.ts';
@@ -19,12 +18,7 @@ function buildStoredFileArtifact(
   userId: string,
   file: StoredFileRecord
 ): NonNullable<AuteToolHandlerResult['artifacts']>[number] {
-  const absPath = path.resolve(
-    process.cwd(),
-    '.adi_user_files',
-    sanitizeUserNamespace(userId),
-    file.relativePath
-  );
+  const absPath = resolveUserFilePath(userId, file.relativePath);
   const downloadUrl = `/api/files/${file.id}/download`;
   try {
     const buf = fs.readFileSync(absPath);

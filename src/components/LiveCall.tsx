@@ -1,30 +1,28 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
-  Camera,
+  Video,
+  VideoOff,
   Mic,
   MicOff,
-  MoreVertical,
   Pause,
   Play,
   Check,
   X,
   RotateCcw,
   Sliders,
-  Info,
   PhoneOff,
-  Phone,
   Sparkles,
   Globe,
   Brain,
   Volume2,
-  FileText,
-  Copy,
   Search,
+  RefreshCw,
+  AlertCircle,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { Message, ChatSession } from "../types";
 import { apiFetch, resolveWsUrl } from "../config/api";
-import { ALL_LANGUAGES, AUTO_LANGUAGE, Language, getLanguageById } from "../config/languages";
+import { ALL_LANGUAGES, AUTO_LANGUAGE, getLanguageById } from "../config/languages";
 import {
   VOICE_OPTIONS,
   normalizeVoiceId,
@@ -63,6 +61,25 @@ function base64ToPcm16(base64: string): Int16Array {
   return new Int16Array(buffer);
 }
 
+// Preserve exact spacing/subword boundaries from Gemini Live transcription chunks
+function appendLiveTranscriptChunk(prev: string, chunk: string): string {
+  if (!chunk) return prev;
+  if (!prev) return chunk.trimStart();
+  if (chunk.length >= prev.length && chunk.startsWith(prev)) {
+    return chunk;
+  }
+  const prevEndsSpace = /\s$/.test(prev);
+  const chunkStartsSpace = /^\s/.test(chunk);
+  const chunkStartsPunct = /^[.,!?;:'")\]}%]/.test(chunk);
+  if (prevEndsSpace || chunkStartsSpace || chunkStartsPunct) {
+    return prev + chunk;
+  }
+  if (/[.!?]$/.test(prev) && /^[A-Za-z0-9]/.test(chunk)) {
+    return `${prev} ${chunk}`;
+  }
+  return prev + chunk;
+}
+
 export type AudioState =
   | "NO_AUDIO"
   | "RECEIVING_AUDIO"
@@ -74,9 +91,12 @@ export type AudioState =
 
 interface LiveCallProps {
   onClose: () => void;
-  onNewMessage: (msg: Message) => void;
+  onUpsertMessage: (msg: Message, options?: { finalize?: boolean }) => void;
+  onVideoStateChange?: (isVideoEnabled: boolean) => void;
   activeSessionId?: string;
   sessions: ChatSession[];
+  hasConversationMessages?: boolean;
+  isDarkMode?: boolean;
   userId?: string;
   userDisplayName?: string;
   voiceSetting?: string;
@@ -86,37 +106,38 @@ interface LiveCallProps {
   adiType?: string;
   adiEngine?: "adi_ai" | "gemini" | "puter";
   model?: "auto" | "lite" | "flux" | "flash" | "standard" | "pro" | "codex";
+  liveModelMode?: "live" | "live_deep";
+  onLiveModelModeChange?: (mode: "live" | "live_deep") => void;
+  children?: React.ReactNode;
 }
 
 const SUPPORTED_VOICES = VOICE_OPTIONS;
 
 function LiveCallComponent({
   onClose,
-  onNewMessage,
+  onUpsertMessage,
+  onVideoStateChange,
   activeSessionId,
   sessions,
+  hasConversationMessages = false,
+  isDarkMode = false,
   userId,
   userDisplayName,
   voiceSetting = "Nova",
   language = "Auto detect option",
   onVoiceChange,
   onLanguageChange,
-  adiType = "assistant",
   adiEngine = "adi_ai",
-  model = "standard",
+  liveModelMode = "live",
+  onLiveModelModeChange,
+  children,
 }: LiveCallProps) {
+  const isLiveCallActive = true;
   const [isMicOn, setIsMicOnState] = useState(true);
-  const [isVideoOn, setIsVideoOnState] = useState(false);
+  const [isVideoEnabled, setIsVideoEnabledState] = useState(false);
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
-  const [isHold, setIsHold] = useState(false);
-  const [audioOutputMode, setAudioOutputMode] = useState<"phone" | "speaker">(() => {
-    try {
-      const saved = localStorage.getItem("adi_live_audio_route");
-      return saved === "phone" ? "phone" : "speaker";
-    } catch {
-      return "speaker";
-    }
-  });
+  const [isCallOnHold, setIsCallOnHold] = useState(false);
+
   const [memoriesEnabled, setMemoriesEnabled] = useState<boolean>(() => {
     try {
       return localStorage.getItem("adi_reference_memories") !== "false";
@@ -127,19 +148,40 @@ function LiveCallComponent({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isVideoStreamingActive, setIsVideoStreamingActive] = useState(false);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
-  const [showTranscriptModal, setShowTranscriptModal] = useState(false);
   const [activeSettingsTab, setActiveSettingsTab] = useState<"menu" | "language" | "thinking" | "voices">("menu");
   const [languageSearch, setLanguageSearch] = useState("");
+
+  const [showLiveConversations, setShowLiveConversations] = useState(false);
+  const chatStageContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [selectedVoice, setSelectedVoice] = useState<string>(() =>
     normalizeVoiceId(voiceSetting || getUserVoiceLanguageSettings().voice)
   );
-
   const [selectedLanguage, setSelectedLanguage] = useState<string>(() => {
     const raw = language || getUserVoiceLanguageSettings().language || "Auto Detect";
     return raw === "Auto detect option" ? "Auto Detect" : raw;
   });
-  const [thinkingLevel, setThinkingLevel] = useState<"standard" | "extended">("standard");
+  const [thinkingLevel, setThinkingLevel] = useState<"standard" | "extended">(
+    liveModelMode === "live_deep" ? "extended" : "standard"
+  );
+
+  useEffect(() => {
+    const nextLevel = liveModelMode === "live_deep" ? "extended" : "standard";
+    setThinkingLevel((prev) => (prev === nextLevel ? prev : nextLevel));
+  }, [liveModelMode]);
+
+  useEffect(() => {
+    if (!showLiveConversations) return;
+    const raf = requestAnimationFrame(() => {
+      const container = chatStageContainerRef.current;
+      if (!container) return;
+      const scroller = container.querySelector(".chat-scroll") as HTMLElement | null;
+      if (scroller) {
+        scroller.scrollTop = scroller.scrollHeight;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [showLiveConversations, hasConversationMessages]);
 
   useEffect(() => {
     fetchRemoteVoiceConfig().catch(() => {});
@@ -157,54 +199,86 @@ function LiveCallComponent({
     }
   }, [language]);
 
+  useEffect(() => {
+    onVideoStateChange?.(isVideoEnabled);
+    return () => {
+      onVideoStateChange?.(false);
+    };
+  }, [isVideoEnabled, onVideoStateChange]);
+
   const [status, setStatus] = useState<
     "connecting" | "listening" | "user_speaking" | "thinking" | "speaking" | "error" | "reconnecting"
   >("connecting");
   const [isSearchingWeb, setIsSearchingWeb] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const [hasStarted, setHasStarted] = useState(true);
+  const [verifiedModel, setVerifiedModel] = useState<
+    "gemini-3.8-live" | "gemini-3.8-live-extended-thinking"
+  >("gemini-3.8-live");
+  const [, setAudioState] = useState<AudioState>("NO_AUDIO");
 
-  // Transcripts storage
-  const [transcriptTurns, setTranscriptTurns] = useState<{ role: "user" | "ai"; text: string; time: string }[]>([]);
-  const [currentAiTurn, setCurrentAiTurn] = useState("");
-  const [copiedTranscript, setCopiedTranscript] = useState(false);
+  const isMicrophoneMuted = !isMicOn;
+  const isListening = status === "listening" || status === "user_speaking";
+  const isSpeaking = status === "speaking";
+  const isThinking = status === "thinking" || isSearchingWeb;
 
-  // Audio State Machine
-  const [audioState, setAudioState] = useState<AudioState>("NO_AUDIO");
-  const [actualAudioBytesReceived, setActualAudioBytesReceived] = useState(0);
-  const [speechDetected, setSpeechDetected] = useState(false);
-
-  // Verified engine states
-  const [verifiedModel, setVerifiedModel] = useState<"gemini-3.8-live" | "gemini-3.8-live-extended-thinking">("gemini-3.8-live");
-  const [interactionStatus, setInteractionStatus] = useState<"IDLE" | "IN_PROGRESS">("IDLE");
-  const [audioBytesSent, setAudioBytesSent] = useState(0);
-
+  // Refs synced for 60fps audio & WS callbacks without forcing reconnects
   const isMicOnRef = useRef(isMicOn);
-  const isVideoOnRef = useRef(isVideoOn);
-  const isHoldRef = useRef(isHold);
+  const isVideoEnabledRef = useRef(isVideoEnabled);
+  const isHoldRef = useRef(isCallOnHold);
   const statusRef = useRef(status);
-  const audioOutputModeRef = useRef<"phone" | "speaker">(audioOutputMode);
   const memoriesEnabledRef = useRef<boolean>(memoriesEnabled);
+  const verifiedModelRef = useRef(verifiedModel);
+  const thinkingLevelRef = useRef(thinkingLevel);
+  const adiEngineRef = useRef(adiEngine);
+  const onUpsertMessageRef = useRef(onUpsertMessage);
+  const sessionsRef = useRef(sessions);
+  const activeSessionIdRef = useRef(activeSessionId);
+
+  isMicOnRef.current = isMicOn;
+  isVideoEnabledRef.current = isVideoEnabled;
+  isHoldRef.current = isCallOnHold;
+  statusRef.current = status;
+  verifiedModelRef.current = verifiedModel;
+  thinkingLevelRef.current = thinkingLevel;
+  adiEngineRef.current = adiEngine;
+  onUpsertMessageRef.current = onUpsertMessage;
+  sessionsRef.current = sessions;
+  activeSessionIdRef.current = activeSessionId;
 
   const isModelTurnCompleteRef = useRef<boolean>(true);
   const interactionStatusRef = useRef<"IDLE" | "IN_PROGRESS">("IDLE");
   const consecutiveSpeechFramesRef = useRef<number>(0);
   const actualBytesSentRef = useRef<number>(0);
-  const currentAiTurnRef = useRef<string>("");
+
+  // Live conversation message synchronization refs
+  const currentUserMsgIdRef = useRef<string | null>(null);
   const currentUserTurnRef = useRef<string>("");
-  const transcriptTurnsRef = useRef<{ role: "user" | "ai"; text: string; time: string }[]>([]);
+  const currentUserTimestampRef = useRef<Date | null>(null);
+  const currentAiMsgIdRef = useRef<string | null>(null);
+  const currentAiTurnRef = useRef<string>("");
+  const currentAiTimestampRef = useRef<Date | null>(null);
+  const hasOutputTranscriptThisTurnRef = useRef<boolean>(false);
+  const transcriptTurnsRef = useRef<{ role: "user" | "ai"; text: string }[]>([]);
   const memorySavedOnCloseRef = useRef<boolean>(false);
 
   const setIsMicOn = (val: boolean) => {
     setIsMicOnState(val);
     isMicOnRef.current = val;
-  };
-  const setIsVideoOn = (val: boolean) => {
-    setIsVideoOnState(val);
-    isVideoOnRef.current = val;
+    if (streamRef.current) {
+      streamRef.current.getAudioTracks().forEach((track) => {
+        try {
+          track.enabled = val;
+        } catch {}
+      });
+    }
   };
 
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const setIsVideoEnabled = (val: boolean) => {
+    setIsVideoEnabledState(val);
+    isVideoEnabledRef.current = val;
+  };
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const videoStreamRef = useRef<MediaStream | null>(null);
   const allTracksRef = useRef<Set<MediaStreamTrack>>(new Set());
@@ -212,15 +286,13 @@ function LiveCallComponent({
   const startChimePlayedRef = useRef<boolean>(false);
   const hasServerErrorRef = useRef<boolean>(false);
 
-  // WebSocket and Audio context refs
+  // WebSocket & Audio refs
   const wsRef = useRef<WebSocket | null>(null);
   const inputAudioCtxRef = useRef<AudioContext | null>(null);
   const outputAudioCtxRef = useRef<AudioContext | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
   const clarityFilterRef = useRef<BiquadFilterNode | null>(null);
   const compressorRef = useRef<DynamicsCompressorNode | null>(null);
-  const sinkDestinationRef = useRef<MediaStreamAudioDestinationNode | null>(null);
-  const sinkAudioElRef = useRef<HTMLAudioElement | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const micSilentGainRef = useRef<GainNode | null>(null);
@@ -229,42 +301,20 @@ function LiveCallComponent({
 
   const audioScheduleTimeRef = useRef<number>(0);
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
-  const videoIntervalRef = useRef<any>(null);
+  const videoIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const mediaSessionIdRef = useRef<number>(0);
 
-  // Animated Waveform Canvas Ref
+  // Direct DOM refs for 60fps zero-GC audio-reactive swirl & waveform
+  const swirlOuterRef = useRef<HTMLDivElement | null>(null);
+  const swirlInnerRef = useRef<HTMLDivElement | null>(null);
+  const swirlAuraRef = useRef<HTMLDivElement | null>(null);
+  const swirlPulseRingRef = useRef<HTMLDivElement | null>(null);
+  const logoScaleRef = useRef<HTMLDivElement | null>(null);
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  // Sync refs
-  useEffect(() => {
-    isHoldRef.current = isHold;
-  }, [isHold]);
-
-  useEffect(() => {
-    isMicOnRef.current = isMicOn;
-  }, [isMicOn]);
-
-  useEffect(() => {
-    isVideoOnRef.current = isVideoOn;
-  }, [isVideoOn]);
-
-  useEffect(() => {
-    statusRef.current = status;
-  }, [status]);
-
-  useEffect(() => {
-    audioOutputModeRef.current = audioOutputMode;
-    try {
-      localStorage.setItem("adi_live_audio_route", audioOutputMode);
-    } catch {}
-  }, [audioOutputMode]);
 
   useEffect(() => {
     memoriesEnabledRef.current = memoriesEnabled;
   }, [memoriesEnabled]);
-
-  useEffect(() => {
-    transcriptTurnsRef.current = transcriptTurns;
-  }, [transcriptTurns]);
 
   const getEffectiveUserId = useCallback(() => {
     if (userId) return userId;
@@ -275,65 +325,66 @@ function LiveCallComponent({
     }
   }, [userId]);
 
-  // Apply Phone (handset/earpiece) vs Speaker (loudspeaker) mastering without routing to dead/silent sinks
-  const applyAudioOutputRoute = useCallback(async (mode: "phone" | "speaker") => {
-    const inCtx = inputAudioCtxRef.current;
-    if (inCtx && inCtx.state === "suspended") {
-      inCtx.resume().catch(() => {});
-    }
-
-    const ctx = outputAudioCtxRef.current;
-    const masterGain = masterGainRef.current;
-    const clarityFilter = clarityFilterRef.current;
-
-    if (ctx) {
-      if (ctx.state === "suspended") {
-        await ctx.resume().catch(() => {});
-      }
-      // Always keep playback anchored on the active system output ("") rather than guessing
-      // hardware sinks like audioOutputs[0] or "communications" which silently mute web audio on many devices.
-      if (typeof (ctx as any).setSinkId === "function") {
-        try {
-          const currentSink = (ctx as any).sinkId;
-          if (currentSink && currentSink !== "" && currentSink !== "default") {
-            await (ctx as any).setSinkId("").catch(() => {});
-          }
-        } catch {}
+  const flushOpenUserTurn = useCallback((finalize: boolean = true) => {
+    const text = currentUserTurnRef.current.trim();
+    if (currentUserMsgIdRef.current && text) {
+      onUpsertMessageRef.current(
+        {
+          id: currentUserMsgIdRef.current,
+          role: "user",
+          content: text,
+          timestamp: currentUserTimestampRef.current || new Date(),
+        },
+        { finalize }
+      );
+      if (finalize) {
+        transcriptTurnsRef.current.push({ role: "user", text });
       }
     }
-
-    if (ctx && masterGain) {
-      const now = ctx.currentTime;
-      const targetGain = mode === "speaker" ? 2.25 : 1.55;
-      masterGain.gain.cancelScheduledValues(now);
-      masterGain.gain.setValueAtTime(masterGain.gain.value || targetGain, now);
-      masterGain.gain.setTargetAtTime(targetGain, now, 0.03);
-    }
-
-    if (ctx && clarityFilter) {
-      const now = ctx.currentTime;
-      if (mode === "phone") {
-        clarityFilter.type = "peaking";
-        clarityFilter.frequency.setTargetAtTime(2100, now, 0.03);
-        clarityFilter.Q.setTargetAtTime(1.0, now, 0.03);
-        clarityFilter.gain.setTargetAtTime(3.8, now, 0.03);
-      } else {
-        clarityFilter.type = "peaking";
-        clarityFilter.frequency.setTargetAtTime(2550, now, 0.03);
-        clarityFilter.Q.setTargetAtTime(0.8, now, 0.03);
-        clarityFilter.gain.setTargetAtTime(2.2, now, 0.03);
-      }
+    if (finalize) {
+      currentUserMsgIdRef.current = null;
+      currentUserTurnRef.current = "";
+      currentUserTimestampRef.current = null;
     }
   }, []);
 
-  // Load user's saved memories + custom instructions + active session context for Live Call
+  const flushOpenAiTurn = useCallback((finalize: boolean = true) => {
+    const text = currentAiTurnRef.current.trim();
+    if (currentAiMsgIdRef.current && text) {
+      const isDeepLive = thinkingLevelRef.current === "extended";
+      onUpsertMessageRef.current(
+        {
+          id: currentAiMsgIdRef.current,
+          role: "assistant",
+          content: text,
+          timestamp: currentAiTimestampRef.current || new Date(),
+          isGenerating: !finalize,
+          actualModelUsed: verifiedModelRef.current,
+          responseMode: isDeepLive ? "Astra Deep" : "Astra Live",
+          responseModelPublicId: isDeepLive ? "adi-astra-live-deep" : "adi-astra-live",
+          adiEngineUsed: adiEngineRef.current === "gemini" ? "gemini" : "adi_ai",
+        },
+        { finalize }
+      );
+      if (finalize) {
+        transcriptTurnsRef.current.push({ role: "ai", text });
+      }
+    }
+    if (finalize) {
+      currentAiMsgIdRef.current = null;
+      currentAiTurnRef.current = "";
+      currentAiTimestampRef.current = null;
+      hasOutputTranscriptThisTurnRef.current = false;
+    }
+  }, []);
+
   const loadLiveContextPayload = useCallback(async () => {
     const uid = getEffectiveUserId();
     let memoryContext = "";
     let customInstructions = "";
     let recentContext = "";
 
-    const currentSession = sessions.find((s) => s.id === activeSessionId);
+    const currentSession = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
     const isTemporaryChat = Boolean(currentSession?.isTemporary);
     const isUnpersonalized = isTemporaryChat && currentSession?.tempChatMode === "unpersonalized";
 
@@ -378,239 +429,134 @@ function LiveCallComponent({
       type: "init",
       memoryContext,
       customInstructions,
-      userName: isUnpersonalized ? "" : (userDisplayName || ""),
+      userName: isUnpersonalized ? "" : userDisplayName || "",
       recentContext,
-      videoEnabled: isVideoOnRef.current,
+      videoEnabled: isVideoEnabledRef.current,
       isTemporaryChat,
       isUnpersonalized,
       memoriesEnabled: memoriesEnabledRef.current,
       language: langMeta.name,
       languageCode: langMeta.bcp47,
       languageScript: langMeta.script,
+      geminiApiKeys: (() => {
+        try {
+          const raw = localStorage.getItem("adi_user_gemini_api_keys");
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      })(),
     };
-  }, [getEffectiveUserId, sessions, activeSessionId, userDisplayName, selectedLanguage]);
+  }, [getEffectiveUserId, userDisplayName, selectedLanguage]);
 
-  const mediaSessionIdRef = useRef<number>(0);
-
-  // Connect WebSocket to /live backend
-  const connectLiveAPI = useCallback(() => {
-    hasServerErrorRef.current = false;
-    setStatus("connecting");
-    stopAiAudio();
-    if (wsRef.current) {
-      const oldWs = wsRef.current;
-      oldWs.onopen = null;
-      oldWs.onmessage = null;
-      oldWs.onerror = null;
-      oldWs.onclose = null;
+  const stopAiAudio = useCallback(() => {
+    activeSourcesRef.current.forEach((s) => {
       try {
-        oldWs.close(1000, "Reconnecting");
-      } catch (e) {}
-      wsRef.current = null;
+        s.stop();
+        s.disconnect();
+      } catch {}
+    });
+    activeSourcesRef.current = [];
+    if (outputAudioCtxRef.current) {
+      audioScheduleTimeRef.current = outputAudioCtxRef.current.currentTime;
+    }
+  }, []);
+
+  const ensureOutputMasteringChain = (ctx: AudioContext) => {
+    if (!masterGainRef.current || !clarityFilterRef.current || !compressorRef.current || !aiAnalyserRef.current) {
+      const masterGain = ctx.createGain();
+      masterGain.gain.value = 2.15;
+
+      const clarityFilter = ctx.createBiquadFilter();
+      clarityFilter.type = "peaking";
+      clarityFilter.frequency.value = 2450;
+      clarityFilter.Q.value = 0.85;
+      clarityFilter.gain.value = 2.4;
+
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -18;
+      compressor.knee.value = 12;
+      compressor.ratio.value = 3.5;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.14;
+
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+
+      masterGain.connect(clarityFilter);
+      clarityFilter.connect(compressor);
+      compressor.connect(analyser);
+      analyser.connect(ctx.destination);
+
+      masterGainRef.current = masterGain;
+      clarityFilterRef.current = clarityFilter;
+      compressorRef.current = compressor;
+      aiAnalyserRef.current = analyser;
+    }
+    return masterGainRef.current;
+  };
+
+  const playAudioChunk = (base64PCM: string) => {
+    if (!outputAudioCtxRef.current) return;
+    const ctx = outputAudioCtxRef.current;
+
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
     }
 
-    const canonicalAdiVoice = normalizeVoiceId(selectedVoice);
-    const voiceName = resolveLiveVoiceName(canonicalAdiVoice);
-    const langMeta = getLanguageById(selectedLanguage || getUserVoiceLanguageSettings().language);
-    const liveModel =
-      thinkingLevel === "extended"
-        ? "gemini-3.8-live-extended-thinking"
-        : "gemini-3.8-live";
-    const adiLiveModelId =
-      thinkingLevel === "extended"
-        ? "adi-astra-2.5-live-extended"
-        : "adi-astra-2.2-live";
-    const wsUrl = resolveWsUrl(
-      `/live?voice=${encodeURIComponent(
-        voiceName
-      )}&adiVoice=${encodeURIComponent(canonicalAdiVoice)}&model=${encodeURIComponent(
-        liveModel
-      )}&adiModel=${encodeURIComponent(adiLiveModelId)}&engine=${encodeURIComponent(
-        adiEngine === "gemini" ? "gemini" : "adi_ai"
-      )}&thinkingLevel=${encodeURIComponent(
-        thinkingLevel
-      )}&language=${encodeURIComponent(langMeta.id)}&languageCode=${encodeURIComponent(
-        langMeta.bcp47
-      )}&languageScript=${encodeURIComponent(langMeta.script)}`
-    );
+    const pcm16 = base64ToPcm16(base64PCM);
+    if (pcm16.length === 0) return;
 
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
+    const audioBuffer = ctx.createBuffer(1, pcm16.length, 24000);
+    const channelData = audioBuffer.getChannelData(0);
+    let sumSq = 0;
+    let peak = 0;
+    for (let i = 0; i < pcm16.length; i++) {
+      const sample = pcm16[i] / 32768;
+      channelData[i] = sample;
+      sumSq += sample * sample;
+      const abs = Math.abs(sample);
+      if (abs > peak) peak = abs;
+    }
 
-    ws.onopen = async () => {
-      if (wsRef.current !== ws) return;
+    const rms = Math.sqrt(sumSq / pcm16.length);
+    let adaptiveChunkGain = 1.0;
+    if (rms > 0.003 && rms < 0.18) {
+      const desiredGain = 0.18 / rms;
+      const maxSafePeakGain = peak > 0.01 ? 0.94 / peak : 2.6;
+      adaptiveChunkGain = Math.min(2.6, desiredGain, maxSafePeakGain);
+    }
 
-      // Immediately push memories & user context so server injects them before/at live session setup
+    const source = ctx.createBufferSource();
+    source.buffer = audioBuffer;
+
+    const chunkGain = ctx.createGain();
+    chunkGain.gain.value = adaptiveChunkGain;
+
+    const masterGain = ensureOutputMasteringChain(ctx);
+    source.connect(chunkGain);
+    chunkGain.connect(masterGain);
+
+    const currentTime = ctx.currentTime;
+    const scheduleTime = Math.max(audioScheduleTimeRef.current, currentTime + 0.025);
+
+    source.start(scheduleTime);
+    audioScheduleTimeRef.current = scheduleTime + audioBuffer.duration;
+
+    activeSourcesRef.current.push(source);
+    source.onended = () => {
       try {
-        const initPayload = await loadLiveContextPayload();
-        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(initPayload));
-        }
-      } catch {
-        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "init" }));
+        chunkGain.disconnect();
+      } catch {}
+      activeSourcesRef.current = activeSourcesRef.current.filter((s) => s !== source);
+      if (activeSourcesRef.current.length === 0 && isModelTurnCompleteRef.current) {
+        if (!isHoldRef.current) {
+          setStatus(interactionStatusRef.current === "IN_PROGRESS" ? "thinking" : "listening");
         }
       }
-
-      setErrorMessage("");
     };
-
-    ws.onmessage = (e) => {
-      if (wsRef.current !== ws) return;
-      try {
-        const msg = JSON.parse(e.data);
-        if (msg.error) {
-          console.warn("Live API Error:", msg.error);
-          hasServerErrorRef.current = true;
-          setIsSearchingWeb(false);
-          setStatus("error");
-          setErrorMessage(
-            typeof msg.error === "string" ? msg.error : "Connection to Live API failed."
-          );
-          return;
-        }
-
-        if (typeof msg.searchingWeb === "boolean") {
-          setIsSearchingWeb(msg.searchingWeb);
-          if (msg.searchingWeb && !isHoldRef.current) {
-            setStatus("thinking");
-          }
-          if (msg.searchingWeb && Object.keys(msg).length <= 3) return;
-        }
-
-        if (msg.connected) {
-          hasServerErrorRef.current = false;
-          if (msg.model) setVerifiedModel(msg.model);
-          if (msg.audioState) setAudioState(msg.audioState);
-          setStatus("listening");
-          if (isVideoOnRef.current) {
-            setTimeout(() => captureVideoFrame(), 60);
-          }
-          if (!startChimePlayedRef.current) {
-            startChimePlayedRef.current = true;
-            playCallStartSound();
-          }
-          return;
-        }
-
-        if (msg.videoAck) {
-          setIsVideoStreamingActive(true);
-          return;
-        }
-
-        if (msg.model) setVerifiedModel(msg.model);
-        if (msg.audioState) setAudioState(msg.audioState);
-
-        // User spoken live transcription
-        if (msg.inputTranscript) {
-          currentUserTurnRef.current = currentUserTurnRef.current
-            ? `${currentUserTurnRef.current} ${msg.inputTranscript}`.trim()
-            : msg.inputTranscript;
-        }
-
-        // AI spoken live transcription or text
-        const textPiece = msg.outputTranscript || msg.text;
-        if (textPiece) {
-          const flushUserTurn = currentUserTurnRef.current.trim();
-          if (flushUserTurn) {
-            const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-            setTranscriptTurns((prev) => [...prev, { role: "user", text: flushUserTurn, time: nowTime }]);
-            currentUserTurnRef.current = "";
-          }
-          currentAiTurnRef.current = currentAiTurnRef.current
-            ? `${currentAiTurnRef.current} ${textPiece}`.trim()
-            : textPiece;
-          setCurrentAiTurn(currentAiTurnRef.current);
-        }
-
-        if (msg.audio) {
-          if (!isHoldRef.current) {
-            isModelTurnCompleteRef.current = false;
-            setIsSearchingWeb(false);
-            setStatus("speaking");
-            playAudioChunk(msg.audio);
-          }
-        }
-
-        if (msg.interrupted) {
-          stopAiAudio();
-          isModelTurnCompleteRef.current = true;
-          setIsSearchingWeb(false);
-          setAudioState("AUDIO_INTERRUPTED");
-          if (currentAiTurnRef.current.trim()) {
-            const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-            setTranscriptTurns((prev) => [...prev, { role: "ai", text: currentAiTurnRef.current.trim(), time: nowTime }]);
-            currentAiTurnRef.current = "";
-            setCurrentAiTurn("");
-          }
-          if (!isHoldRef.current) setStatus("listening");
-        }
-
-        if (msg.turnComplete) {
-          isModelTurnCompleteRef.current = true;
-          setIsSearchingWeb(false);
-          const interStatus = msg.interactionStatus || "IDLE";
-          interactionStatusRef.current = interStatus;
-          setInteractionStatus(interStatus);
-
-          const pendingUserText = currentUserTurnRef.current.trim();
-          if (pendingUserText) {
-            const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-            setTranscriptTurns((prev) => [...prev, { role: "user", text: pendingUserText, time: nowTime }]);
-            currentUserTurnRef.current = "";
-          }
-
-          const completedAiText = currentAiTurnRef.current.trim();
-          if (completedAiText) {
-            const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-            setTranscriptTurns((prev) => [...prev, { role: "ai", text: completedAiText, time: nowTime }]);
-            currentAiTurnRef.current = "";
-            setCurrentAiTurn("");
-          }
-
-          if (actualBytesSentRef.current > 0) {
-            setAudioState("AUDIO_RECEIVED");
-          } else {
-            setAudioState("NO_AUDIO");
-          }
-
-          if (
-            activeSourcesRef.current.length === 0 &&
-            outputAudioCtxRef.current &&
-            outputAudioCtxRef.current.currentTime >= audioScheduleTimeRef.current - 0.05
-          ) {
-            if (interStatus === "IN_PROGRESS") {
-              if (!isHoldRef.current) setStatus("thinking");
-            } else {
-              if (!isHoldRef.current) setStatus("listening");
-            }
-          }
-        }
-
-        if (msg.functionCall) {
-          handleFunctionCall(msg.functionCall);
-        }
-      } catch (err) {
-        console.warn("WS parse warning", err);
-      }
-    };
-
-    ws.onerror = () => {
-      if (wsRef.current !== ws) return;
-      if (hasServerErrorRef.current) return;
-      if (ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) return;
-      setStatus("reconnecting");
-    };
-
-    ws.onclose = (event) => {
-      if (wsRef.current !== ws) return;
-      if (event.code === 1000 || hasServerErrorRef.current) return;
-      setStatus("reconnecting");
-      setTimeout(() => {
-        if (hasStarted && wsRef.current === ws && !isTerminatedRef.current) connectLiveAPI();
-      }, 4000);
-    };
-  }, [selectedVoice, selectedLanguage, thinkingLevel, adiEngine, hasStarted, loadLiveContextPayload]);
+  };
 
   const handleFunctionCall = async (call: any) => {
     const actionName = call.name;
@@ -620,7 +566,7 @@ function LiveCallComponent({
     if (actionName === "saveMemory") {
       const fact = typeof args.fact === "string" ? args.fact.trim() : "";
       const uid = getEffectiveUserId();
-      const activeSess = sessions.find((s) => s.id === activeSessionId);
+      const activeSess = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
       const isSessTemp = Boolean(activeSess?.isTemporary);
       const isSessUnpersonalized = isSessTemp && activeSess?.tempChatMode === "unpersonalized";
       if (isSessTemp || isSessUnpersonalized) {
@@ -632,8 +578,8 @@ function LiveCallComponent({
           const { addUserMemoryFact } = await import("../services/firebase");
           await addUserMemoryFact(uid, fact);
           resultStr = `Saved to long-term memory: "${fact}"`;
-        } catch (err: any) {
-          resultStr = `Could not save memory remotely, cached locally if possible.`;
+        } catch {
+          resultStr = "Could not save memory remotely, cached locally if possible.";
         }
       } else if (fact) {
         try {
@@ -687,116 +633,283 @@ function LiveCallComponent({
     }
   };
 
-  const ensureOutputMasteringChain = (ctx: AudioContext) => {
-    if (!masterGainRef.current || !clarityFilterRef.current || !compressorRef.current || !aiAnalyserRef.current) {
-      const masterGain = ctx.createGain();
-      masterGain.gain.value = audioOutputModeRef.current === "speaker" ? 2.25 : 1.55;
+  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-      const clarityFilter = ctx.createBiquadFilter();
-      clarityFilter.type = "peaking";
-      clarityFilter.frequency.value = audioOutputModeRef.current === "phone" ? 2100 : 2550;
-      clarityFilter.Q.value = audioOutputModeRef.current === "phone" ? 1.0 : 0.8;
-      clarityFilter.gain.value = audioOutputModeRef.current === "phone" ? 3.8 : 2.2;
+  const captureVideoFrame = useCallback(() => {
+    if (!isVideoEnabledRef.current || !videoRef.current || isHoldRef.current || isTerminatedRef.current) return;
+    const videoEl = videoRef.current;
+    if (videoEl.readyState < 2 || videoEl.videoWidth === 0 || videoEl.videoHeight === 0) return;
 
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -18;
-      compressor.knee.value = 12;
-      compressor.ratio.value = 3.5;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.14;
-
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-
-      masterGain.connect(clarityFilter);
-      clarityFilter.connect(compressor);
-      compressor.connect(analyser);
-      analyser.connect(ctx.destination);
-
-      masterGainRef.current = masterGain;
-      clarityFilterRef.current = clarityFilter;
-      compressorRef.current = compressor;
-      aiAnalyserRef.current = analyser;
+    if (!captureCanvasRef.current) {
+      captureCanvasRef.current = document.createElement("canvas");
     }
-    return masterGainRef.current;
-  };
+    const canvas = captureCanvasRef.current;
 
-  const playAudioChunk = (base64PCM: string) => {
-    if (!outputAudioCtxRef.current) return;
-    const ctx = outputAudioCtxRef.current;
+    const maxDim = 768;
+    const scale = Math.min(1, maxDim / Math.max(videoEl.videoWidth, videoEl.videoHeight));
+    const targetW = Math.max(160, Math.round(videoEl.videoWidth * scale));
+    const targetH = Math.max(120, Math.round(videoEl.videoHeight * scale));
 
-    if (ctx.state === "suspended") {
-      ctx.resume().catch(() => {});
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
 
-    const pcm16 = base64ToPcm16(base64PCM);
-    if (pcm16.length === 0) return;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.drawImage(videoEl, 0, 0, targetW, targetH);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.75);
+      const base64 = dataUrl.split(",")[1];
+      if (base64 && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ video: base64 }));
+      }
+    }
+  }, []);
 
-    const audioBuffer = ctx.createBuffer(1, pcm16.length, 24000);
-    const channelData = audioBuffer.getChannelData(0);
-    let sumSq = 0;
-    let peak = 0;
-    for (let i = 0; i < pcm16.length; i++) {
-      const sample = pcm16[i] / 32768;
-      channelData[i] = sample;
-      sumSq += sample * sample;
-      const abs = Math.abs(sample);
-      if (abs > peak) peak = abs;
+  const connectLiveAPI = useCallback(() => {
+    hasServerErrorRef.current = false;
+    setStatus("connecting");
+    stopAiAudio();
+    if (wsRef.current) {
+      const oldWs = wsRef.current;
+      oldWs.onopen = null;
+      oldWs.onmessage = null;
+      oldWs.onerror = null;
+      oldWs.onclose = null;
+      try {
+        oldWs.close(1000, "Reconnecting");
+      } catch {}
+      wsRef.current = null;
     }
 
-    // Adaptive chunk normalizer: lift quiet speech chunks cleanly without clipping peaks
-    const rms = Math.sqrt(sumSq / pcm16.length);
-    let adaptiveChunkGain = 1.0;
-    if (rms > 0.003 && rms < 0.18) {
-      const desiredGain = 0.18 / rms;
-      const maxSafePeakGain = peak > 0.01 ? 0.94 / peak : 2.6;
-      adaptiveChunkGain = Math.min(2.6, desiredGain, maxSafePeakGain);
-    }
+    const canonicalAdiVoice = normalizeVoiceId(selectedVoice);
+    const voiceName = resolveLiveVoiceName(canonicalAdiVoice);
+    const langMeta = getLanguageById(selectedLanguage || getUserVoiceLanguageSettings().language);
+    const liveModel =
+      thinkingLevel === "extended"
+        ? "gemini-3.8-live-extended-thinking"
+        : "gemini-3.8-live";
+    const adiLiveModelId =
+      thinkingLevel === "extended"
+        ? "adi-astra-2.5-live-extended"
+        : "adi-astra-2.2-live";
+    const wsUrl = resolveWsUrl(
+      `/live?voice=${encodeURIComponent(
+        voiceName
+      )}&adiVoice=${encodeURIComponent(canonicalAdiVoice)}&model=${encodeURIComponent(
+        liveModel
+      )}&adiModel=${encodeURIComponent(adiLiveModelId)}&engine=${encodeURIComponent(
+        adiEngine === "gemini" ? "gemini" : "adi_ai"
+      )}&thinkingLevel=${encodeURIComponent(
+        thinkingLevel
+      )}&language=${encodeURIComponent(langMeta.id)}&languageCode=${encodeURIComponent(
+        langMeta.bcp47
+      )}&languageScript=${encodeURIComponent(langMeta.script)}`
+    );
 
-    const source = ctx.createBufferSource();
-    source.buffer = audioBuffer;
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
 
-    const chunkGain = ctx.createGain();
-    chunkGain.gain.value = adaptiveChunkGain;
-
-    const masterGain = ensureOutputMasteringChain(ctx);
-    source.connect(chunkGain);
-    chunkGain.connect(masterGain);
-
-    const currentTime = ctx.currentTime;
-    const scheduleTime = Math.max(audioScheduleTimeRef.current, currentTime + 0.025);
-
-    source.start(scheduleTime);
-    audioScheduleTimeRef.current = scheduleTime + audioBuffer.duration;
-
-    activeSourcesRef.current.push(source);
-    source.onended = () => {
-      try { chunkGain.disconnect(); } catch {}
-      activeSourcesRef.current = activeSourcesRef.current.filter((s) => s !== source);
-      if (activeSourcesRef.current.length === 0) {
-        if (isModelTurnCompleteRef.current) {
-          if (interactionStatusRef.current === "IN_PROGRESS") {
-            if (!isHoldRef.current) setStatus("thinking");
-          } else {
-            if (!isHoldRef.current) setStatus("listening");
-          }
+    ws.onopen = async () => {
+      if (wsRef.current !== ws) return;
+      try {
+        const initPayload = await loadLiveContextPayload();
+        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(initPayload));
+        }
+      } catch {
+        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "init" }));
         }
       }
+      setErrorMessage("");
     };
-  };
 
-  const stopAiAudio = () => {
-    activeSourcesRef.current.forEach((s) => {
+    ws.onmessage = (e) => {
+      if (wsRef.current !== ws) return;
       try {
-        s.stop();
-        s.disconnect();
-      } catch (e) {}
-    });
-    activeSourcesRef.current = [];
-    if (outputAudioCtxRef.current) {
-      audioScheduleTimeRef.current = outputAudioCtxRef.current.currentTime;
-    }
-  };
+        const msg = JSON.parse(e.data);
+        if (msg.error) {
+          console.warn("Live API Error:", msg.error);
+          hasServerErrorRef.current = true;
+          setIsSearchingWeb(false);
+          setStatus("error");
+          setErrorMessage(
+            typeof msg.error === "string" ? msg.error : "Connection to Live API failed."
+          );
+          return;
+        }
+
+        if (typeof msg.searchingWeb === "boolean") {
+          setIsSearchingWeb(msg.searchingWeb);
+          if (msg.searchingWeb && !isHoldRef.current) {
+            setStatus("thinking");
+          }
+          if (msg.searchingWeb && Object.keys(msg).length <= 3) return;
+        }
+
+        if (msg.connected) {
+          hasServerErrorRef.current = false;
+          if (msg.model) setVerifiedModel(msg.model);
+          if (msg.audioState) setAudioState(msg.audioState);
+          setStatus("listening");
+          if (isVideoEnabledRef.current) {
+            setTimeout(() => captureVideoFrame(), 60);
+          }
+          if (!startChimePlayedRef.current) {
+            startChimePlayedRef.current = true;
+            playCallStartSound();
+          }
+          return;
+        }
+
+        if (msg.videoAck) {
+          setIsVideoStreamingActive(true);
+          return;
+        }
+
+        if (msg.model) setVerifiedModel(msg.model);
+        if (msg.audioState) setAudioState(msg.audioState);
+
+        // User spoken live transcription -> stream directly into active ChatSession
+        if (msg.inputTranscript) {
+          if (currentAiMsgIdRef.current) {
+            flushOpenAiTurn(true);
+          }
+          if (!currentUserMsgIdRef.current) {
+            currentUserMsgIdRef.current = crypto.randomUUID();
+            currentUserTimestampRef.current = new Date();
+            currentUserTurnRef.current = "";
+          }
+          currentUserTurnRef.current = appendLiveTranscriptChunk(
+            currentUserTurnRef.current,
+            String(msg.inputTranscript)
+          );
+          const trimmed = currentUserTurnRef.current.trim();
+          if (trimmed) {
+            onUpsertMessageRef.current({
+              id: currentUserMsgIdRef.current,
+              role: "user",
+              content: trimmed,
+              timestamp: currentUserTimestampRef.current || new Date(),
+            });
+          }
+        }
+
+        // AI spoken live transcription / text -> stream progressively into active ChatSession
+        const isOutTranscript = Boolean(msg.outputTranscript);
+        if (isOutTranscript) {
+          hasOutputTranscriptThisTurnRef.current = true;
+        }
+        const rawTextPiece = msg.outputTranscript || (!hasOutputTranscriptThisTurnRef.current ? msg.text : "");
+        if (rawTextPiece) {
+          if (currentUserMsgIdRef.current) {
+            flushOpenUserTurn(true);
+          }
+          if (!currentAiMsgIdRef.current) {
+            currentAiMsgIdRef.current = crypto.randomUUID();
+            currentAiTimestampRef.current = new Date();
+            currentAiTurnRef.current = "";
+          }
+          currentAiTurnRef.current = appendLiveTranscriptChunk(
+            currentAiTurnRef.current,
+            String(rawTextPiece)
+          );
+          const trimmedAi = currentAiTurnRef.current.trim();
+          if (trimmedAi) {
+            const isDeepLive = thinkingLevelRef.current === "extended";
+            onUpsertMessageRef.current({
+              id: currentAiMsgIdRef.current,
+              role: "assistant",
+              content: trimmedAi,
+              timestamp: currentAiTimestampRef.current || new Date(),
+              isGenerating: true,
+              actualModelUsed: verifiedModelRef.current,
+              responseMode: isDeepLive ? "Astra Deep" : "Astra Live",
+              responseModelPublicId: isDeepLive ? "adi-astra-live-deep" : "adi-astra-live",
+              adiEngineUsed: adiEngineRef.current === "gemini" ? "gemini" : "adi_ai",
+            });
+          }
+        }
+
+        if (msg.audio) {
+          if (!isHoldRef.current) {
+            isModelTurnCompleteRef.current = false;
+            setIsSearchingWeb(false);
+            setStatus("speaking");
+            playAudioChunk(msg.audio);
+          }
+        }
+
+        if (msg.interrupted) {
+          stopAiAudio();
+          isModelTurnCompleteRef.current = true;
+          setIsSearchingWeb(false);
+          setAudioState("AUDIO_INTERRUPTED");
+          flushOpenAiTurn(true);
+          if (!isHoldRef.current) setStatus("listening");
+        }
+
+        if (msg.turnComplete) {
+          isModelTurnCompleteRef.current = true;
+          setIsSearchingWeb(false);
+          const interStatus = msg.interactionStatus || "IDLE";
+          interactionStatusRef.current = interStatus;
+
+          flushOpenUserTurn(true);
+          flushOpenAiTurn(true);
+
+          if (actualBytesSentRef.current > 0) {
+            setAudioState("AUDIO_RECEIVED");
+          } else {
+            setAudioState("NO_AUDIO");
+          }
+
+          if (
+            activeSourcesRef.current.length === 0 &&
+            outputAudioCtxRef.current &&
+            outputAudioCtxRef.current.currentTime >= audioScheduleTimeRef.current - 0.05
+          ) {
+            if (!isHoldRef.current) {
+              setStatus(interStatus === "IN_PROGRESS" ? "thinking" : "listening");
+            }
+          }
+        }
+
+        if (msg.functionCall) {
+          handleFunctionCall(msg.functionCall);
+        }
+      } catch (err) {
+        console.warn("WS parse warning", err);
+      }
+    };
+
+    ws.onerror = () => {
+      if (wsRef.current !== ws) return;
+      if (hasServerErrorRef.current) return;
+      if (ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) return;
+      setStatus("reconnecting");
+    };
+
+    ws.onclose = (event) => {
+      if (wsRef.current !== ws) return;
+      if (event.code === 1000 || hasServerErrorRef.current) return;
+      setStatus("reconnecting");
+      setTimeout(() => {
+        if (wsRef.current === ws && !isTerminatedRef.current) connectLiveAPI();
+      }, 4000);
+    };
+  }, [
+    selectedVoice,
+    selectedLanguage,
+    thinkingLevel,
+    adiEngine,
+    loadLiveContextPayload,
+    captureVideoFrame,
+    flushOpenUserTurn,
+    flushOpenAiTurn,
+    stopAiAudio,
+  ]);
 
   const startMedia = async () => {
     if (isTerminatedRef.current) return;
@@ -812,13 +925,18 @@ function LiveCallComponent({
           try {
             t.enabled = false;
             t.stop();
-          } catch (e) {}
+          } catch {}
         });
         return;
       }
 
       streamRef.current = stream;
-      stream.getTracks().forEach((t) => allTracksRef.current.add(t));
+      stream.getTracks().forEach((t) => {
+        allTracksRef.current.add(t);
+        if (t.kind === "audio") {
+          t.enabled = isMicOnRef.current;
+        }
+      });
 
       const inputCtx = new (window.AudioContext || (window as any).webkitAudioContext)({
         sampleRate: 16000,
@@ -845,7 +963,6 @@ function LiveCallComponent({
         return;
       }
       ensureOutputMasteringChain(outputCtx);
-      await applyAudioOutputRoute(audioOutputModeRef.current);
       if (isTerminatedRef.current || mediaSessionIdRef.current !== sessionId) return;
 
       const source = inputCtx.createMediaStreamSource(stream);
@@ -859,8 +976,6 @@ function LiveCallComponent({
       const processor = inputCtx.createScriptProcessor(4096, 1, 1);
       processorRef.current = processor;
 
-      // Connect processor through a silent GainNode (gain = 0) to keep ScriptProcessor active
-      // without triggering OS voice-call playback attenuation or mic feedback.
       const silentSink = inputCtx.createGain();
       silentSink.gain.value = 0;
       micSilentGainRef.current = silentSink;
@@ -881,21 +996,13 @@ function LiveCallComponent({
 
         const chunkBytes = channelData.length * 2;
         actualBytesSentRef.current += chunkBytes;
-        setAudioBytesSent(actualBytesSentRef.current);
-        setActualAudioBytesReceived(actualBytesSentRef.current);
 
-        // Adaptive barge-in threshold: prevent AI playback bleed in Phone or Speaker mode from self-interrupting
         const aiCurrentlyPlaying = activeSourcesRef.current.length > 0;
-        const speechThreshold = aiCurrentlyPlaying
-          ? audioOutputModeRef.current === "speaker"
-            ? 0.082
-            : 0.068
-          : 0.028;
+        const speechThreshold = aiCurrentlyPlaying ? 0.078 : 0.028;
 
         const isUserSpeakingNow = rms > speechThreshold;
         if (isUserSpeakingNow) {
           consecutiveSpeechFramesRef.current++;
-          setSpeechDetected(true);
           setAudioState("SPEECH_DETECTED");
 
           if (aiCurrentlyPlaying && consecutiveSpeechFramesRef.current >= 3) {
@@ -936,40 +1043,6 @@ function LiveCallComponent({
     }
   };
 
-  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  const captureVideoFrame = useCallback(() => {
-    if (!isVideoOnRef.current || !videoRef.current || isHoldRef.current || isTerminatedRef.current) return;
-    const videoEl = videoRef.current;
-    if (videoEl.readyState < 2 || videoEl.videoWidth === 0 || videoEl.videoHeight === 0) return;
-
-    if (!captureCanvasRef.current) {
-      captureCanvasRef.current = document.createElement("canvas");
-    }
-    const canvas = captureCanvasRef.current;
-
-    // Normalize frame to max 768px wide/tall while preserving exact camera aspect ratio
-    const maxDim = 768;
-    const scale = Math.min(1, maxDim / Math.max(videoEl.videoWidth, videoEl.videoHeight));
-    const targetW = Math.max(160, Math.round(videoEl.videoWidth * scale));
-    const targetH = Math.max(120, Math.round(videoEl.videoHeight * scale));
-
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-    }
-
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.drawImage(videoEl, 0, 0, targetW, targetH);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.75);
-      const base64 = dataUrl.split(",")[1];
-      if (base64 && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ video: base64 }));
-      }
-    }
-  }, []);
-
   const stopVideoTracks = useCallback(() => {
     setIsVideoStreamingActive(false);
     if (videoIntervalRef.current) {
@@ -986,7 +1059,7 @@ function LiveCallComponent({
         videoRef.current.pause();
         videoRef.current.srcObject = null;
         videoRef.current.load();
-      } catch (e) {}
+      } catch {}
     }
     if (videoStreamRef.current) {
       videoStreamRef.current.getTracks().forEach((t) => {
@@ -994,7 +1067,7 @@ function LiveCallComponent({
           t.enabled = false;
           t.stop();
           allTracksRef.current.delete(t);
-        } catch (e) {}
+        } catch {}
       });
       videoStreamRef.current = null;
     }
@@ -1005,7 +1078,7 @@ function LiveCallComponent({
           t.stop();
           allTracksRef.current.delete(t);
           streamRef.current?.removeTrack(t);
-        } catch (e) {}
+        } catch {}
       });
     }
     allTracksRef.current.forEach((t) => {
@@ -1014,19 +1087,19 @@ function LiveCallComponent({
           t.enabled = false;
           t.stop();
           allTracksRef.current.delete(t);
-        } catch (e) {}
+        } catch {}
       }
     });
   }, []);
 
-  // Acquire camera stream reliably & stream 1 FPS JPEG frames to Gemini Live AFTER tracks stop
+  // Acquire real browser camera stream for full-area chat background + 1 FPS frames
   useEffect(() => {
     if (isTerminatedRef.current) return;
     let cancelled = false;
-    let attachRetry1: any = null;
-    let attachRetry2: any = null;
+    let attachRetry1: ReturnType<typeof setTimeout> | null = null;
+    let attachRetry2: ReturnType<typeof setTimeout> | null = null;
 
-    if (!isVideoOn) {
+    if (!isVideoEnabled) {
       setCameraError(null);
       stopVideoTracks();
       return;
@@ -1034,7 +1107,6 @@ function LiveCallComponent({
 
     const startCameraStream = async () => {
       setCameraError(null);
-      // Stop any prior video stream FIRST before acquiring new stream & starting interval
       stopVideoTracks();
 
       let vStream: MediaStream | null = null;
@@ -1059,15 +1131,15 @@ function LiveCallComponent({
           console.warn("Could not start video track:", lastErr);
           setCameraError(
             lastErr?.name === "NotAllowedError"
-              ? "Camera permission denied. Please allow camera access."
-              : "Could not access camera."
+              ? "Camera permission denied. Allow camera access in browser settings to use Video."
+              : "Camera unavailable on this device or blocked by browser."
           );
-          setIsVideoOn(false);
+          setIsVideoEnabled(false);
         }
         return;
       }
 
-      if (cancelled || isTerminatedRef.current || !isVideoOnRef.current) {
+      if (cancelled || isTerminatedRef.current || !isVideoEnabledRef.current) {
         vStream.getTracks().forEach((t) => {
           try {
             t.enabled = false;
@@ -1098,12 +1170,10 @@ function LiveCallComponent({
         vid.play().then(onFrameReady).catch(() => {});
       };
 
-      // Attach immediately and retry briefly until <video> element mounts inside motion.div
       attachAndPlay();
       attachRetry1 = setTimeout(attachAndPlay, 100);
       attachRetry2 = setTimeout(attachAndPlay, 350);
 
-      // Stream at 1 FPS (1000ms) matching Gemini Live API video guidelines
       if (videoIntervalRef.current) clearInterval(videoIntervalRef.current);
       videoIntervalRef.current = setInterval(captureVideoFrame, 1000);
     };
@@ -1116,9 +1186,9 @@ function LiveCallComponent({
       if (attachRetry2) clearTimeout(attachRetry2);
       stopVideoTracks();
     };
-  }, [isVideoOn, facingMode, captureVideoFrame, stopVideoTracks]);
+  }, [isVideoEnabled, facingMode, captureVideoFrame, stopVideoTracks]);
 
-  // Auto-resume suspended AudioContexts on any user interaction during active call
+  // Resume suspended AudioContexts on pointer interaction
   useEffect(() => {
     const resumeSuspendedAudio = () => {
       if (inputAudioCtxRef.current?.state === "suspended") {
@@ -1136,29 +1206,13 @@ function LiveCallComponent({
     };
   }, []);
 
-  useEffect(() => {
-    isTerminatedRef.current = false;
-    if (hasStarted) {
-      startMedia();
-    }
-    return () => {
-      stopAll();
-    };
-  }, [hasStarted]);
-
-  useEffect(() => {
-    if (!isTerminatedRef.current && wsRef.current && hasStarted) {
-      connectLiveAPI();
-    }
-  }, [selectedVoice, selectedLanguage, thinkingLevel]);
-
   const persistLiveSessionMemory = useCallback(() => {
     if (memorySavedOnCloseRef.current || !memoriesEnabledRef.current) return;
     const uid = getEffectiveUserId();
     const turns = transcriptTurnsRef.current;
     if (!uid || turns.length < 2) return;
 
-    const currentSession = sessions.find((s) => s.id === activeSessionId);
+    const currentSession = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
     if (currentSession?.isTemporary) return;
 
     memorySavedOnCloseRef.current = true;
@@ -1172,21 +1226,22 @@ function LiveCallComponent({
     import("../services/gemini")
       .then(({ updateUserMemory }) => updateUserMemory(uid, messagesForMemory, false))
       .catch(() => {});
-  }, [getEffectiveUserId, sessions, activeSessionId]);
+  }, [getEffectiveUserId]);
 
-  const stopAll = () => {
+  const stopAll = useCallback(() => {
+    flushOpenUserTurn(true);
+    flushOpenAiTurn(true);
     persistLiveSessionMemory();
     isTerminatedRef.current = true;
     mediaSessionIdRef.current++;
     stopAiAudio();
-
     stopVideoTracks();
 
     allTracksRef.current.forEach((track) => {
       try {
         track.enabled = false;
         track.stop();
-      } catch (e) {}
+      } catch {}
     });
     allTracksRef.current.clear();
 
@@ -1194,64 +1249,39 @@ function LiveCallComponent({
       try {
         processorRef.current.disconnect();
         processorRef.current.onaudioprocess = null;
-      } catch (e) {}
+      } catch {}
     }
     if (micSourceRef.current) {
-      try {
-        micSourceRef.current.disconnect();
-      } catch (e) {}
+      try { micSourceRef.current.disconnect(); } catch {}
     }
     if (micSilentGainRef.current) {
-      try {
-        micSilentGainRef.current.disconnect();
-      } catch (e) {}
+      try { micSilentGainRef.current.disconnect(); } catch {}
     }
     if (analyserRef.current) {
-      try {
-        analyserRef.current.disconnect();
-      } catch (e) {}
+      try { analyserRef.current.disconnect(); } catch {}
     }
     if (masterGainRef.current) {
-      try {
-        masterGainRef.current.disconnect();
-      } catch (e) {}
+      try { masterGainRef.current.disconnect(); } catch {}
       masterGainRef.current = null;
     }
     if (clarityFilterRef.current) {
-      try {
-        clarityFilterRef.current.disconnect();
-      } catch (e) {}
+      try { clarityFilterRef.current.disconnect(); } catch {}
       clarityFilterRef.current = null;
     }
     if (compressorRef.current) {
-      try {
-        compressorRef.current.disconnect();
-      } catch (e) {}
+      try { compressorRef.current.disconnect(); } catch {}
       compressorRef.current = null;
     }
     if (aiAnalyserRef.current) {
-      try {
-        aiAnalyserRef.current.disconnect();
-      } catch (e) {}
+      try { aiAnalyserRef.current.disconnect(); } catch {}
       aiAnalyserRef.current = null;
     }
-    if (sinkAudioElRef.current) {
-      try {
-        sinkAudioElRef.current.pause();
-        sinkAudioElRef.current.srcObject = null;
-      } catch (e) {}
-      sinkAudioElRef.current = null;
-    }
     if (inputAudioCtxRef.current) {
-      try {
-        inputAudioCtxRef.current.close();
-      } catch (e) {}
+      try { inputAudioCtxRef.current.close(); } catch {}
       inputAudioCtxRef.current = null;
     }
     if (outputAudioCtxRef.current) {
-      try {
-        outputAudioCtxRef.current.close();
-      } catch (e) {}
+      try { outputAudioCtxRef.current.close(); } catch {}
       outputAudioCtxRef.current = null;
     }
     if (wsRef.current) {
@@ -1262,25 +1292,24 @@ function LiveCallComponent({
       ws.onclose = null;
       try {
         ws.close(1000, "Call Ended");
-      } catch (e) {}
+      } catch {}
       wsRef.current = null;
     }
-  };
+  }, [flushOpenAiTurn, flushOpenUserTurn, persistLiveSessionMemory, stopAiAudio, stopVideoTracks]);
 
-  const handleSelectAudioOutputMode = async (mode: "phone" | "speaker") => {
-    setAudioOutputMode(mode);
-    audioOutputModeRef.current = mode;
-    // Resume audio contexts directly inside user gesture so browser never stays suspended
-    if (inputAudioCtxRef.current?.state === "suspended") {
-      await inputAudioCtxRef.current.resume().catch(() => {});
+  useEffect(() => {
+    isTerminatedRef.current = false;
+    startMedia();
+    return () => {
+      stopAll();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTerminatedRef.current && wsRef.current) {
+      connectLiveAPI();
     }
-    if (outputAudioCtxRef.current?.state === "suspended") {
-      await outputAudioCtxRef.current.resume().catch(() => {});
-    }
-    await applyAudioOutputRoute(mode);
-    // Play confirmation tone on the active output context to avoid secondary AudioContext focus stealing
-    playCallStateBeep(true, outputAudioCtxRef.current);
-  };
+  }, [selectedVoice, selectedLanguage, thinkingLevel]);
 
   const handleToggleMic = () => {
     const nextState = !isMicOn;
@@ -1289,16 +1318,27 @@ function LiveCallComponent({
   };
 
   const handleToggleHold = () => {
-    const nextHold = !isHold;
-    setIsHold(nextHold);
+    const nextHold = !isCallOnHold;
+    setIsCallOnHold(nextHold);
+    isHoldRef.current = nextHold;
     playCallStateBeep(!nextHold, outputAudioCtxRef.current);
     if (nextHold) {
       stopAiAudio();
+    } else {
+      if (inputAudioCtxRef.current?.state === "suspended") {
+        inputAudioCtxRef.current.resume().catch(() => {});
+      }
+      if (outputAudioCtxRef.current?.state === "suspended") {
+        outputAudioCtxRef.current.resume().catch(() => {});
+      }
+      if (statusRef.current === "speaking") {
+        setStatus("listening");
+      }
     }
   };
 
   const handleToggleCamera = () => {
-    setIsVideoOn(!isVideoOn);
+    setIsVideoEnabled(!isVideoEnabled);
   };
 
   const handleFlipCamera = () => {
@@ -1311,220 +1351,198 @@ function LiveCallComponent({
     onClose();
   };
 
-  // Activity normalized [0..1]
-  const isSpeaking = status === "speaking";
-  const isUserSpeaking = status === "user_speaking";
-  const isThinking = status === "thinking";
-  // Status text matching specification
   const getStatusText = () => {
-    if (isHold) return "Call paused";
-    if (!isMicOn) return "Muted";
+    if (isCallOnHold) return "Call paused";
+    if (isMicrophoneMuted) return "Mic muted";
     if (status === "connecting") return "Connecting...";
     if (status === "reconnecting") return "Reconnecting...";
     if (status === "error") return errorMessage || "Connection Error";
     if (isSearchingWeb) return "Searching the web...";
-    if (status === "thinking") return "Thinking...";
-    if (status === "speaking") return "Adi AI is speaking...";
+    if (isThinking) return "Thinking...";
+    if (isSpeaking) return "Adi AI is speaking...";
+    if (status === "user_speaking") return "Listening to you...";
     return "Listening...";
   };
 
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  // ANIMATED AUDIO WAVEFORM (Matches IMG_35202957 and sketch)
-  // High-performance, zero-garbage-collection render loop.
-  // Directly samples AnalyserNode without triggering React re-renders.
+  // REAL-AUDIO-REACTIVE GPU SWIRL & WAVEFORM ENGINE
+  // Drives logo swirls & waveform directly from Web Audio AnalyserNodes
+  // without React re-renders or random values.
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   useEffect(() => {
-    const canvas = waveCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d", { alpha: true });
-    if (!ctx) return;
-
-    let animId: number;
-    let phase = 0;
-    const numLines = 16;
-    const smoothedAmps = new Float32Array(numLines).fill(3.5);
-    let smoothedMasterAmp = 3.5;
-
-    // Pre-allocated typed arrays for analyzer reads (zero GC allocations)
+    let animId = 0;
+    let lastTime = performance.now();
+    let outerAngle = 0;
+    let innerAngle = 0;
+    let wavePhase = 0;
+    let smoothedEnergy = 0;
+    let smoothedMasterAmp = 3.0;
+    const numLines = 12;
+    const smoothedAmps = new Float32Array(numLines).fill(2.5);
     const micData = new Uint8Array(64);
     const aiData = new Uint8Array(64);
 
-    // Color stops across the ribbon spectrum (blue -> violet -> magenta -> pink -> orange -> yellow)
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+
     const ribbonColors = [
-      "rgba(37, 99, 235, 0.42)",   // 0: royal blue
-      "rgba(14, 165, 233, 0.48)",  // 1: sky blue
-      "rgba(6, 182, 212, 0.54)",   // 2: cyan
-      "rgba(59, 130, 246, 0.60)",  // 3: blue
-      "rgba(99, 102, 241, 0.66)",  // 4: indigo
-      "rgba(139, 92, 246, 0.72)",  // 5: purple
-      "rgba(168, 85, 247, 0.78)",  // 6: violet
-      "rgba(217, 70, 239, 0.84)",  // 7: fuchsia
-      "rgba(236, 72, 153, 0.88)",  // 8: magenta/hot pink
-      "rgba(244, 63, 94, 0.84)",   // 9: rose
-      "rgba(249, 115, 22, 0.78)",  // 10: orange
-      "rgba(234, 179, 8, 0.72)",   // 11: yellow
-      "rgba(245, 158, 11, 0.66)",  // 12: amber
-      "rgba(236, 72, 153, 0.58)",  // 13: pink
-      "rgba(168, 85, 247, 0.50)",  // 14: violet
-      "rgba(37, 99, 235, 0.42)",   // 15: blue
+      "rgba(30, 58, 138, 0.48)",
+      "rgba(37, 99, 235, 0.56)",
+      "rgba(59, 130, 246, 0.64)",
+      "rgba(99, 102, 241, 0.70)",
+      "rgba(147, 51, 234, 0.76)",
+      "rgba(217, 70, 239, 0.84)",
+      "rgba(236, 72, 153, 0.86)",
+      "rgba(244, 63, 94, 0.78)",
+      "rgba(254, 240, 138, 0.72)",
+      "rgba(236, 72, 153, 0.64)",
+      "rgba(147, 51, 234, 0.56)",
+      "rgba(37, 99, 235, 0.48)",
     ];
 
-    let lastTime = performance.now();
-
-    const render = (time: number) => {
+    const render = (now: number) => {
       animId = requestAnimationFrame(render);
-      const dt = Math.min((time - lastTime) / 1000, 0.08);
-      lastTime = time;
-
-      // Time-based smooth continuous phase progression
-      phase += dt * 2.2;
-
-      // Handle HiDPI displays crisply without blur
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const rect = canvas.getBoundingClientRect();
-      const targetW = Math.round((rect.width || 380) * dpr);
-      const targetH = Math.round((rect.height || 80) * dpr);
-
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
-      }
-
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const w = canvas.width / dpr;
-      const h = canvas.height / dpr;
-      ctx.clearRect(0, 0, w, h);
-
-      const midY = h / 2;
-
-      // Read audio energy directly without triggering React renders
-      let activeEnergy = 0;
-      if (aiAnalyserRef.current && !isHoldRef.current) {
-        aiAnalyserRef.current.getByteFrequencyData(aiData);
-        let sum = 0;
-        for (let j = 0; j < 64; j++) sum += aiData[j];
-        activeEnergy = Math.max(activeEnergy, (sum / 64) * 1.55);
-      }
-      if (analyserRef.current && isMicOnRef.current && !isHoldRef.current) {
-        analyserRef.current.getByteFrequencyData(micData);
-        let sum = 0;
-        for (let j = 0; j < 64; j++) sum += micData[j];
-        activeEnergy = Math.max(activeEnergy, sum / 64);
-      }
+      const dt = Math.min((now - lastTime) / 1000, 0.08);
+      lastTime = now;
 
       const curStatus = statusRef.current;
       const curHold = isHoldRef.current;
       const curMic = isMicOnRef.current;
 
-      let targetAmp = 3.6; // Gentle breathing idle
-      if (curHold || !curMic) {
-        targetAmp = 0.9;
-      } else if (curStatus === "speaking") {
-        targetAmp = 7.5 + Math.min(28, (activeEnergy / 65) * 28);
-      } else if (curStatus === "user_speaking") {
-        targetAmp = 6.0 + Math.min(24, (activeEnergy / 60) * 24);
-      } else if (curStatus === "thinking") {
-        targetAmp = 5.2 + Math.sin(phase * 2.6) * 2.8;
+      // Sample real Web Audio frequency energy [0..1]
+      let rawAiEnergy = 0;
+      let rawMicEnergy = 0;
+      if (aiAnalyserRef.current && !curHold) {
+        aiAnalyserRef.current.getByteFrequencyData(aiData);
+        let sum = 0;
+        for (let j = 0; j < 48; j++) sum += aiData[j];
+        rawAiEnergy = Math.min(1, (sum / (48 * 140)));
+      }
+      if (analyserRef.current && curMic && !curHold) {
+        analyserRef.current.getByteFrequencyData(micData);
+        let sum = 0;
+        for (let j = 0; j < 48; j++) sum += micData[j];
+        rawMicEnergy = Math.min(1, (sum / (48 * 135)));
       }
 
-      // Smooth master amplitude damping
-      smoothedMasterAmp = smoothedMasterAmp * 0.88 + targetAmp * 0.12;
+      const targetEnergy = curHold
+        ? 0
+        : Math.max(rawAiEnergy * 1.15, curMic ? rawMicEnergy : 0);
 
-      const startX = w * 0.05;
-      const endX = w * 0.95;
-      const spanW = endX - startX;
+      smoothedEnergy = smoothedEnergy * 0.84 + Math.min(1, targetEnergy) * 0.16;
 
-      // Draw flowing layered contour strands
-      for (let i = 0; i < numLines; i++) {
-        const normIndex = (i - numLines / 2) / (numLines / 2); // [-1 .. 1]
-        const lineOffset = normIndex * 11;
-        const freq = 0.011 + Math.abs(normIndex) * 0.0028;
-        const linePhase = phase * (i % 2 === 0 ? 1 : -0.85) + i * 0.32;
+      // Speed & scale depend deterministically on real audio + session state
+      let spinRateDegPerSec = 16;
+      if (curHold) spinRateDegPerSec = 0;
+      else if (curStatus === "thinking") spinRateDegPerSec = 78;
+      else if (curStatus === "speaking") spinRateDegPerSec = 36 + smoothedEnergy * 64;
+      else if (curStatus === "user_speaking") spinRateDegPerSec = 28 + smoothedEnergy * 48;
+      else if (curMic) spinRateDegPerSec = 16 + smoothedEnergy * 24;
+      else spinRateDegPerSec = 8;
 
-        smoothedAmps[i] = smoothedAmps[i] * 0.86 + smoothedMasterAmp * 0.14;
-        const currentAmp = smoothedAmps[i] * (1 - Math.abs(normIndex) * 0.32);
+      if (!prefersReducedMotion) {
+        outerAngle = (outerAngle + spinRateDegPerSec * dt) % 360;
+        innerAngle = (innerAngle - spinRateDegPerSec * 1.35 * dt + 360) % 360;
+        wavePhase += dt * (curHold ? 0 : 2.1 + smoothedEnergy * 1.8);
+      }
 
-        ctx.beginPath();
-        ctx.lineWidth = i === 7 || i === 8 ? 2.2 : 1.3;
-        ctx.strokeStyle = ribbonColors[i] || "rgba(236, 72, 153, 0.6)";
+      const outerScale = 1 + smoothedEnergy * 0.14;
+      const logoScale = curHold
+        ? 0.96
+        : 1 + smoothedEnergy * 0.1 + (curStatus === "thinking" && !prefersReducedMotion ? Math.sin(wavePhase * 2) * 0.025 : 0);
+      const auraScale = 0.95 + smoothedEnergy * 0.34;
+      const auraOpacity = curHold ? 0.18 : 0.42 + smoothedEnergy * 0.52;
 
-        for (let x = startX; x <= endX; x += 4) {
-          const progress = (x - startX) / spanW;
-          const envelope = Math.sin(progress * Math.PI);
-          const y =
-            midY +
-            lineOffset * envelope +
-            envelope *
-              (Math.sin((x - startX) * freq + linePhase) * currentAmp +
-                Math.sin((x - startX) * (freq * 1.7) - linePhase * 0.75) * (currentAmp * 0.38));
+      if (swirlOuterRef.current) {
+        swirlOuterRef.current.style.transform = `rotate(${outerAngle.toFixed(2)}deg) scale(${outerScale.toFixed(3)}) translateZ(0)`;
+        swirlOuterRef.current.style.opacity = curHold ? "0.3" : (0.68 + smoothedEnergy * 0.32).toFixed(3);
+      }
+      if (swirlInnerRef.current) {
+        swirlInnerRef.current.style.transform = `rotate(${innerAngle.toFixed(2)}deg) scale(${(1 + smoothedEnergy * 0.09).toFixed(3)}) translateZ(0)`;
+        swirlInnerRef.current.style.opacity = curHold ? "0.25" : (0.55 + smoothedEnergy * 0.4).toFixed(3);
+      }
+      if (swirlAuraRef.current) {
+        swirlAuraRef.current.style.transform = `scale(${auraScale.toFixed(3)}) translateZ(0)`;
+        swirlAuraRef.current.style.opacity = auraOpacity.toFixed(3);
+      }
+      if (swirlPulseRingRef.current) {
+        const ringScale = 1 + smoothedEnergy * 0.28;
+        swirlPulseRingRef.current.style.transform = `scale(${ringScale.toFixed(3)}) translateZ(0)`;
+        swirlPulseRingRef.current.style.opacity = curHold ? "0.1" : (0.22 + smoothedEnergy * 0.62).toFixed(3);
+      }
+      if (logoScaleRef.current) {
+        logoScaleRef.current.style.transform = `scale(${logoScale.toFixed(3)}) translateZ(0)`;
+      }
 
-          if (x === startX) {
-            ctx.moveTo(x, y);
+      // Draw crisp audio-reactive ribbon waveform if mounted
+      const canvas = waveCanvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext("2d", { alpha: true });
+        if (ctx) {
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const rect = canvas.getBoundingClientRect();
+          const targetW = Math.round((rect.width || 320) * dpr);
+          const targetH = Math.round((rect.height || 52) * dpr);
+          if (targetW > 0 && targetH > 0 && (canvas.width !== targetW || canvas.height !== targetH)) {
+            canvas.width = targetW;
+            canvas.height = targetH;
+          }
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          const w = canvas.width / dpr;
+          const h = canvas.height / dpr;
+          ctx.clearRect(0, 0, w, h);
+
+          const midY = h / 2;
+          let targetAmp = 2.6;
+          if (curHold || !curMic) targetAmp = 0.8;
+          else if (curStatus === "speaking" || curStatus === "user_speaking") {
+            targetAmp = 4.5 + smoothedEnergy * 21;
+          } else if (curStatus === "thinking") {
+            targetAmp = 4.2 + Math.sin(wavePhase * 2.2) * 2.2;
           } else {
-            ctx.lineTo(x, y);
+            targetAmp = 2.6 + smoothedEnergy * 16;
+          }
+          smoothedMasterAmp = smoothedMasterAmp * 0.86 + targetAmp * 0.14;
+
+          const startX = w * 0.06;
+          const endX = w * 0.94;
+          const spanW = Math.max(1, endX - startX);
+
+          for (let i = 0; i < numLines; i++) {
+            const normIndex = (i - numLines / 2) / (numLines / 2);
+            const lineOffset = normIndex * 7;
+            const freq = 0.013 + Math.abs(normIndex) * 0.003;
+            const linePhase = wavePhase * (i % 2 === 0 ? 1 : -0.85) + i * 0.35;
+            smoothedAmps[i] = smoothedAmps[i] * 0.86 + smoothedMasterAmp * 0.14;
+            const currentAmp = smoothedAmps[i] * (1 - Math.abs(normIndex) * 0.32);
+
+            ctx.beginPath();
+            ctx.lineWidth = i === 5 || i === 6 ? 1.9 : 1.15;
+            ctx.strokeStyle = ribbonColors[i] || "rgba(236, 72, 153, 0.65)";
+
+            for (let x = startX; x <= endX; x += 4) {
+              const progress = (x - startX) / spanW;
+              const envelope = Math.sin(progress * Math.PI);
+              const y =
+                midY +
+                lineOffset * envelope +
+                envelope *
+                  (Math.sin((x - startX) * freq + linePhase) * currentAmp +
+                    Math.sin((x - startX) * (freq * 1.65) - linePhase * 0.7) * (currentAmp * 0.35));
+              if (x === startX) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
           }
         }
-        ctx.stroke();
       }
-
-      // Center luminous radiant core (GPU-friendly bloom layers without expensive shadowBlur stalls)
-      // Layer 1: Soft wide pink/magenta glow aura
-      ctx.beginPath();
-      ctx.lineWidth = 5.5;
-      ctx.strokeStyle = "rgba(236, 72, 153, 0.28)";
-      for (let x = startX; x <= endX; x += 4) {
-        const progress = (x - startX) / spanW;
-        const envelope = Math.sin(progress * Math.PI);
-        const y =
-          midY +
-          envelope *
-            (Math.sin((x - startX) * 0.012 + phase) * (smoothedAmps[7] * 0.88) +
-              Math.sin((x - startX) * 0.022 - phase * 0.7) * (smoothedAmps[7] * 0.32));
-        if (x === startX) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-
-      // Layer 2: Radiant golden glow beam
-      ctx.beginPath();
-      ctx.lineWidth = 3.2;
-      ctx.strokeStyle = "rgba(253, 224, 71, 0.75)";
-      for (let x = startX; x <= endX; x += 4) {
-        const progress = (x - startX) / spanW;
-        const envelope = Math.sin(progress * Math.PI);
-        const y =
-          midY +
-          envelope *
-            (Math.sin((x - startX) * 0.012 + phase) * (smoothedAmps[7] * 0.88) +
-              Math.sin((x - startX) * 0.022 - phase * 0.7) * (smoothedAmps[7] * 0.32));
-        if (x === startX) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-
-      // Layer 3: Ultra-sharp white core spine
-      ctx.beginPath();
-      ctx.lineWidth = 1.8;
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.98)";
-      for (let x = startX; x <= endX; x += 4) {
-        const progress = (x - startX) / spanW;
-        const envelope = Math.sin(progress * Math.PI);
-        const y =
-          midY +
-          envelope *
-            (Math.sin((x - startX) * 0.012 + phase) * (smoothedAmps[7] * 0.88) +
-              Math.sin((x - startX) * 0.022 - phase * 0.7) * (smoothedAmps[7] * 0.32));
-        if (x === startX) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
     };
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
   }, []);
 
-  // Languages list filtered by search
   const filteredLanguages = useMemo(() => {
     const list = [AUTO_LANGUAGE, ...ALL_LANGUAGES];
     if (!languageSearch.trim()) return list;
@@ -1537,483 +1555,544 @@ function LiveCallComponent({
     );
   }, [languageSearch]);
 
-  const copyTranscriptToClipboard = () => {
-    const fullText = transcriptTurns
-      .map((t) => `[${t.time}] ${t.role === "user" ? "You" : "Adi AI"}: ${t.text}`)
-      .join("\n\n");
-    if (fullText) {
-      navigator.clipboard.writeText(fullText).then(() => {
-        setCopiedTranscript(true);
-        setTimeout(() => setCopiedTranscript(false), 2000);
-      });
-    }
-  };
+  const onVideoText = isVideoEnabled;
+  const controlGlassClass = onVideoText
+    ? "bg-black/45 hover:bg-black/60 text-white border-white/25 backdrop-blur-md"
+    : isDarkMode
+      ? "bg-slate-900/75 hover:bg-slate-800/90 text-slate-100 border-white/15 backdrop-blur-md"
+      : "bg-white/85 hover:bg-white text-slate-800 border-slate-200/90 backdrop-blur-md shadow-[0_6px_22px_rgba(15,23,42,0.08)]";
+
+  const labelTextClass = onVideoText
+    ? "text-white/95 drop-shadow-sm"
+    : isDarkMode
+      ? "text-slate-300"
+      : "text-slate-700";
 
   return (
     <motion.div
+      data-live-call-active={isLiveCallActive ? "true" : "false"}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.25, ease: "easeOut" }}
-      className="fixed inset-0 z-[100] bg-[#ffffff] flex flex-col items-center justify-between font-sans select-none overflow-hidden touch-none"
-      style={{
-        background: "linear-gradient(180deg, #ffffff 0%, #f9fbff 40%, #f4f8fe 100%)",
-      }}
+      className="relative z-10 flex-1 flex flex-col w-full h-full min-h-0 min-w-0 overflow-hidden select-none"
     >
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-          HARDWARE-ACCELERATED GPU KEYFRAMES (Ultra-smooth 60-120fps)
+          FULL-AREA OPAQUE LIVE CAMERA BACKGROUND (When Video is enabled)
+          Fully opaque video feed with zero darkening overlay over the stream.
           ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <style>{`
-        @keyframes adiLiveSwirl {
-          from { transform: rotate(0deg) translateZ(0); }
-          to { transform: rotate(360deg) translateZ(0); }
-        }
-        @keyframes adiLiveSwirlReverse {
-          from { transform: rotate(360deg) translateZ(0); }
-          to { transform: rotate(0deg) translateZ(0); }
-        }
-        @keyframes adiLiveBreathe {
-          0%, 100% { transform: scale(1) translateZ(0); }
-          50% { transform: scale(1.038) translateZ(0); }
-        }
-        @keyframes adiLiveGlowPulse {
-          0%, 100% { transform: scale(1) translateZ(0); opacity: 0.45; }
-          50% { transform: scale(1.06) translateZ(0); opacity: 0.72; }
-        }
-        @keyframes adiLiveRipple {
-          0% { transform: scale(0.9) translateZ(0); opacity: 0.65; }
-          100% { transform: scale(1.4) translateZ(0); opacity: 0; }
-        }
-      `}</style>
+      {isVideoEnabled && (
+        <div className="absolute inset-0 z-[1] bg-black opacity-100 overflow-hidden">
+          <video
+            ref={(el) => {
+              videoRef.current = el;
+              if (el && videoStreamRef.current && el.srcObject !== videoStreamRef.current) {
+                el.srcObject = videoStreamRef.current;
+                el.play().then(() => captureVideoFrame()).catch(() => {});
+              }
+            }}
+            autoPlay
+            muted
+            playsInline
+            className={`w-full h-full object-cover opacity-100 bg-black ${facingMode === "user" ? "scale-x-[-1]" : ""}`}
+          />
+        </div>
+      )}
 
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-          AMBIENT BACKGROUND GLOWS (Subtle Light Blue, Pink, Purple, Yellow)
+          TOP SUB-CONTROLS BAR (Starts below existing z-30 App Header)
+          Live Status Chip + Camera Status/Flip (on Video) + Live Settings Trigger
           ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <div className="absolute inset-0 pointer-events-none overflow-hidden z-0">
-        {/* Top-center soft light blue glow */}
+      <div className="relative z-20 pt-16 px-4 flex flex-col items-center shrink-0">
         <div
-          className="absolute -top-16 left-1/2 -translate-x-1/2 w-[380px] h-[340px] rounded-full pointer-events-none"
-          style={{
-            background: "radial-gradient(circle, rgba(56, 137, 251, 0.08) 0%, rgba(14, 165, 233, 0.04) 50%, transparent 75%)",
-            filter: "blur(40px)",
-          }}
-        />
-
-        {/* Center-right soft pink glow */}
-        <div
-          className="absolute top-1/4 -right-16 w-[360px] h-[400px] rounded-full pointer-events-none"
-          style={{
-            background: "radial-gradient(circle, rgba(236, 72, 153, 0.08) 0%, rgba(217, 70, 239, 0.04) 55%, transparent 75%)",
-            filter: "blur(50px)",
-          }}
-        />
-
-        {/* Center-left soft purple aura */}
-        <div
-          className="absolute top-1/3 -left-20 w-[340px] h-[380px] rounded-full pointer-events-none"
-          style={{
-            background: "radial-gradient(circle, rgba(140, 32, 250, 0.06) 0%, rgba(99, 102, 241, 0.03) 60%, transparent 75%)",
-            filter: "blur(45px)",
-          }}
-        />
-
-        {/* Lower soft amber/yellow radiant highlight */}
-        <div
-          className="absolute bottom-28 left-1/3 w-[300px] h-[260px] rounded-full pointer-events-none"
-          style={{
-            background: "radial-gradient(circle, rgba(253, 224, 71, 0.06) 0%, rgba(249, 115, 22, 0.03) 50%, transparent 70%)",
-            filter: "blur(48px)",
-          }}
-        />
-      </div>
-
-      {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-          MAIN CONTAINER (Mobile Optimized Full Height Layout)
-          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <div className="relative z-10 w-full max-w-[420px] h-full flex flex-col justify-between px-5 pt-3 pb-6 mx-auto">
-
-        {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-            TOP HEADER (Title: "Adi Live •" + Phone/Speaker Output + 3-Dot Menu)
-            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-        <header className="w-full flex flex-col gap-2.5 pt-2 sm:pt-3">
-          <div className="w-full flex items-center justify-between">
-            {/* Spacer on left for balanced centering */}
-            <div className="w-10 h-10" />
-
-            {/* Centered Title with Dark-Blue-to-Pink Gradient */}
-            <div className="flex items-center justify-center gap-1.5 select-none">
+          className={`w-full max-w-2xl flex flex-wrap items-center gap-2 py-1.5 ${
+            showLiveConversations || isVideoEnabled ? "justify-between" : "justify-end"
+          }`}
+        >
+          {/* Live Status Chip when conversations or video are active */}
+          {(showLiveConversations || isVideoEnabled) && (
+            <div
+              className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border ${
+                onVideoText
+                  ? "bg-black/60 border-white/25 text-white backdrop-blur-md"
+                  : isDarkMode
+                    ? "bg-slate-900/70 border-white/10 text-slate-200 backdrop-blur-md"
+                    : "bg-white/80 border-black/10 text-slate-700 backdrop-blur-md shadow-sm"
+              }`}
+            >
               <span
-                className="text-2xl sm:text-[26px] font-bold tracking-tight bg-clip-text text-transparent"
-                style={{
-                  backgroundImage: "linear-gradient(135deg, #0f2756 0%, #1e3a8a 35%, #7c3aed 70%, #ec4899 100%)",
-                }}
-              >
-                Adi Live
-              </span>
-              <span className="w-2.5 h-2.5 rounded-full bg-[#ec4899] shadow-[0_0_8px_rgba(236,72,153,0.7)] animate-pulse" />
+                className={`w-2 h-2 rounded-full ${
+                  isCallOnHold
+                    ? "bg-amber-400"
+                    : isMicrophoneMuted
+                      ? "bg-red-500"
+                      : isSpeaking
+                        ? "bg-pink-500 animate-pulse"
+                        : isThinking
+                          ? "bg-purple-500 animate-pulse"
+                          : "bg-emerald-500 animate-pulse"
+                }`}
+              />
+              <span>{getStatusText()}</span>
             </div>
+          )}
 
-            {/* Three-Dot Menu in Top-Right Corner */}
+          <div className="flex items-center gap-2 ml-auto">
+            {/* Live Camera Indicator + Flip Camera Control */}
+            {isVideoEnabled && (
+              <>
+                <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-black/60 backdrop-blur-md border border-white/20">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      isVideoStreamingActive ? "bg-emerald-400 animate-pulse" : "bg-amber-400 animate-pulse"
+                    }`}
+                  />
+                  <span className="text-[11px] font-semibold text-white tracking-wide whitespace-nowrap">
+                    {isVideoStreamingActive ? "AI Seeing" : "Starting Camera"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleFlipCamera}
+                  className="w-8 h-8 rounded-full bg-black/60 hover:bg-black/80 border border-white/25 backdrop-blur-md flex items-center justify-center text-white active:scale-95 transition-all cursor-pointer"
+                  title="Flip camera"
+                  aria-label="Flip camera"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
+            {/* Call Settings Trigger */}
             <button
+              type="button"
               onClick={() => {
                 setActiveSettingsTab("menu");
                 setShowSettingsMenu(true);
               }}
-              className="w-10 h-10 rounded-full bg-white/90 hover:bg-white border border-slate-200/80 shadow-[0_2px_8px_rgba(15,23,42,0.06)] flex items-center justify-center text-slate-700 hover:text-slate-900 active:scale-95 transition-all"
-              title="Call settings"
-              aria-label="Call settings"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                onVideoText
+                  ? "bg-black/60 hover:bg-black/80 border-white/25 text-white backdrop-blur-md"
+                  : isDarkMode
+                    ? "bg-slate-900/70 hover:bg-slate-800 border-white/10 text-slate-200 backdrop-blur-md"
+                    : "bg-white/80 hover:bg-white border-black/10 text-slate-700 backdrop-blur-md shadow-sm"
+              }`}
+              title="Live Call settings"
+              aria-label="Live Call settings"
             >
-              <MoreVertical className="w-5 h-5 text-slate-700" />
+              <Sliders className="w-3.5 h-3.5" />
+              <span className="hidden xs:inline sm:inline">Voice &amp; Language</span>
             </button>
           </div>
+        </div>
 
-          {/* Phone / Speaker Output Selector at Top */}
-          <div className="w-full flex items-center justify-center">
-            <div
-              className="inline-flex items-center p-1 rounded-xl bg-white/90 border border-slate-200/80 shadow-[0_2px_10px_rgba(15,23,42,0.06)] gap-1"
-              role="group"
-              aria-label="Audio output mode"
-            >
-              <button
-                type="button"
-                onClick={() => handleSelectAudioOutputMode("phone")}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all active:scale-95 ${
-                  audioOutputMode === "phone"
-                    ? "bg-blue-600 text-white shadow-sm"
-                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100/80"
-                }`}
-                title="Phone handset audio mode"
-                aria-pressed={audioOutputMode === "phone"}
-              >
-                <Phone className="w-3.5 h-3.5" />
-                <span>Phone</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectAudioOutputMode("speaker")}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all active:scale-95 ${
-                  audioOutputMode === "speaker"
-                    ? "bg-gradient-to-r from-indigo-600 to-pink-600 text-white shadow-sm"
-                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100/80"
-                }`}
-                title="Loudspeaker audio mode"
-                aria-pressed={audioOutputMode === "speaker"}
-              >
-                <Volume2 className="w-3.5 h-3.5" />
-                <span>Speaker</span>
-              </button>
-            </div>
-          </div>
-        </header>
-
-        {/* Camera Permission / Device Error Toast */}
+        {/* Camera Permission / Device Error Banner */}
         {cameraError && (
-          <div className="mt-2 mx-auto px-3 py-1.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium text-center max-w-[320px] shadow-sm">
-            {cameraError}
+          <div className="mt-1.5 px-3.5 py-2 rounded-2xl bg-red-500/90 text-white text-xs font-medium flex items-center gap-2 shadow-lg max-w-md backdrop-blur-md">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="flex-1">{cameraError}</span>
+            <button
+              type="button"
+              onClick={() => setCameraError(null)}
+              className="p-0.5 rounded-full hover:bg-white/20 cursor-pointer"
+              aria-label="Dismiss camera error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
+      </div>
 
-        {/* Floating PiP Camera Viewfinder when enabled */}
-        {isVideoOn && (
+      {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          MIDDLE STAGE:
+          - Conversations Hidden (Default): Prominent centered logo.svg + swirls (hidden when Video is active)
+          - Conversations Shown (Toggled via center logo.svg button): Smooth live chat feed
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
+      <AnimatePresence mode="wait" initial={false}>
+        {showLiveConversations ? (
           <motion.div
-            initial={{ scale: 0.8, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            exit={{ scale: 0.8, opacity: 0 }}
-            className="absolute top-28 right-5 z-40 w-28 h-36 rounded-2xl overflow-hidden border-2 border-pink-400/80 shadow-[0_8px_24px_rgba(236,72,153,0.25)] bg-slate-950"
+            key="live-chat-stage"
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+            className="relative z-10 flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-hidden"
           >
-            <video
-              ref={(el) => {
-                (videoRef as any).current = el;
-                if (el && videoStreamRef.current && el.srcObject !== videoStreamRef.current) {
-                  el.srcObject = videoStreamRef.current;
-                  el.play().then(() => captureVideoFrame()).catch(() => {});
-                }
-              }}
-              autoPlay
-              muted
-              playsInline
-              className={`w-full h-full object-cover ${facingMode === "user" ? "scale-x-[-1]" : ""}`}
-            />
-            <div className="absolute top-1.5 left-1.5 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-sm">
-              <span
-                className={`w-1.5 h-1.5 rounded-full animate-pulse ${
-                  isVideoStreamingActive ? "bg-emerald-400" : "bg-amber-400"
-                }`}
-              />
-              <span className="text-[9px] font-bold tracking-wider text-white uppercase">
-                {isVideoStreamingActive ? "AI Seeing" : "Starting"}
-              </span>
-            </div>
-            <div className="absolute bottom-1 right-1 flex gap-1">
-              <button
-                onClick={handleFlipCamera}
-                className="p-1.5 rounded-full bg-white/80 text-slate-800 hover:bg-white shadow-sm"
-                title="Flip camera"
+            {/* Compact Fixed Live Animated Logo Strip (hidden during active Video mode) */}
+            {!isVideoEnabled && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.92, y: -8 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+                className="shrink-0 flex flex-col items-center justify-center py-1.5 px-4"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </motion.div>
-        )}
-
-
-        {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-            CENTER ADI AI LOGO & LISTENING ANIMATION
-            Concentric rotating glowing rings, breathing pulse, and status
-            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-        <div className="relative flex-1 flex flex-col items-center justify-center my-auto w-full">
-          
-          {/* Logo Container with Concentric Glowing Rings */}
-          <div className="relative flex items-center justify-center">
-
-            {/* Outermost ambient soft glow */}
-            <div
-              className="absolute w-64 h-64 sm:w-72 sm:h-72 rounded-full pointer-events-none blur-3xl transition-opacity duration-700"
-              style={{
-                background: "radial-gradient(circle, rgba(56, 137, 251, 0.22) 0%, rgba(140, 32, 250, 0.16) 45%, rgba(236, 72, 153, 0.18) 70%, transparent 80%)",
-                animation: isHold ? "none" : "adiLiveGlowPulse 4s ease-in-out infinite",
-                opacity: isHold ? 0.2 : 0.65,
-                willChange: "transform, opacity",
-                transform: "translateZ(0)",
-              }}
-            />
-
-            {/* Concentric Thin Outer Guide Ring 1 (Smooth Clockwise Rotation) */}
-            <div
-              className="absolute w-56 h-56 sm:w-64 sm:h-64 rounded-full border border-dashed border-blue-400/25 pointer-events-none"
-              style={{
-                animation: isHold ? "none" : "adiLiveSwirl 28s linear infinite",
-                willChange: "transform",
-                transform: "translateZ(0)",
-              }}
-            />
-
-            {/* Concentric Thin Guide Ring 2 (Counter-Clockwise Rotation) */}
-            <div
-              className="absolute w-50 h-50 sm:w-56 sm:h-56 rounded-full border border-pink-400/20 pointer-events-none"
-              style={{
-                animation: isHold ? "none" : "adiLiveSwirlReverse 22s linear infinite",
-                willChange: "transform",
-                transform: "translateZ(0)",
-              }}
-            />
-
-            {/* Segmented Light Arc 1 (Smooth Clockwise Rotation via GPU) */}
-            <div
-              className="absolute w-48 h-48 sm:w-54 sm:h-54 rounded-full border-2 border-t-blue-400/50 border-r-pink-400/40 border-b-transparent border-l-transparent pointer-events-none"
-              style={{
-                animation: isHold ? "none" : "adiLiveSwirl 16s linear infinite",
-                willChange: "transform",
-                transform: "translateZ(0)",
-              }}
-            />
-
-            {/* Expanding Speech Ripple Ring */}
-            {(isSpeaking || isUserSpeaking) && (
-              <div
-                className="absolute inset-0 rounded-full border-2 border-pink-400/50 pointer-events-none"
-                style={{
-                  animation: "adiLiveRipple 1.8s cubic-bezier(0.1, 0.7, 0.1, 1) infinite",
-                  willChange: "transform, opacity",
-                  transform: "translateZ(0)",
-                }}
-              />
-            )}
-
-            {/* Inner Glowing White Orb Plate */}
-            <div
-              className="relative w-44 h-44 sm:w-48 sm:h-48 rounded-full p-[3px] flex items-center justify-center transition-all duration-300"
-              style={{
-                background: "linear-gradient(135deg, rgba(56, 137, 251, 0.45) 0%, rgba(140, 32, 250, 0.35) 50%, rgba(236, 72, 153, 0.45) 100%)",
-                boxShadow: isSpeaking
-                  ? "0 10px 35px rgba(236, 72, 153, 0.25), 0 4px 16px rgba(56, 137, 251, 0.2)"
-                  : "0 8px 30px rgba(56, 137, 251, 0.15), 0 2px 12px rgba(236, 72, 153, 0.12)",
-              }}
-            >
-              {/* Pure White Core Bed */}
-              <div className="w-full h-full rounded-full bg-white flex items-center justify-center relative overflow-hidden shadow-inner">
-                {/* Subtle soft backdrop radial glow inside white bed */}
-                <div className="absolute inset-0 bg-gradient-to-tr from-blue-50/60 via-purple-50/40 to-pink-50/60 rounded-full pointer-events-none" />
-
-                {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-                    OFFICIAL ADI AI LOGO (Preserving original logo.svg artwork)
-                    Independent GPU rotation and breathing pulse layers
-                    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-                <div
-                  className="relative w-32 h-32 sm:w-36 sm:h-36 flex items-center justify-center select-none"
-                  style={{
-                    animation: isHold
-                      ? "none"
-                      : `adiLiveSwirl ${isThinking ? "5s" : isSpeaking ? "9s" : "18s"} linear infinite`,
-                    willChange: "transform",
-                    transform: "translateZ(0)",
-                  }}
-                >
+                <div className="relative flex items-center justify-center w-20 h-20 sm:w-24 sm:h-24 shrink-0">
+                  {/* Reactive Aura */}
                   <div
-                    className="w-full h-full flex items-center justify-center"
+                    ref={swirlAuraRef}
+                    className="absolute -inset-4 rounded-full pointer-events-none blur-2xl"
                     style={{
-                      animation: isHold ? "none" : "adiLiveBreathe 3.4s ease-in-out infinite",
-                      willChange: "transform",
-                      transform: "translateZ(0)",
+                      background:
+                        "radial-gradient(circle, rgba(30, 58, 138, 0.35) 0%, rgba(59, 130, 246, 0.32) 28%, rgba(147, 51, 234, 0.30) 52%, rgba(236, 72, 153, 0.32) 72%, rgba(254, 240, 138, 0.22) 86%, transparent 96%)",
+                      willChange: "transform, opacity",
                     }}
+                  />
+                  {/* Outer Swirl Ring */}
+                  <div
+                    ref={swirlOuterRef}
+                    className="absolute inset-0 rounded-full pointer-events-none"
+                    style={{
+                      background:
+                        "conic-gradient(from 0deg, #1e3a8a, #3b82f6, #9333ea, #ec4899, #fef08a, transparent 78%)",
+                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px))",
+                      mask: "radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px))",
+                      willChange: "transform, opacity",
+                    }}
+                  />
+                  {/* Inner Counter Swirl */}
+                  <div
+                    ref={swirlInnerRef}
+                    className="absolute inset-1.5 rounded-full pointer-events-none"
+                    style={{
+                      background:
+                        "conic-gradient(from 180deg, transparent 22%, #3b82f6, #9333ea, #ec4899, #fef08a)",
+                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
+                      mask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
+                      willChange: "transform, opacity",
+                    }}
+                  />
+                  {/* Pulse Ring */}
+                  <div
+                    ref={swirlPulseRingRef}
+                    className="absolute -inset-1 rounded-full border border-pink-400/50 pointer-events-none"
+                    style={{ willChange: "transform, opacity" }}
+                  />
+                  {/* Original /logo.svg */}
+                  <div
+                    ref={logoScaleRef}
+                    className={`relative w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center p-2 ${
+                      isDarkMode
+                        ? "bg-slate-950/75 backdrop-blur-md border border-white/10"
+                        : "bg-white/85 backdrop-blur-md border border-white shadow-md"
+                    }`}
+                    style={{ willChange: "transform" }}
                   >
                     <img
                       src="/logo.svg"
-                      alt="Adi AI Logo"
-                      className="w-full h-full object-contain pointer-events-none drop-shadow-[0_4px_16px_rgba(56,137,251,0.2)]"
-                      style={{ transform: "translateZ(0)" }}
+                      alt="Adi AI"
+                      loading="eager"
+                      decoding="sync"
+                      className="w-full h-full object-contain pointer-events-none"
                     />
                   </div>
                 </div>
-              </div>
-            </div>
-          </div>
 
-          {/* Text beneath Logo: "Adi AI" with dark-blue-to-pink gradient text */}
-          <div className="mt-5 mb-1 flex items-center justify-center select-none">
-            <h2
-              className="text-2xl sm:text-[27px] font-extrabold tracking-tight bg-clip-text text-transparent"
-              style={{
-                backgroundImage: "linear-gradient(135deg, #0f2756 0%, #1e3a8a 30%, #7c3aed 65%, #ec4899 100%)",
-              }}
+                <div className="mt-1 flex items-center gap-2 text-center">
+                  <span
+                    className={`text-xs font-semibold tracking-wide ${
+                      isDarkMode ? "text-slate-300" : "text-slate-600"
+                    }`}
+                  >
+                    {getStatusText()}
+                  </span>
+                  {status === "error" && (
+                    <button
+                      type="button"
+                      onClick={() => connectLiveAPI()}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-semibold hover:bg-blue-700 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Retry
+                    </button>
+                  )}
+                </div>
+              </motion.div>
+            )}
+
+            {/* Live Scrollable Chat Conversation Feed with Smooth Entry Animation */}
+            <motion.div
+              ref={chatStageContainerRef}
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.3, delay: 0.03, ease: [0.22, 1, 0.36, 1] }}
+              className={`flex-1 min-h-0 min-w-0 flex flex-col relative overflow-hidden ${
+                onVideoText ? "mx-2 sm:mx-4 rounded-3xl bg-black/55 backdrop-blur-md border border-white/15" : ""
+              }`}
             >
-              Adi AI
-            </h2>
-          </div>
-
-          {/* Animated Status Text: "Listening..." */}
-          <div className="flex items-center justify-center text-center">
-            <motion.p
-              animate={{ opacity: [0.75, 1, 0.75] }}
-              transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-              className="text-[15px] sm:text-base font-medium tracking-wide text-slate-600 flex items-center gap-1"
-            >
-              <span>{getStatusText()}</span>
-            </motion.p>
-          </div>
-        </div>
-
-        {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-            ANIMATED AI VOICE WAVES (Placed Below Logo & Above Control Options)
-            Horizontally centered, 90% screen width, flowing ribbon spectrum
-            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-        <div className="w-full flex items-center justify-center my-1 select-none pointer-events-none">
-          <canvas
-            ref={waveCanvasRef}
-            width={380}
-            height={74}
-            className="w-full max-w-[380px] h-[66px] sm:h-[74px]"
-          />
-        </div>
-
-        {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-            BOTTOM CALL CONTROLS (Floating Capsule Bar with 5 Controls)
-            Order: 1. Spark Icon | 2. Hold | 3. End Call | 4. Mic | 5. Video
-            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-        <div className="relative z-20 w-full flex items-center justify-center pt-1 pb-1">
-          <div
-            className="w-full max-w-[390px] rounded-full px-4 sm:px-5 py-3 flex items-center justify-between transition-all duration-300"
-            style={{
-              background: "rgba(255, 255, 255, 0.88)",
-              backdropFilter: "blur(20px)",
-              WebkitBackdropFilter: "blur(20px)",
-              border: "1px solid rgba(226, 232, 240, 0.85)",
-              boxShadow: "0 14px 42px rgba(15, 23, 42, 0.08), 0 2px 10px rgba(56, 137, 251, 0.06)",
-            }}
+              {hasConversationMessages ? (
+                children
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
+                  <p
+                    className={`text-sm font-medium ${
+                      onVideoText ? "text-white/90" : isDarkMode ? "text-slate-300" : "text-slate-600"
+                    }`}
+                  >
+                    Live conversation is active. Start speaking and messages will appear here.
+                  </p>
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        ) : (
+          <motion.div
+            key="live-orb-stage"
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: -10 }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 py-2 text-center min-h-0 overflow-y-auto overflow-x-hidden"
           >
-            {/* 1. SPARK ICON (Shows Text of AI Response) */}
+            {!isVideoEnabled && (
+              <>
+                {/* Prominent Centered Logo + Multi-Layer Audio-Reactive Swirls */}
+                <div className="relative flex items-center justify-center w-48 h-48 sm:w-64 sm:h-64 shrink-0">
+                  {/* Ambient Gradient Aura */}
+                  <div
+                    ref={swirlAuraRef}
+                    className="absolute -inset-8 rounded-full pointer-events-none blur-3xl"
+                    style={{
+                      background:
+                        "radial-gradient(circle, rgba(30, 58, 138, 0.34) 0%, rgba(59, 130, 246, 0.30) 28%, rgba(147, 51, 234, 0.28) 50%, rgba(236, 72, 153, 0.30) 70%, rgba(254, 240, 138, 0.24) 84%, transparent 95%)",
+                      willChange: "transform, opacity",
+                    }}
+                  />
+
+                  {/* Outer Swirl Gradient Crescent */}
+                  <div
+                    ref={swirlOuterRef}
+                    className="absolute inset-2 rounded-full pointer-events-none"
+                    style={{
+                      background:
+                        "conic-gradient(from 0deg, #1e3a8a 0deg, #2563eb 65deg, #9333ea 145deg, #ec4899 215deg, #fef08a 265deg, transparent 310deg)",
+                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 3px))",
+                      mask: "radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 3px))",
+                      willChange: "transform, opacity",
+                    }}
+                  />
+
+                  {/* Inner Counter-Rotating Swirl Ribbon */}
+                  <div
+                    ref={swirlInnerRef}
+                    className="absolute inset-6 rounded-full pointer-events-none"
+                    style={{
+                      background:
+                        "conic-gradient(from 180deg, transparent 50deg, #2563eb 110deg, #9333ea 185deg, #ec4899 255deg, #fef08a 315deg, transparent 360deg)",
+                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 2px))",
+                      mask: "radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 2px))",
+                      willChange: "transform, opacity",
+                    }}
+                  />
+
+                  {/* Real Audio Pulse Ring */}
+                  <div
+                    ref={swirlPulseRingRef}
+                    className="absolute inset-0 rounded-full border border-purple-400/35 pointer-events-none"
+                    style={{ willChange: "transform, opacity" }}
+                  />
+
+                  {/* Original /logo.svg */}
+                  <div
+                    ref={logoScaleRef}
+                    className={`relative w-32 h-32 sm:w-40 sm:h-40 rounded-full flex items-center justify-center p-4 ${
+                      isDarkMode
+                        ? "bg-slate-950/60 backdrop-blur-md border border-white/10 shadow-[0_12px_40px_rgba(37,99,235,0.22)]"
+                        : "bg-white/75 backdrop-blur-md border border-white/90 shadow-[0_12px_40px_rgba(59,130,246,0.16)]"
+                    }`}
+                    style={{ willChange: "transform" }}
+                  >
+                    <img
+                      src="/logo.svg"
+                      alt="Adi AI"
+                      loading="eager"
+                      decoding="sync"
+                      className="w-full h-full object-contain pointer-events-none drop-shadow-md"
+                    />
+                  </div>
+                </div>
+
+                {/* Live Brand & Real-Time Status */}
+                <h2
+                  className="mt-3 sm:mt-4 text-2xl sm:text-3xl font-extrabold tracking-tight bg-clip-text text-transparent"
+                  style={{
+                    backgroundImage:
+                      "linear-gradient(90deg, #1e3a8a 0%, #2563eb 28%, #9333ea 58%, #ec4899 88%, #f59e0b 100%)",
+                  }}
+                >
+                  Adi Live
+                </h2>
+
+                <p
+                  className={`mt-1 text-sm sm:text-base font-medium tracking-wide ${
+                    isDarkMode ? "text-slate-300" : "text-slate-600"
+                  }`}
+                >
+                  {getStatusText()}
+                </p>
+
+                {/* Subtle Audio-Reactive Ribbon Waveform */}
+                <div className="w-full flex items-center justify-center mt-3 sm:mt-4 pointer-events-none shrink-0">
+                  <canvas
+                    ref={waveCanvasRef}
+                    width={320}
+                    height={48}
+                    className="w-full max-w-[300px] h-11"
+                  />
+                </div>
+              </>
+            )}
+
+            {status === "error" && (
+              <button
+                type="button"
+                onClick={() => startMedia()}
+                className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-md transition-all cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Reconnect Live Call
+              </button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          BOTTOM-MIDDLE CONTROLS WITH CENTERED /logo.svg MEDALLION
+          Video | Hold | [logo.svg] | Mic | End Call
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
+      <div className="relative z-20 shrink-0 w-full px-3 sm:px-4 pt-2 pb-5 sm:pb-6 flex items-center justify-center">
+        <div className="flex items-start justify-center gap-3 sm:gap-7">
+          {/* 1. VIDEO (Camera Toggle) */}
+          <div className="flex flex-col items-center gap-1.5">
             <button
-              onClick={() => setShowTranscriptModal(true)}
-              className="w-12 h-12 rounded-full flex items-center justify-center bg-white hover:bg-slate-50 border border-slate-200/80 shadow-[0_2px_8px_rgba(15,23,42,0.05)] active:scale-95 transition-all group"
-              title="View conversation text"
-              aria-label="View conversation text"
+              type="button"
+              onClick={handleToggleCamera}
+              className={`w-[50px] h-[50px] sm:w-14 sm:h-14 rounded-full border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                isVideoEnabled
+                  ? "bg-pink-500 border-pink-400 text-white shadow-[0_6px_22px_rgba(236,72,153,0.45)]"
+                  : controlGlassClass
+              }`}
+              title={isVideoEnabled ? "Turn off camera" : "Turn on camera"}
+              aria-label={isVideoEnabled ? "Turn off camera" : "Turn on camera"}
+              aria-pressed={isVideoEnabled}
             >
-              <Sparkles
-                className="w-5 h-5 transition-transform group-hover:scale-110"
+              {isVideoEnabled ? <VideoOff className="w-5 h-5 sm:w-6 sm:h-6" /> : <Video className="w-5 h-5 sm:w-6 sm:h-6" />}
+            </button>
+            <span className={`text-xs font-medium ${labelTextClass}`}>Video</span>
+          </div>
+
+          {/* 2. HOLD (Pause / Resume without terminating session) */}
+          <div className="flex flex-col items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleToggleHold}
+              className={`w-[50px] h-[50px] sm:w-14 sm:h-14 rounded-full border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                isCallOnHold
+                  ? "bg-amber-500 border-amber-400 text-white shadow-[0_6px_22px_rgba(245,158,11,0.45)]"
+                  : controlGlassClass
+              }`}
+              title={isCallOnHold ? "Resume call" : "Hold call"}
+              aria-label={isCallOnHold ? "Resume call" : "Hold call"}
+              aria-pressed={isCallOnHold}
+            >
+              {isCallOnHold ? <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-current ml-0.5" /> : <Pause className="w-5 h-5 sm:w-6 sm:h-6" />}
+            </button>
+            <span className={`text-xs font-medium ${labelTextClass}`}>
+              {isCallOnHold ? "Resume" : "Hold"}
+            </span>
+          </div>
+
+          {/* CENTER MEDALLION BUTTON: /logo.svg in the middle of Video, Hold, Mic, End Call — toggles live chat conversations */}
+          <div className="flex flex-col items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowLiveConversations((prev) => !prev)}
+              aria-pressed={showLiveConversations}
+              aria-label={showLiveConversations ? "Hide conversations" : "Show conversations"}
+              title={showLiveConversations ? "Hide conversations" : "Show conversations"}
+              className={`relative w-[50px] h-[50px] sm:w-14 sm:h-14 rounded-full border flex items-center justify-center p-1.5 active:scale-95 transition-all duration-300 cursor-pointer ${
+                isSpeaking || isThinking
+                  ? "scale-105"
+                  : isCallOnHold
+                    ? "opacity-65"
+                    : "scale-100"
+              } ${
+                showLiveConversations
+                  ? "ring-2 ring-blue-500/80 shadow-[0_6px_24px_rgba(59,130,246,0.45)]"
+                  : ""
+              } ${
+                onVideoText
+                  ? "bg-black/60 hover:bg-black/75 border-white/30 backdrop-blur-md shadow-[0_6px_22px_rgba(59,130,246,0.34)]"
+                  : isDarkMode
+                    ? "bg-slate-900/90 hover:bg-slate-800 border-white/15 backdrop-blur-md shadow-[0_6px_22px_rgba(59,130,246,0.28)]"
+                    : "bg-white/95 hover:bg-white border-slate-200/95 backdrop-blur-md shadow-[0_6px_22px_rgba(59,130,246,0.2)]"
+              }`}
+            >
+              <span
+                className={`absolute -inset-[2px] rounded-full pointer-events-none ${
+                  isCallOnHold ? "opacity-30" : isThinking || isSpeaking ? "animate-[spin_2.2s_linear_infinite] opacity-90" : "animate-[spin_7s_linear_infinite] opacity-70"
+                }`}
                 style={{
-                  stroke: "url(#sparkle-gradient)",
-                  fill: "url(#sparkle-gradient)",
-                  fillOpacity: 0.25,
+                  background: "conic-gradient(from 0deg, #2563eb, #9333ea, #ec4899, #fef08a, transparent 70%)",
+                  WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
+                  mask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
                 }}
               />
-              <svg width="0" height="0">
-                <linearGradient id="sparkle-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#3889fb" />
-                  <stop offset="50%" stopColor="#8c20fa" />
-                  <stop offset="100%" stopColor="#ec4899" />
-                </linearGradient>
-              </svg>
+              <img
+                src="/logo.svg"
+                alt="Adi AI"
+                loading="eager"
+                decoding="sync"
+                className="relative z-10 w-full h-full object-contain pointer-events-none select-none"
+              />
             </button>
+            <span className={`text-[11px] font-semibold tracking-tight ${labelTextClass}`}>
+              {showLiveConversations ? "Hide Chat" : "Adi"}
+            </span>
+          </div>
 
-            {/* 2. HOLD BUTTON (Pause/Resume Toggle) */}
+          {/* 3. MICROPHONE (Mute / Unmute independent of Hold) */}
+          <div className="flex flex-col items-center gap-1.5">
             <button
-              onClick={handleToggleHold}
-              className={`w-12 h-12 rounded-full flex items-center justify-center border shadow-[0_2px_8px_rgba(15,23,42,0.05)] active:scale-95 transition-all ${
-                isHold
-                  ? "bg-amber-50 border-amber-300 text-amber-600 shadow-[0_0_16px_rgba(245,158,11,0.25)]"
-                  : "bg-white hover:bg-slate-50 border-slate-200/80 text-slate-700 hover:text-slate-900"
+              type="button"
+              onClick={handleToggleMic}
+              className={`w-[50px] h-[50px] sm:w-14 sm:h-14 rounded-full border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                isMicrophoneMuted
+                  ? "bg-red-500 border-red-400 text-white shadow-[0_6px_22px_rgba(239,68,68,0.4)]"
+                  : controlGlassClass
               }`}
-              title={isHold ? "Resume call" : "Hold call"}
-              aria-label={isHold ? "Resume call" : "Hold call"}
+              title={isMicrophoneMuted ? "Unmute microphone" : "Mute microphone"}
+              aria-label={isMicrophoneMuted ? "Unmute microphone" : "Mute microphone"}
+              aria-pressed={isMicrophoneMuted}
             >
-              {isHold ? (
-                <Play className="w-5 h-5 text-amber-600 fill-amber-600/30 ml-0.5" />
-              ) : (
-                <Pause className="w-5 h-5 text-slate-700 stroke-[2.2]" />
-              )}
+              {isMicrophoneMuted ? <MicOff className="w-5 h-5 sm:w-6 sm:h-6" /> : <Mic className="w-5 h-5 sm:w-6 sm:h-6" />}
             </button>
+            <span className={`text-xs font-medium ${labelTextClass}`}>
+              {isMicrophoneMuted ? "Muted" : "Mic"}
+            </span>
+          </div>
 
-            {/* 3. CALL END BUTTON (Center - Circular Coral-Red) */}
+          {/* 4. END CALL (Coral-Red, exits Live Call and restores normal chat + InputArea) */}
+          <div className="flex flex-col items-center gap-1.5">
             <button
+              type="button"
               onClick={handleEndCall}
-              className="w-14 h-14 sm:w-15 sm:h-15 rounded-full flex items-center justify-center text-white active:scale-95 transition-all shadow-[0_8px_24px_rgba(244,63,94,0.4)] hover:shadow-[0_10px_28px_rgba(244,63,94,0.55)]"
+              className="w-[50px] h-[50px] sm:w-14 sm:h-14 rounded-full flex items-center justify-center text-white active:scale-95 transition-all shadow-[0_8px_24px_rgba(239,68,68,0.45)] hover:shadow-[0_10px_28px_rgba(239,68,68,0.6)] cursor-pointer"
               style={{
-                background: "linear-gradient(135deg, #ff3355 0%, #ef4444 60%, #dc2626 100%)",
+                background: "linear-gradient(135deg, #ff3b5c 0%, #ef4444 60%, #dc2626 100%)",
               }}
               title="End Call"
               aria-label="End Call"
             >
-              <PhoneOff className="w-6 h-6 text-white stroke-[2.4]" />
+              <PhoneOff className="w-5 h-5 sm:w-6 sm:h-6" />
             </button>
-
-            {/* 4. MICROPHONE BUTTON (Mute/Unmute Toggle) */}
-            <button
-              onClick={handleToggleMic}
-              className={`w-12 h-12 rounded-full flex items-center justify-center border shadow-[0_2px_8px_rgba(15,23,42,0.05)] active:scale-95 transition-all ${
-                isMicOn && !isHold
-                  ? "bg-blue-50/80 hover:bg-blue-100/80 border-blue-200/80 text-blue-600"
-                  : "bg-red-50 hover:bg-red-100 border-red-200 text-red-500 shadow-[0_0_12px_rgba(239,68,68,0.2)]"
-              }`}
-              title={isMicOn ? "Mute microphone" : "Unmute microphone"}
-              aria-label={isMicOn ? "Mute microphone" : "Unmute microphone"}
-            >
-              {isMicOn && !isHold ? (
-                <Mic className="w-5 h-5 text-blue-600 stroke-[2.2]" />
-              ) : (
-                <MicOff className="w-5 h-5 text-red-500 stroke-[2.2]" />
-              )}
-            </button>
-
-            {/* 5. VIDEO BUTTON (Camera Toggle) */}
-            <button
-              onClick={handleToggleCamera}
-              className={`w-12 h-12 rounded-full flex items-center justify-center border shadow-[0_2px_8px_rgba(15,23,42,0.05)] active:scale-95 transition-all ${
-                isVideoOn
-                  ? "bg-pink-50 border-pink-300 text-pink-600 shadow-[0_0_14px_rgba(236,72,153,0.25)]"
-                  : "bg-white hover:bg-slate-50 border-slate-200/80 text-slate-700 hover:text-slate-900"
-              }`}
-              title={isVideoOn ? "Turn off camera" : "Turn on camera"}
-              aria-label={isVideoOn ? "Turn off camera" : "Turn on camera"}
-            >
-              <Camera className="w-5 h-5" />
-            </button>
+            <span className={`text-xs font-medium ${labelTextClass}`}>End Call</span>
           </div>
         </div>
       </div>
 
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-          1. THREE-DOT SETTINGS SHEET (Light Theme UI)
-          Options: 1. Language | 2. Thinking Levels | 3. Voices
+          LIVE CALL SETTINGS SHEET (Language, Thinking Levels, Voices, Memories)
           ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       <AnimatePresence>
         {showSettingsMenu && (
@@ -2021,7 +2100,7 @@ function LiveCallComponent({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[120] bg-slate-900/40 backdrop-blur-sm flex items-end sm:items-center justify-center p-3"
+            className="fixed inset-0 z-[120] bg-slate-900/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-3"
             onClick={() => setShowSettingsMenu(false)}
           >
             <motion.div
@@ -2030,13 +2109,16 @@ function LiveCallComponent({
               exit={{ y: 80, scale: 0.95 }}
               transition={{ type: "spring", damping: 25, stiffness: 350 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm rounded-3xl bg-white border border-slate-200 p-5 shadow-[0_20px_50px_rgba(15,23,42,0.18)] text-slate-800 flex flex-col gap-4 max-h-[85vh] overflow-y-auto"
+              className={`w-full max-w-sm rounded-3xl border p-5 shadow-2xl flex flex-col gap-4 max-h-[85vh] overflow-y-auto ${
+                isDarkMode
+                  ? "bg-slate-900 border-white/15 text-slate-100"
+                  : "bg-white border-slate-200 text-slate-800"
+              }`}
             >
-              {/* Header */}
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center justify-between border-b border-current/10 pb-3">
                 <div className="flex items-center gap-2">
-                  <Sliders className="w-4 h-4 text-blue-600" />
-                  <h3 className="text-base font-bold text-slate-900">
+                  <Sliders className="w-4 h-4 text-blue-500" />
+                  <h3 className="text-base font-bold">
                     {activeSettingsTab === "menu" && "Adi Live Settings"}
                     {activeSettingsTab === "language" && "Select Spoken Language"}
                     {activeSettingsTab === "thinking" && "Thinking Levels"}
@@ -2046,95 +2128,102 @@ function LiveCallComponent({
                 <div className="flex items-center gap-1.5">
                   {activeSettingsTab !== "menu" && (
                     <button
+                      type="button"
                       onClick={() => setActiveSettingsTab("menu")}
-                      className="px-2.5 py-1 text-xs font-medium text-blue-600 hover:text-blue-700 bg-blue-50 rounded-lg"
+                      className="px-2.5 py-1 text-xs font-medium text-blue-500 bg-blue-500/10 rounded-lg cursor-pointer"
                     >
                       Back
                     </button>
                   )}
                   <button
+                    type="button"
                     onClick={() => setShowSettingsMenu(false)}
-                    className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-800"
+                    className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
+                      isDarkMode ? "bg-white/10 hover:bg-white/20 text-slate-300" : "bg-slate-100 hover:bg-slate-200 text-slate-600"
+                    }`}
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
               </div>
 
-              {/* TAB: MAIN MENU */}
               {activeSettingsTab === "menu" && (
                 <div className="flex flex-col gap-2.5">
-                  {/* Option 1: Language */}
                   <button
+                    type="button"
                     onClick={() => setActiveSettingsTab("language")}
-                    className="w-full p-3.5 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/70 flex items-center justify-between transition-colors text-left"
+                    className={`w-full p-3.5 rounded-2xl border flex items-center justify-between transition-colors text-left cursor-pointer ${
+                      isDarkMode ? "bg-white/5 hover:bg-white/10 border-white/10" : "bg-slate-50 hover:bg-slate-100 border-slate-200/70"
+                    }`}
                   >
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-blue-100 flex items-center justify-center text-blue-600">
+                      <div className="w-9 h-9 rounded-xl bg-blue-500/15 flex items-center justify-center text-blue-500">
                         <Globe className="w-5 h-5" />
                       </div>
                       <div>
-                        <p className="text-sm font-semibold text-slate-900">1. Language</p>
-                        <p className="text-xs text-slate-500">
+                        <p className="text-sm font-semibold">1. Language</p>
+                        <p className="text-xs opacity-70">
                           {selectedLanguage === "Auto Detect" ? "Auto Detect Language" : selectedLanguage}
                         </p>
                       </div>
                     </div>
-                    <span className="text-xs font-medium text-blue-600 bg-blue-50 px-2 py-1 rounded-md">
+                    <span className="text-xs font-medium text-blue-500 bg-blue-500/10 px-2 py-1 rounded-md">
                       Change
                     </span>
                   </button>
 
-                  {/* Option 2: Thinking Levels */}
                   <button
+                    type="button"
                     onClick={() => setActiveSettingsTab("thinking")}
-                    className="w-full p-3.5 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/70 flex items-center justify-between transition-colors text-left"
+                    className={`w-full p-3.5 rounded-2xl border flex items-center justify-between transition-colors text-left cursor-pointer ${
+                      isDarkMode ? "bg-white/5 hover:bg-white/10 border-white/10" : "bg-slate-50 hover:bg-slate-100 border-slate-200/70"
+                    }`}
                   >
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-purple-100 flex items-center justify-center text-purple-600">
+                      <div className="w-9 h-9 rounded-xl bg-purple-500/15 flex items-center justify-center text-purple-500">
                         <Brain className="w-5 h-5" />
                       </div>
                       <div>
-                        <p className="text-sm font-semibold text-slate-900">2. Thinking Levels</p>
-                        <p className="text-xs text-slate-500">
+                        <p className="text-sm font-semibold">2. Thinking Levels</p>
+                        <p className="text-xs opacity-70">
                           {adiEngine !== "gemini"
-                            ? (thinkingLevel === "standard"
-                                ? "Fast (Adi Astra 2.2 Live)"
-                                : "High (Adi Astra 2.5 Live Extended)")
-                            : (thinkingLevel === "standard"
-                                ? "Fast (Gemini 4.2 Live)"
-                                : "High (Gemini 4.2 Live Extended Deep)")}
+                            ? thinkingLevel === "standard"
+                              ? "Fast (Astra Live)"
+                              : "High (Astra Live Deep)"
+                            : thinkingLevel === "standard"
+                              ? "Fast (Gemini 4.2 Live)"
+                              : "High (Gemini 4.2 Live Extended Deep)"}
                         </p>
                       </div>
                     </div>
-                    <span className="text-xs font-medium text-purple-600 bg-purple-50 px-2 py-1 rounded-md">
+                    <span className="text-xs font-medium text-purple-500 bg-purple-500/10 px-2 py-1 rounded-md">
                       Change
                     </span>
                   </button>
 
-                  {/* Option 3: Voices */}
                   <button
+                    type="button"
                     onClick={() => setActiveSettingsTab("voices")}
-                    className="w-full p-3.5 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/70 flex items-center justify-between transition-colors text-left"
+                    className={`w-full p-3.5 rounded-2xl border flex items-center justify-between transition-colors text-left cursor-pointer ${
+                      isDarkMode ? "bg-white/5 hover:bg-white/10 border-white/10" : "bg-slate-50 hover:bg-slate-100 border-slate-200/70"
+                    }`}
                   >
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-pink-100 flex items-center justify-center text-pink-600">
+                      <div className="w-9 h-9 rounded-xl bg-pink-500/15 flex items-center justify-center text-pink-500">
                         <Volume2 className="w-5 h-5" />
                       </div>
                       <div>
-                        <p className="text-sm font-semibold text-slate-900">3. Voices</p>
-                        <p className="text-xs text-slate-500">
-                          Voice: {selectedVoice}
-                        </p>
+                        <p className="text-sm font-semibold">3. Voices</p>
+                        <p className="text-xs opacity-70">Voice: {selectedVoice}</p>
                       </div>
                     </div>
-                    <span className="text-xs font-medium text-pink-600 bg-pink-50 px-2 py-1 rounded-md">
+                    <span className="text-xs font-medium text-pink-500 bg-pink-500/10 px-2 py-1 rounded-md">
                       Change
                     </span>
                   </button>
 
-                  {/* Option 4: Memories */}
                   <button
+                    type="button"
                     onClick={() => {
                       const next = !memoriesEnabled;
                       setMemoriesEnabled(next);
@@ -2142,284 +2231,178 @@ function LiveCallComponent({
                       try {
                         localStorage.setItem("adi_reference_memories", String(next));
                       } catch {}
-                      if (!isTerminatedRef.current && wsRef.current && hasStarted) {
+                      if (!isTerminatedRef.current && wsRef.current) {
                         connectLiveAPI();
                       }
                     }}
-                    className="w-full p-3.5 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/70 flex items-center justify-between transition-colors text-left"
+                    className={`w-full p-3.5 rounded-2xl border flex items-center justify-between transition-colors text-left cursor-pointer ${
+                      isDarkMode ? "bg-white/5 hover:bg-white/10 border-white/10" : "bg-slate-50 hover:bg-slate-100 border-slate-200/70"
+                    }`}
                   >
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-emerald-100 flex items-center justify-center text-emerald-600">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-500">
                         <Sparkles className="w-5 h-5" />
                       </div>
                       <div>
-                        <p className="text-sm font-semibold text-slate-900">4. Memories</p>
-                        <p className="text-xs text-slate-500">
+                        <p className="text-sm font-semibold">4. Memories</p>
+                        <p className="text-xs opacity-70">
                           {memoriesEnabled ? "Using & saving personal memories" : "Memories disabled in Live Call"}
                         </p>
                       </div>
                     </div>
                     <span
                       className={`text-xs font-semibold px-2.5 py-1 rounded-md ${
-                        memoriesEnabled ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600"
+                        memoriesEnabled ? "bg-emerald-500/20 text-emerald-500" : "bg-slate-500/20 opacity-70"
                       }`}
                     >
                       {memoriesEnabled ? "On" : "Off"}
                     </span>
                   </button>
-
-                  {/* Disconnect Option */}
-                  <button
-                    onClick={() => {
-                      setShowSettingsMenu(false);
-                      handleEndCall();
-                    }}
-                    className="w-full mt-2 py-3 rounded-2xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-xs font-bold flex items-center justify-center gap-2 active:scale-95 transition-all"
-                  >
-                    <PhoneOff className="w-4 h-4" />
-                    <span>Disconnect Call</span>
-                  </button>
                 </div>
               )}
 
-              {/* TAB: 1. LANGUAGE */}
               {activeSettingsTab === "language" && (
                 <div className="flex flex-col gap-3">
-                  {/* Search input */}
                   <div className="relative">
-                    <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+                    <Search className="w-4 h-4 absolute left-3 top-2.5 opacity-50" />
                     <input
                       type="text"
                       value={languageSearch}
                       onChange={(e) => setLanguageSearch(e.target.value)}
                       placeholder="Search language..."
-                      className="w-full pl-9 pr-3 py-2 bg-slate-100 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className={`w-full pl-9 pr-3 py-2 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+                        isDarkMode ? "bg-white/10 text-white placeholder-slate-400" : "bg-slate-100 text-slate-800 placeholder-slate-400"
+                      }`}
                     />
                   </div>
-
                   <div className="flex flex-col gap-1.5 max-h-[300px] overflow-y-auto pr-1">
                     {filteredLanguages.map((l) => (
                       <button
+                        type="button"
                         key={l.id}
                         onClick={() => {
                           setSelectedLanguage(l.id);
                           onLanguageChange?.(l.id);
                           setActiveSettingsTab("menu");
                         }}
-                        className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between transition-colors ${
+                        className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                           selectedLanguage === l.id
-                            ? "bg-blue-50 border-blue-400 text-blue-700"
-                            : "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700"
+                            ? "bg-blue-500/15 border-blue-500/50 text-blue-500"
+                            : isDarkMode
+                              ? "bg-white/5 hover:bg-white/10 border-white/10"
+                              : "bg-slate-50 hover:bg-slate-100 border-slate-200"
                         }`}
                       >
                         <div className="flex items-center gap-2">
                           <span>{l.emoji || "🌐"}</span>
                           <span>{l.name}</span>
-                          <span className="text-slate-400 text-[11px]">({l.native})</span>
+                          <span className="opacity-60 text-[11px]">({l.native})</span>
                         </div>
-                        {selectedLanguage === l.id && <Check className="w-4 h-4 text-blue-600" />}
+                        {selectedLanguage === l.id && <Check className="w-4 h-4 text-blue-500" />}
                       </button>
                     ))}
                   </div>
                 </div>
               )}
 
-              {/* TAB: 2. THINKING LEVELS */}
               {activeSettingsTab === "thinking" && (
                 <div className="flex flex-col gap-2.5">
-                  <p className="text-xs text-slate-500 mb-1">
-                    {adiEngine !== "gemini"
-                      ? "Select Live Call reasoning model (powered by Adi Astra 1.0 Voice & combined LLMs):"
-                      : "Select reasoning engine for your Live conversation:"}
-                  </p>
-
-                  {/* Level a: Fast */}
                   <button
+                    type="button"
                     onClick={() => {
                       setThinkingLevel("standard");
+                      onLiveModelModeChange?.("live");
                       setActiveSettingsTab("menu");
                     }}
-                    className={`w-full p-4 rounded-2xl border text-left flex items-start justify-between transition-all ${
+                    className={`w-full p-4 rounded-2xl border text-left flex items-start justify-between transition-all cursor-pointer ${
                       thinkingLevel === "standard"
-                        ? "bg-blue-50 border-blue-400 shadow-sm"
-                        : "bg-slate-50 hover:bg-slate-100 border-slate-200"
+                        ? "bg-blue-500/15 border-blue-500/50"
+                        : isDarkMode
+                          ? "bg-white/5 hover:bg-white/10 border-white/10"
+                          : "bg-slate-50 hover:bg-slate-100 border-slate-200"
                     }`}
                   >
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-bold text-slate-900">a. Fast</span>
+                        <span className="text-sm font-bold">Fast</span>
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-600 text-white">
-                          {adiEngine !== "gemini" ? "Adi Astra 2.2 Live" : "Gemini 4.2 Live"}
+                          {adiEngine !== "gemini" ? "Astra Live" : "Gemini 4.2 Live"}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-600 mt-1">
-                        {adiEngine !== "gemini"
-                          ? "Ultra-low latency duplex voice & live camera replies (adi-astra-2.2-live). Powered by combined LLMs & Adi Astra 1.0 Voice."
-                          : "Ultra-low latency, fluid interruptions, lightning fast conversational replies."}
+                      <p className="text-xs opacity-75 mt-1">
+                        Ultra-low latency duplex voice &amp; live camera replies.
                       </p>
                     </div>
-                    {thinkingLevel === "standard" && <Check className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />}
+                    {thinkingLevel === "standard" && <Check className="w-5 h-5 text-blue-500 shrink-0 mt-0.5" />}
                   </button>
 
-                  {/* Level b: High */}
                   <button
+                    type="button"
                     onClick={() => {
                       setThinkingLevel("extended");
+                      onLiveModelModeChange?.("live_deep");
                       setActiveSettingsTab("menu");
                     }}
-                    className={`w-full p-4 rounded-2xl border text-left flex items-start justify-between transition-all ${
+                    className={`w-full p-4 rounded-2xl border text-left flex items-start justify-between transition-all cursor-pointer ${
                       thinkingLevel === "extended"
-                        ? "bg-purple-50 border-purple-400 shadow-sm"
-                        : "bg-slate-50 hover:bg-slate-100 border-slate-200"
+                        ? "bg-purple-500/15 border-purple-500/50"
+                        : isDarkMode
+                          ? "bg-white/5 hover:bg-white/10 border-white/10"
+                          : "bg-slate-50 hover:bg-slate-100 border-slate-200"
                     }`}
                   >
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-bold text-slate-900">b. High</span>
+                        <span className="text-sm font-bold">High (Extended Thinking)</span>
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-purple-600 to-pink-600 text-white">
-                          {adiEngine !== "gemini" ? "Adi Astra 2.5 Live Extended Thinking" : "Gemini 4.2 Live Extended Deep"}
+                          {adiEngine !== "gemini" ? "Astra Live Deep" : "Gemini 4.2 Live"}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-600 mt-1">
-                        {adiEngine !== "gemini"
-                          ? "Deeper reasoning, STEM & complex analysis in live calls (adi-astra-2.5-live-extended). Powered by combined LLMs & Adi Astra 1.0 Voice."
-                          : "Deep multi-step reasoning, complex STEM / logic thinking during live voice."}
+                      <p className="text-xs opacity-75 mt-1">
+                        Deeper multi-step reasoning for complex STEM &amp; analysis in live calls.
                       </p>
                     </div>
-                    {thinkingLevel === "extended" && <Check className="w-5 h-5 text-purple-600 shrink-0 mt-0.5" />}
+                    {thinkingLevel === "extended" && <Check className="w-5 h-5 text-purple-500 shrink-0 mt-0.5" />}
                   </button>
                 </div>
               )}
 
-              {/* TAB: 3. VOICES */}
               {activeSettingsTab === "voices" && (
                 <div className="flex flex-col gap-2">
-                  <p className="text-xs text-slate-500 mb-1">
-                    Choose the vocal identity for Adi AI:
-                  </p>
-                  <div className="grid grid-cols-1 gap-2">
-                    {SUPPORTED_VOICES.map((v) => (
-                      <button
-                        key={v.id}
-                        onClick={() => {
-                          setSelectedVoice(v.id);
-                          onVoiceChange?.(v.id);
-                          setActiveSettingsTab("menu");
-                        }}
-                        className={`w-full p-3 rounded-2xl border flex items-center justify-between transition-all text-left ${
-                          selectedVoice === v.id
-                            ? "bg-pink-50 border-pink-400 text-pink-900 shadow-sm"
-                            : "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800"
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-bold text-slate-900">{v.name}</span>
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-pink-100 text-pink-700">
-                              {v.personality}
-                            </span>
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700">
-                              {v.gender}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-500 mt-0.5">{v.desc}</p>
+                  {SUPPORTED_VOICES.map((v) => (
+                    <button
+                      type="button"
+                      key={v.id}
+                      onClick={() => {
+                        setSelectedVoice(v.id);
+                        onVoiceChange?.(v.id);
+                        setActiveSettingsTab("menu");
+                      }}
+                      className={`w-full p-3 rounded-2xl border flex items-center justify-between transition-all text-left cursor-pointer ${
+                        selectedVoice === v.id
+                          ? "bg-pink-500/15 border-pink-500/50"
+                          : isDarkMode
+                            ? "bg-white/5 hover:bg-white/10 border-white/10"
+                            : "bg-slate-50 hover:bg-slate-100 border-slate-200"
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-bold">{v.name}</span>
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-pink-500/15 text-pink-500">
+                            {v.personality}
+                          </span>
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-500/15 opacity-80">
+                            {v.gender}
+                          </span>
                         </div>
-                        {selectedVoice === v.id && <Check className="w-5 h-5 text-pink-600" />}
-                      </button>
-                    ))}
-                  </div>
+                        <p className="text-xs opacity-70 mt-0.5">{v.desc}</p>
+                      </div>
+                      {selectedVoice === v.id && <Check className="w-5 h-5 text-pink-500 shrink-0" />}
+                    </button>
+                  ))}
                 </div>
               )}
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-          2. TRANSCRIPT MODAL (Opened via Spark Icon)
-          Shows text of conversation and AI responses
-          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <AnimatePresence>
-        {showTranscriptModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[120] bg-slate-900/40 backdrop-blur-sm flex items-end sm:items-center justify-center p-3"
-            onClick={() => setShowTranscriptModal(false)}
-          >
-            <motion.div
-              initial={{ y: 80, scale: 0.95 }}
-              animate={{ y: 0, scale: 1 }}
-              exit={{ y: 80, scale: 0.95 }}
-              transition={{ type: "spring", damping: 25, stiffness: 350 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md rounded-3xl bg-white border border-slate-200 p-5 shadow-[0_20px_50px_rgba(15,23,42,0.18)] text-slate-800 flex flex-col gap-4 max-h-[80vh]"
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-pink-500" />
-                  <h3 className="text-base font-bold text-slate-900">Live AI Transcript</h3>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={copyTranscriptToClipboard}
-                    className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs flex items-center gap-1"
-                    title="Copy transcript"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>{copiedTranscript ? "Copied!" : "Copy"}</span>
-                  </button>
-                  <button
-                    onClick={() => setShowTranscriptModal(false)}
-                    className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-800"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Conversation turns list */}
-              <div className="flex-1 overflow-y-auto pr-1 flex flex-col gap-3 min-h-[200px]">
-                {transcriptTurns.length === 0 && !currentAiTurn && (
-                  <div className="flex-1 flex flex-col items-center justify-center text-slate-400 py-10">
-                    <FileText className="w-8 h-8 mb-2 opacity-50" />
-                    <p className="text-xs font-medium">No live transcript yet.</p>
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      Speak with Adi AI to see responses in real time.
-                    </p>
-                  </div>
-                )}
-
-                {transcriptTurns.map((turn, idx) => (
-                  <div
-                    key={idx}
-                    className={`p-3 rounded-2xl text-xs ${
-                      turn.role === "user"
-                        ? "bg-blue-50 text-blue-950 border border-blue-100 self-end max-w-[85%]"
-                        : "bg-slate-50 text-slate-900 border border-slate-200/80 self-start max-w-[90%]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="font-bold text-[11px] text-slate-500">
-                        {turn.role === "user" ? "You" : "Adi AI"}
-                      </span>
-                      <span className="text-[10px] text-slate-400">{turn.time}</span>
-                    </div>
-                    <p className="leading-relaxed whitespace-pre-wrap">{turn.text}</p>
-                  </div>
-                ))}
-
-                {/* Streaming Current Turn */}
-                {currentAiTurn && (
-                  <div className="p-3 rounded-2xl text-xs bg-slate-50 border border-purple-200/80 self-start max-w-[90%] animate-pulse">
-                    <div className="flex items-center gap-1.5 mb-1">
-                      <span className="font-bold text-[11px] text-purple-600">Adi AI (Speaking)</span>
-                    </div>
-                    <p className="leading-relaxed whitespace-pre-wrap text-slate-800">{currentAiTurn}</p>
-                  </div>
-                )}
-              </div>
             </motion.div>
           </motion.div>
         )}

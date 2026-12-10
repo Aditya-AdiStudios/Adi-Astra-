@@ -722,5 +722,78 @@ CREATE POLICY "Users can delete own 3d models"
     ON public.adi_3d_models FOR DELETE TO authenticated
     USING (auth.uid()::text = user_id);
 
+-- ============================================================================
+-- 11. ADI AI 3D STUDIO PROJECTS & ASYNC JOBS TABLES
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.adi_3d_projects (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT 'Untitled 3D Project',
+    description TEXT,
+    folder TEXT,
+    active_model_id TEXT,
+    model_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    thumbnail_url TEXT,
+    scene_settings JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
+);
+
+DROP TRIGGER IF EXISTS trigger_adi_3d_projects_updated_at ON public.adi_3d_projects;
+CREATE TRIGGER trigger_adi_3d_projects_updated_at
+    BEFORE UPDATE ON public.adi_3d_projects
+    FOR EACH ROW EXECUTE FUNCTION public.set_current_timestamp_updated_at();
+
+CREATE INDEX IF NOT EXISTS idx_adi_3d_projects_user_updated ON public.adi_3d_projects(user_id, updated_at DESC);
+
+ALTER TABLE public.adi_3d_projects ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can view own 3d projects" ON public.adi_3d_projects;
+CREATE POLICY "Users can view own 3d projects"
+    ON public.adi_3d_projects FOR SELECT TO authenticated
+    USING (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can insert own 3d projects" ON public.adi_3d_projects;
+CREATE POLICY "Users can insert own 3d projects"
+    ON public.adi_3d_projects FOR INSERT TO authenticated
+    WITH CHECK (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can update own 3d projects" ON public.adi_3d_projects;
+CREATE POLICY "Users can update own 3d projects"
+    ON public.adi_3d_projects FOR UPDATE TO authenticated
+    USING (auth.uid()::text = user_id)
+    WITH CHECK (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can delete own 3d projects" ON public.adi_3d_projects;
+CREATE POLICY "Users can delete own 3d projects"
+    ON public.adi_3d_projects FOR DELETE TO authenticated
+    USING (auth.uid()::text = user_id);
+
+CREATE TABLE IF NOT EXISTS public.adi_3d_jobs (
+    job_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    dedup_key TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',
+    provider_requested TEXT NOT NULL DEFAULT 'auto',
+    provider_used TEXT NOT NULL DEFAULT 'astra-procedural',
+    mode TEXT NOT NULL DEFAULT 'text-to-3d',
+    quality TEXT NOT NULL DEFAULT 'high',
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_adi_3d_jobs_user_updated ON public.adi_3d_jobs(user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_adi_3d_jobs_dedup ON public.adi_3d_jobs(user_id, dedup_key, updated_at DESC);
+
+ALTER TABLE public.adi_3d_jobs ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can view own 3d jobs" ON public.adi_3d_jobs;
+CREATE POLICY "Users can view own 3d jobs"
+    ON public.adi_3d_jobs FOR SELECT TO authenticated
+    USING (auth.uid()::text = user_id);
+
+
 
 

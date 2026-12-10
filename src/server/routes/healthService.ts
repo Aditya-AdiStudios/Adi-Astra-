@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { hasGeminiApiKey } from "../core/aiClients.ts";
 import {
   ensureFirebaseAdminInitialized,
   getAuthAdmin,
@@ -45,6 +46,7 @@ export interface FirebaseHealthReport {
 export interface BackendHealthSummary {
   status: "ok" | "degraded" | "error";
   ok: boolean;
+  geminiConfigured: boolean;
   timestamp: string;
   uptimeSec: number;
   runtime: {
@@ -402,6 +404,7 @@ export async function runFullHealthCheck(): Promise<BackendHealthSummary> {
   return {
     status,
     ok: allOk,
+    geminiConfigured: hasGeminiApiKey(),
     timestamp: new Date().toISOString(),
     uptimeSec: Math.round(process.uptime()),
     runtime: {

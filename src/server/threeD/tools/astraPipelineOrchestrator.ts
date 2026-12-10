@@ -111,7 +111,7 @@ export async function runLocalAstraMultiToolPipeline(options: {
     images: options.images,
   });
 
-  // Structural domain check against 11 specialized engineering templates
+  // Structural domain check against 20 specialized object categories
   const templateCheck = enforceObjectTemplateCompliance({
     blueprint: rawBlueprint,
     prompt: options.prompt,
@@ -160,10 +160,11 @@ export async function runLocalAstraMultiToolPipeline(options: {
     if (blenderRes.executedNatively && blenderRes.glbBuffer) {
       const check = validateThreeDBinary(blenderRes.glbBuffer, "glb");
       if (check.valid) {
-        // Still run Semantic 3D Inspector on native Blender GLB before approving export!
+        // Still run Mesh & Semantic 3D Inspector on native Blender GLB before approving export!
         const parsed = parseGlbBufferToGroup(blenderRes.glbBuffer);
         try {
           const tSemStart = Date.now();
+          const blenderMeshReport = inspectProceduralScene(parsed.group, 1, 2);
           const semanticReport = await inspectSemantics3D({
             root: parsed.group,
             prompt: options.prompt,
@@ -173,6 +174,13 @@ export async function runLocalAstraMultiToolPipeline(options: {
             attempt: 1,
           });
           toolsExecuted.push({
+            tool: "astra_mesh_inspector",
+            label: "Astra Mesh Inspector",
+            status: blenderMeshReport.passed ? "completed" : "failed",
+            detail: `${blenderMeshReport.totalMeshes} meshes, ${blenderMeshReport.totalTriangles.toLocaleString()} triangles.`,
+            durationMs: 0,
+          });
+          toolsExecuted.push({
             tool: "astra_semantic_3d_inspector",
             label: "Astra Semantic 3D Inspector",
             status: semanticReport.passed ? "completed" : "failed",
@@ -180,7 +188,7 @@ export async function runLocalAstraMultiToolPipeline(options: {
             durationMs: Date.now() - tSemStart,
           });
 
-          if (semanticReport.passed) {
+          if (semanticReport.passed && blenderMeshReport.nanVertices === 0) {
             toolsExecuted.push({
               tool: "astra_export_studio",
               label: "Astra Export Studio",
@@ -201,19 +209,19 @@ export async function runLocalAstraMultiToolPipeline(options: {
               blenderExecutedNatively: true,
               textureGenerationMode: "procedural-pbr",
               exportFormatsReady: ["glb", "gltf", "obj", "stl"],
-              inspectionPassed: true,
+              inspectionPassed: blenderMeshReport.passed,
               semanticValidationPassed: true,
               semanticScore: semanticReport.score,
-              componentCount: workingBlueprint.components.length,
+              componentCount: blenderMeshReport.totalMeshes || workingBlueprint.components.length,
             };
 
             return {
               glbBuffer: blenderRes.glbBuffer,
-              vertexCount: check.vertexCount,
+              vertexCount: check.vertexCount || blenderMeshReport.totalVertices,
               title: workingBlueprint.title,
               enhancedPrompt: options.spec?.canonicalPrompt || workingBlueprint.summary || options.prompt,
               blueprint: workingBlueprint,
-              inspectionReport: null,
+              inspectionReport: blenderMeshReport,
               semanticValidation: semanticReport,
               telemetry,
               blenderScript,

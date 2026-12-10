@@ -1,43 +1,239 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import crypto from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 // @ts-ignore
 import { init as initPuter } from "@heyputer/puter.js/src/init.cjs";
 
-let aiClient: GoogleGenAI | null = null;
-export function getAI(): GoogleGenAI {
-  if (!aiClient) {
-    const key =
-      process.env.ADI_GEMINI_API_KEY ||
-      process.env.GEMINI_API_KEY ||
-      process.env.GOOGLE_API_KEY;
-    aiClient = new GoogleGenAI({
-      ...(key ? { apiKey: key } : {}),
-      apiVersion: "v1beta",
-      httpOptions: {
-        apiVersion: "v1beta",
-        headers: { "User-Agent": "aistudio-build" },
-      },
-    });
+export const MAX_USER_GEMINI_KEYS = 3;
+
+const geminiKeyContextStorage = new AsyncLocalStorage<string[]>();
+
+export function normalizeGeminiKeysList(raw: unknown, maxKeys = MAX_USER_GEMINI_KEYS): string[] {
+  let items: unknown[] = [];
+  if (Array.isArray(raw)) {
+    items = raw;
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) items = parsed;
+      } catch {
+        items = trimmed.split(/[\r\n,;]+/);
+      }
+    } else {
+      items = trimmed.split(/[\r\n,;]+/);
+    }
+  } else {
+    return [];
   }
-  return aiClient;
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim();
+    if (!cleaned || cleaned === "MY_GEMINI_API_KEY" || cleaned.length < 10) continue;
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= maxKeys) break;
+  }
+  return out;
 }
 
-const liveAiClients: Record<string, GoogleGenAI> = {};
-export function getLiveAI(apiVersion: "v1beta" | "v1alpha" = "v1beta"): GoogleGenAI {
-  if (!liveAiClients[apiVersion]) {
-    const key =
-      process.env.ADI_GEMINI_API_KEY ||
-      process.env.GEMINI_API_KEY ||
-      process.env.GOOGLE_API_KEY;
-    liveAiClients[apiVersion] = new GoogleGenAI({
-      ...(key ? { apiKey: key } : {}),
-      apiVersion,
-      httpOptions: {
-        apiVersion,
-        headers: { "User-Agent": "aistudio-build" },
-      },
+export function runWithGeminiKeyContext<T>(keys: string[], fn: () => T): T {
+  const normalized = normalizeGeminiKeysList(keys);
+  return geminiKeyContextStorage.run(normalized, fn);
+}
+
+export function getContextUserGeminiKeys(): string[] {
+  return geminiKeyContextStorage.getStore() || [];
+}
+
+export function extractUserGeminiApiKeysFromRequest(req?: any): string[] {
+  if (!req) return [];
+  const headerKeys = req.headers?.["x-gemini-api-keys"];
+  const singleHeaderKey = req.headers?.["x-gemini-api-key"];
+  const bodyKeys = req.body?.geminiApiKeys;
+  const bodySingle = req.body?.geminiApiKey;
+
+  const combined = [
+    ...normalizeGeminiKeysList(headerKeys),
+    ...normalizeGeminiKeysList(singleHeaderKey),
+    ...normalizeGeminiKeysList(bodyKeys),
+    ...normalizeGeminiKeysList(bodySingle),
+  ];
+  return normalizeGeminiKeysList(combined);
+}
+
+export interface GeminiKeyEntry {
+  key: string;
+  label: string;
+  tag: string;
+  source: "user" | "env";
+  priority: number;
+}
+
+export function getKeyCacheTag(apiKey: string): string {
+  return crypto.createHash("sha256").update(apiKey).digest("hex").slice(0, 12);
+}
+
+export function resolveGeminiKeyPool(
+  reqOrKeys?: any,
+  options: { includeCodexEnv?: boolean } = {}
+): GeminiKeyEntry[] {
+  let userKeys: string[] = [];
+  if (Array.isArray(reqOrKeys)) {
+    userKeys = normalizeGeminiKeysList(reqOrKeys);
+  } else if (reqOrKeys && typeof reqOrKeys === "object") {
+    userKeys = extractUserGeminiApiKeysFromRequest(reqOrKeys);
+  }
+  if (userKeys.length === 0) {
+    userKeys = getContextUserGeminiKeys();
+  }
+
+  const seen = new Set<string>();
+  const pool: GeminiKeyEntry[] = [];
+
+  userKeys.forEach((k, idx) => {
+    if (seen.has(k)) return;
+    seen.add(k);
+    const label =
+      idx === 0 ? "User Primary Key" : idx === 1 ? "User Fallback #1" : `User Fallback #${idx}`;
+    pool.push({
+      key: k,
+      label,
+      tag: `u_${getKeyCacheTag(k)}`,
+      source: "user",
+      priority: idx,
+    });
+  });
+
+  const envCandidates: Array<{ name: string; value: string | undefined }> = options.includeCodexEnv
+    ? [
+        { name: "CODEX_GEMINI_API_KEY", value: process.env.CODEX_GEMINI_API_KEY },
+        { name: "GEMINI_CODEX_API_KEY", value: process.env.GEMINI_CODEX_API_KEY },
+        { name: "GEMINI_API_KEY_CODEX", value: process.env.GEMINI_API_KEY_CODEX },
+        { name: "ADI_GEMINI_API_KEY", value: process.env.ADI_GEMINI_API_KEY },
+        { name: "GEMINI_API_KEY", value: process.env.GEMINI_API_KEY },
+        { name: "GOOGLE_API_KEY", value: process.env.GOOGLE_API_KEY },
+      ]
+    : [
+        { name: "ADI_GEMINI_API_KEY", value: process.env.ADI_GEMINI_API_KEY },
+        { name: "GEMINI_API_KEY", value: process.env.GEMINI_API_KEY },
+        { name: "GOOGLE_API_KEY", value: process.env.GOOGLE_API_KEY },
+      ];
+
+  for (const envItem of envCandidates) {
+    const trimmed = String(envItem.value || "").trim();
+    if (!trimmed || trimmed === "MY_GEMINI_API_KEY" || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    pool.push({
+      key: trimmed,
+      label: `Env (${envItem.name})`,
+      tag: `e_${getKeyCacheTag(trimmed)}`,
+      source: "env",
+      priority: pool.length,
     });
   }
-  return liveAiClients[apiVersion];
+
+  return pool;
+}
+
+export function getPreferredGeminiApiKey(
+  reqOrKeys?: any,
+  options: { includeCodexEnv?: boolean } = {}
+): string {
+  const pool = resolveGeminiKeyPool(reqOrKeys, options);
+  return pool[0]?.key || "";
+}
+
+export function hasGeminiApiKey(reqOrKeys?: any): boolean {
+  return resolveGeminiKeyPool(reqOrKeys).length > 0;
+}
+
+export function isInvalidApiKeyError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || "");
+  return (
+    /API_KEY_INVALID|API key not valid|API key expired|invalid api key|unregistered callers/i.test(msg) ||
+    ((/PERMISSION_DENIED|\b403\b|\b400\b|\b401\b/i.test(msg)) && /api[\s_-]?key/i.test(msg))
+  );
+}
+
+export function isKeyFailoverWorthyError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || "");
+  return (
+    isInvalidApiKeyError(err) ||
+    /\b429\b|\b503\b|\b403\b|\b401\b|RESOURCE_EXHAUSTED|UNAVAILABLE|PERMISSION_DENIED|UNAUTHENTICATED|quota|rate[\s_-]?limit|high demand|overloaded|spike|timeout|timed out|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+      msg
+    )
+  );
+}
+
+const aiClientsByKey = new Map<string, GoogleGenAI>();
+export function getAIForKey(apiKey: string): GoogleGenAI {
+  const cleaned = String(apiKey || "").trim();
+  const tag = cleaned ? getKeyCacheTag(cleaned) : "default";
+  const existing = aiClientsByKey.get(tag);
+  if (existing) return existing;
+
+  if (aiClientsByKey.size > 64) {
+    const oldest = aiClientsByKey.keys().next().value;
+    if (oldest) aiClientsByKey.delete(oldest);
+  }
+
+  const client = new GoogleGenAI({
+    ...(cleaned ? { apiKey: cleaned } : {}),
+    apiVersion: "v1beta",
+    httpOptions: {
+      apiVersion: "v1beta",
+      headers: { "User-Agent": "aistudio-build" },
+    },
+  });
+  aiClientsByKey.set(tag, client);
+  return client;
+}
+
+export function getAI(reqOrKeys?: any): GoogleGenAI {
+  const preferredKey = getPreferredGeminiApiKey(reqOrKeys);
+  return getAIForKey(preferredKey);
+}
+
+const liveAiClientsByKey = new Map<string, GoogleGenAI>();
+export function getLiveAIForKey(
+  apiKey: string,
+  apiVersion: "v1beta" | "v1alpha" = "v1beta"
+): GoogleGenAI {
+  const cleaned = String(apiKey || "").trim();
+  const cacheKey = `${apiVersion}:${cleaned ? getKeyCacheTag(cleaned) : "default"}`;
+  const existing = liveAiClientsByKey.get(cacheKey);
+  if (existing) return existing;
+
+  if (liveAiClientsByKey.size > 64) {
+    const oldest = liveAiClientsByKey.keys().next().value;
+    if (oldest) liveAiClientsByKey.delete(oldest);
+  }
+
+  const client = new GoogleGenAI({
+    ...(cleaned ? { apiKey: cleaned } : {}),
+    apiVersion,
+    httpOptions: {
+      apiVersion,
+      headers: { "User-Agent": "aistudio-build" },
+    },
+  });
+  liveAiClientsByKey.set(cacheKey, client);
+  return client;
+}
+
+export function getLiveAI(
+  apiVersion: "v1beta" | "v1alpha" = "v1beta",
+  reqOrKeys?: any
+): GoogleGenAI {
+  const preferredKey = getPreferredGeminiApiKey(reqOrKeys);
+  return getLiveAIForKey(preferredKey, apiVersion);
 }
 
 export const adiAstraRuntimeAvailability = new Map<
@@ -47,37 +243,44 @@ export const adiAstraRuntimeAvailability = new Map<
 
 const exhaustedModelsCache = new Map<string, number>();
 
-export function isModelExhausted(modelName: string): boolean {
-  const expiry = exhaustedModelsCache.get(modelName);
+function getCooldownCacheKey(modelName: string, keyTag = "global"): string {
+  return `${keyTag}::${modelName}`;
+}
+
+export function isModelExhausted(modelName: string, keyTag = "global"): boolean {
+  const cacheKey = getCooldownCacheKey(modelName, keyTag);
+  const expiry = exhaustedModelsCache.get(cacheKey);
   if (!expiry) return false;
   if (Date.now() > expiry) {
-    exhaustedModelsCache.delete(modelName);
+    exhaustedModelsCache.delete(cacheKey);
     return false;
   }
   return true;
 }
 
-export function markModelExhausted(modelName: string, durationMs = 300000) {
-  exhaustedModelsCache.set(modelName, Date.now() + durationMs);
+export function markModelExhausted(modelName: string, durationMs = 300000, keyTag = "global") {
+  exhaustedModelsCache.set(getCooldownCacheKey(modelName, keyTag), Date.now() + durationMs);
 }
 
-export function markModelCooldownFromError(modelName: string, err: unknown): void {
+export function markModelCooldownFromError(modelName: string, err: unknown, keyTag = "global"): void {
   const msg = String((err as any)?.message || err || "");
   if (
     msg.includes("PerDay") ||
     msg.includes("GenerateRequestsPerDay") ||
     msg.includes("GenerateContentRequestsPerDay")
   ) {
-    markModelExhausted(modelName, 60 * 60 * 1000);
+    markModelExhausted(modelName, 60 * 60 * 1000, keyTag);
   } else if (msg.includes("429") || msg.includes("quota") || msg.includes("RESOURCE_EXHAUSTED")) {
-    markModelExhausted(modelName, 5 * 60 * 1000);
+    markModelExhausted(modelName, 5 * 60 * 1000, keyTag);
   } else if (
     msg.includes("503") ||
     msg.includes("UNAVAILABLE") ||
     msg.includes("high demand") ||
     msg.includes("timeout")
   ) {
-    markModelExhausted(modelName, 60 * 1000);
+    markModelExhausted(modelName, 60 * 1000, keyTag);
+  } else if (msg.includes("404") || msg.includes("NOT_FOUND") || msg.toLowerCase().includes("not found")) {
+    markModelExhausted(modelName, 10 * 60 * 1000, keyTag);
   }
 }
 
@@ -243,6 +446,14 @@ export function sanitizePromptForImage(raw: string, maxLen = 1400): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLen);
+}
+
+export async function loadInitPuter() {
+  return initPuter;
+}
+
+export async function createPuterClient(token?: string) {
+  return initPuter(typeof token === "string" ? token : "");
 }
 
 export { initPuter };

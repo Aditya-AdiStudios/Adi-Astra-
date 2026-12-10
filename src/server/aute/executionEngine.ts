@@ -6,6 +6,10 @@ import type {
   AuteToolHandlerResult,
   AuteToolResult,
 } from "../../types/aute.ts";
+import {
+  getCachedIdempotentToolResult,
+  storeIdempotentToolResult,
+} from "../amai/runStore.ts";
 import { AuteActivityTracker } from "./activityTracker.ts";
 import { recordAuteAuditEvent } from "./auditLogger.ts";
 import { toolErrorRecovery } from "./errorRecovery.ts";
@@ -19,12 +23,30 @@ function inferRunningLabel(tool: AuteToolDefinition): AuteTimelineStateLabel {
   if (tool.id === "open_webpage" || tool.id === "extract_page_info") return "Opening website";
   if (tool.id === "deep_research") return "Searching sources";
   if (tool.category === "workspace") {
-    return tool.name.includes("read") || tool.name.includes("list") ? "Reading files" : "Running command";
+    return tool.name.includes("read") || tool.name.includes("list") || tool.name.includes("search")
+      ? "Reading files"
+      : "Running command";
   }
   if (tool.sourceType === "plugin" || tool.sourceType === "mcp" || tool.sourceType === "browser") {
     return "Executing plugin";
   }
   return "Processing results";
+}
+
+function summarizeArgsForTrace(args: Record<string, any>): Record<string, any> {
+  const redacted = redactSensitiveData(args || {});
+  if (!redacted || typeof redacted !== "object") return {};
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(redacted)) {
+    if (typeof v === "string" && v.length > 260) {
+      out[k] = `${v.slice(0, 260)}... [${v.length} chars]`;
+    } else if (Array.isArray(v) && v.length > 15) {
+      out[k] = [...v.slice(0, 15), `... (+${v.length - 15} more)`];
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 async function runWithTimeout<T>(
@@ -79,12 +101,14 @@ export class ToolExecutionEngine {
     args: Record<string, any>;
     ctx: AuteToolContext;
     confirmationToken?: string;
+    idempotencyKey?: string;
     callId?: string;
     tracker?: AuteActivityTracker;
   }): Promise<AuteToolResult> {
     const startedAt = Date.now();
     const callId = params.callId || `call_${crypto.randomBytes(6).toString("hex")}`;
     const tool = this.registry.get(params.toolNameOrId, params.ctx.isAuthenticated ? params.ctx.userId : undefined);
+    const effectiveIdempotencyKey = params.idempotencyKey || params.ctx.idempotencyKey;
 
     if (!tool) {
       const completedAt = Date.now();
@@ -93,6 +117,7 @@ export class ToolExecutionEngine {
         toolId: params.toolNameOrId,
         toolName: params.toolNameOrId,
         success: false,
+        handlerExecuted: false,
         error: `Unknown tool "${params.toolNameOrId}".`,
         errorCode: "TOOL_NOT_FOUND",
         durationMs: Math.max(1, completedAt - startedAt),
@@ -102,8 +127,28 @@ export class ToolExecutionEngine {
       };
     }
 
+    const argsSummary = summarizeArgsForTrace(params.args || {});
     const traceId = `exec_${callId}`;
     const runningLabel = inferRunningLabel(tool);
+
+    if (params.ctx.signal?.aborted) {
+      const completedAt = Date.now();
+      return {
+        callId,
+        toolId: tool.id,
+        toolName: tool.name,
+        success: false,
+        handlerExecuted: false,
+        argsSummary,
+        error: "Execution aborted by user.",
+        errorCode: "CANCELLED",
+        durationMs: Math.max(1, completedAt - startedAt),
+        attempts: 0,
+        startedAt,
+        completedAt,
+      };
+    }
+
     params.tracker?.start({
       id: traceId,
       stateLabel: runningLabel,
@@ -112,21 +157,21 @@ export class ToolExecutionEngine {
       toolId: tool.id,
       toolName: tool.name,
       attempt: 1,
-      details: { args: redactSensitiveData(params.args || {}) },
+      details: { args: argsSummary },
     });
 
     // 1. Validate input schema
     const validation = validateJsonSchema(params.args || {}, tool.inputSchema, "args");
     if (!validation.valid) {
       const errMsg = `Invalid input arguments for "${tool.displayName}": ${validation.errors.join("; ")}`;
-      params.tracker?.fail(traceId, errMsg);
+      params.tracker?.fail(traceId, errMsg, { details: { args: argsSummary, errorCode: "INPUT_VALIDATION_FAILED" } });
       recordAuteAuditEvent({
         userId: params.ctx.userId,
         toolId: tool.id,
         toolName: tool.name,
         sourceType: tool.sourceType,
         status: "failed",
-        argsSummary: params.args,
+        argsSummary,
         error: errMsg,
       });
       const completedAt = Date.now();
@@ -135,6 +180,8 @@ export class ToolExecutionEngine {
         toolId: tool.id,
         toolName: tool.name,
         success: false,
+        handlerExecuted: false,
+        argsSummary,
         error: errMsg,
         errorCode: "INPUT_VALIDATION_FAILED",
         durationMs: Math.max(1, completedAt - startedAt),
@@ -145,19 +192,21 @@ export class ToolExecutionEngine {
     }
 
     const sanitizedArgs = validation.sanitized;
+    const cleanArgsSummary = summarizeArgsForTrace(sanitizedArgs);
 
     // 2. Check availability (runtime / credentials)
     const availability = await this.registry.resolveAvailability(tool, params.ctx);
     if (availability.status === "unavailable" || availability.status === "requires_auth") {
       const errMsg = availability.reason || `${tool.displayName} is ${availability.status}.`;
-      params.tracker?.fail(traceId, errMsg);
+      const errorCode = availability.status === "requires_auth" ? "AUTH_REQUIRED" : "TOOL_UNAVAILABLE";
+      params.tracker?.fail(traceId, errMsg, { details: { args: cleanArgsSummary, errorCode } });
       recordAuteAuditEvent({
         userId: params.ctx.userId,
         toolId: tool.id,
         toolName: tool.name,
         sourceType: tool.sourceType,
         status: "denied",
-        argsSummary: sanitizedArgs,
+        argsSummary: cleanArgsSummary,
         error: errMsg,
       });
       const completedAt = Date.now();
@@ -166,8 +215,10 @@ export class ToolExecutionEngine {
         toolId: tool.id,
         toolName: tool.name,
         success: false,
+        handlerExecuted: false,
+        argsSummary: cleanArgsSummary,
         error: errMsg,
-        errorCode: availability.status === "requires_auth" ? "AUTH_REQUIRED" : "TOOL_UNAVAILABLE",
+        errorCode,
         durationMs: Math.max(1, completedAt - startedAt),
         attempts: 0,
         startedAt,
@@ -184,14 +235,22 @@ export class ToolExecutionEngine {
     );
 
     if (!perm.allowed) {
-      params.tracker?.fail(traceId, perm.reason || "Permission denied.");
+      if (perm.requiresConfirmation) {
+        params.tracker?.requireApproval(traceId, perm.reason || "Explicit user approval required.", {
+          details: { args: cleanArgsSummary, confirmationToken: perm.confirmationToken },
+        });
+      } else {
+        params.tracker?.fail(traceId, perm.reason || "Permission denied.", {
+          details: { args: cleanArgsSummary, errorCode: "PERMISSION_DENIED" },
+        });
+      }
       recordAuteAuditEvent({
         userId: params.ctx.userId,
         toolId: tool.id,
         toolName: tool.name,
         sourceType: tool.sourceType,
         status: perm.requiresConfirmation ? "confirmation_required" : "denied",
-        argsSummary: sanitizedArgs,
+        argsSummary: cleanArgsSummary,
         error: perm.reason,
       });
       const completedAt = Date.now();
@@ -200,6 +259,8 @@ export class ToolExecutionEngine {
         toolId: tool.id,
         toolName: tool.name,
         success: false,
+        handlerExecuted: false,
+        argsSummary: cleanArgsSummary,
         error: perm.reason || "Permission denied.",
         errorCode: perm.requiresConfirmation ? "CONFIRMATION_REQUIRED" : "PERMISSION_DENIED",
         requiresConfirmation: perm.requiresConfirmation,
@@ -211,6 +272,27 @@ export class ToolExecutionEngine {
       };
     }
 
+    // 3.5 Deduplicate non-read-only side effects when idempotencyKey is supplied
+    if (!tool.isReadOnly && effectiveIdempotencyKey) {
+      const replayed = await getCachedIdempotentToolResult(
+        params.ctx.userId,
+        effectiveIdempotencyKey,
+        tool.id,
+        sanitizedArgs
+      );
+      if (replayed) {
+        params.tracker?.complete(traceId, {
+          resultSummary: "Reused verified idempotent result (skipped duplicate side-effect).",
+          details: { idempotentReplay: true, args: cleanArgsSummary },
+        });
+        return {
+          ...replayed,
+          callId,
+          idempotentReplay: true,
+        };
+      }
+    }
+
     // 4. Execute with real handler, timeout enforcement, and bounded retry policy
     const maxAttempts = 1 + Math.max(0, tool.retryPolicy?.maxRetries ?? 0);
     let lastHandlerResult: AuteToolHandlerResult = {
@@ -220,6 +302,15 @@ export class ToolExecutionEngine {
     let attemptsMade = 0;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (params.ctx.signal?.aborted) {
+        lastHandlerResult = {
+          success: false,
+          error: "Execution aborted by user.",
+          errorCode: "CANCELLED",
+        };
+        break;
+      }
+
       attemptsMade = attempt;
       if (attempt > 1) {
         params.tracker?.start({
@@ -247,6 +338,7 @@ export class ToolExecutionEngine {
 
         const errStr = res.error || "Unknown tool failure";
         const canRetry =
+          !res.requiresConfirmation &&
           attempt < maxAttempts &&
           toolErrorRecovery.isTransientError(errStr, tool.retryPolicy, res.retryable);
 
@@ -258,12 +350,14 @@ export class ToolExecutionEngine {
         await toolErrorRecovery.waitWithAbort(delayMs, params.ctx.signal);
       } catch (err: any) {
         const errStr = err?.message || String(err);
+        const isAborted = Boolean(params.ctx.signal?.aborted) || errStr.includes("aborted");
         lastHandlerResult = {
           success: false,
           error: errStr,
-          errorCode: errStr.includes("timed out") ? "TIMEOUT" : "RUNTIME_ERROR",
+          errorCode: isAborted ? "CANCELLED" : errStr.includes("timed out") ? "TIMEOUT" : "RUNTIME_ERROR",
         };
         const canRetry =
+          !isAborted &&
           attempt < maxAttempts &&
           toolErrorRecovery.isTransientError(errStr, tool.retryPolicy);
 
@@ -278,7 +372,7 @@ export class ToolExecutionEngine {
           lastHandlerResult = {
             success: false,
             error: abortErr?.message || "Execution aborted.",
-            errorCode: "ABORTED",
+            errorCode: "CANCELLED",
           };
           break;
         }
@@ -293,12 +387,27 @@ export class ToolExecutionEngine {
       startedAt,
       completedAt,
       attempts: attemptsMade,
+      confirmationToken: lastHandlerResult.requiresConfirmation
+        ? perm.confirmationToken
+        : undefined,
+      handlerExecuted: attemptsMade > 0,
+      argsSummary: cleanArgsSummary,
     });
 
     if (processed.success) {
+      if (!tool.isReadOnly && effectiveIdempotencyKey) {
+        await storeIdempotentToolResult(
+          params.ctx.userId,
+          effectiveIdempotencyKey,
+          tool.id,
+          sanitizedArgs,
+          processed
+        );
+      }
       params.tracker?.complete(traceId, {
         details: {
           attempts: attemptsMade,
+          args: cleanArgsSummary,
           sourcesCount: processed.sources?.length || 0,
           artifactsCount: processed.artifacts?.length || 0,
         },
@@ -310,10 +419,12 @@ export class ToolExecutionEngine {
         sourceType: tool.sourceType,
         status: "succeeded",
         durationMs: processed.durationMs,
-        argsSummary: sanitizedArgs,
+        argsSummary: cleanArgsSummary,
       });
-    } else {
-      params.tracker?.fail(traceId, processed.error || "Execution failed.");
+    } else if (processed.errorCode === "CANCELLED") {
+      params.tracker?.cancel(traceId, processed.error || "Execution cancelled by user.", {
+        details: { attempts: attemptsMade, args: cleanArgsSummary },
+      });
       recordAuteAuditEvent({
         userId: params.ctx.userId,
         toolId: tool.id,
@@ -321,7 +432,35 @@ export class ToolExecutionEngine {
         sourceType: tool.sourceType,
         status: "failed",
         durationMs: processed.durationMs,
-        argsSummary: sanitizedArgs,
+        argsSummary: cleanArgsSummary,
+        error: processed.error,
+      });
+    } else if (processed.requiresConfirmation) {
+      params.tracker?.requireApproval(traceId, processed.error || "Approval required.", {
+        details: { attempts: attemptsMade, args: cleanArgsSummary },
+      });
+      recordAuteAuditEvent({
+        userId: params.ctx.userId,
+        toolId: tool.id,
+        toolName: tool.name,
+        sourceType: tool.sourceType,
+        status: "confirmation_required",
+        durationMs: processed.durationMs,
+        argsSummary: cleanArgsSummary,
+        error: processed.error,
+      });
+    } else {
+      params.tracker?.fail(traceId, processed.error || "Execution failed.", {
+        details: { attempts: attemptsMade, args: cleanArgsSummary, errorCode: processed.errorCode },
+      });
+      recordAuteAuditEvent({
+        userId: params.ctx.userId,
+        toolId: tool.id,
+        toolName: tool.name,
+        sourceType: tool.sourceType,
+        status: "failed",
+        durationMs: processed.durationMs,
+        argsSummary: cleanArgsSummary,
         error: processed.error,
       });
     }

@@ -432,58 +432,40 @@ export function createCreativeRoutes(): Router {
 
   router.post("/api/3d/tripo/generate", async (req, res) => {
     try {
-      const { prompt } = req.body;
-      const apiKey = process.env.TRIPO_API_KEY;
-      if (!apiKey) return res.status(401).json({ error: "Missing TRIPO_API_KEY" });
-
-      const response = await fetch("https://openapi.tripo3d.ai/v3/generation/text-to-model", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          prompt:
-            prompt +
-            ", detailed geometry, realistic proportions, detailed textures, PBR materials, UVs, high quality",
-          model: "v3.1-20260211",
-          output_format: "glb",
-        }),
+      const { prompt, quality } = req.body;
+      const { getTripoApiKey, submitTripoTask } = await import("../threeD/tripo3DClient.ts");
+      if (!getTripoApiKey()) return res.status(401).json({ error: "Missing TRIPO_API_KEY" });
+      const submitted = await submitTripoTask({
+        mode: "text-to-3d",
+        prompt: `${String(prompt || "").trim()}, detailed geometry, realistic proportions, PBR materials, UVs`,
+        quality: quality || "high",
       });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => "");
-        return res.status(response.status).json({ error: `Tripo error: ${errText}` });
-      }
-
-      const data = await response.json();
-      res.json(data);
+      res.json({ code: 0, data: { task_id: submitted.taskId } });
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      res.status(e?.statusCode || 500).json({ error: e.message });
     }
   });
 
   router.get("/api/3d/tripo/task/:taskId", async (req, res) => {
     try {
       const { taskId } = req.params;
-      const apiKey = process.env.TRIPO_API_KEY;
-      if (!apiKey) return res.status(401).json({ error: "Missing TRIPO_API_KEY" });
-
-      const response = await fetch(`https://openapi.tripo3d.ai/v3/tasks/${taskId}`, {
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
+      const { getTripoApiKey, pollTripoTask } = await import("../threeD/tripo3DClient.ts");
+      if (!getTripoApiKey()) return res.status(401).json({ error: "Missing TRIPO_API_KEY" });
+      const polled = await pollTripoTask(taskId);
+      res.json({
+        code: 0,
+        data: {
+          status: polled.status,
+          progress: polled.progress,
+          error: polled.error,
+          output: {
+            pbr_model: polled.primaryModelUrl,
+            rendered_image: polled.renderedImageUrl,
+          },
         },
       });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => "");
-        return res.status(response.status).json({ error: `Tripo error: ${errText}` });
-      }
-
-      const data = await response.json();
-      res.json(data);
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      res.status(e?.statusCode || 500).json({ error: e.message });
     }
   });
 

@@ -6,9 +6,17 @@ import type {
   ThreeDMultiViewImages,
   ThreeDQualityLevel,
 } from "./types.ts";
-import { inferFormatFromUrlOrContentType } from "./meshValidation.ts";
+import { assertSafeExternalAssetUrl, inferFormatFromUrlOrContentType } from "./meshValidation.ts";
 
-const FAL_QUEUE_BASE = "https://queue.fal.run";
+const DEFAULT_FAL_QUEUE_BASE = "https://queue.fal.run";
+
+function getFalQueueBase(): string {
+  const override = (process.env.ADI_FAL_QUEUE_BASE || "").trim();
+  if (override && process.env.ADI_3D_ALLOW_LOCAL_TEST_URLS === "true") {
+    return assertSafeExternalAssetUrl(override).origin;
+  }
+  return DEFAULT_FAL_QUEUE_BASE;
+}
 
 export interface FalEndpointCandidate {
   endpoint: string;
@@ -357,7 +365,7 @@ export async function submitFal3DJob(options: {
 
   for (const candidate of candidates) {
     try {
-      const response = await fetch(`${FAL_QUEUE_BASE}/${candidate.endpoint}`, {
+      const response = await fetch(`${getFalQueueBase()}/${candidate.endpoint}`, {
         method: "POST",
         headers: {
           Authorization: `Key ${apiKey}`,
@@ -421,6 +429,7 @@ export async function pollFal3DStatus(statusUrl: string): Promise<FalStatusResul
     throw new Error("FAL_KEY is not configured.");
   }
 
+  assertSafeExternalAssetUrl(statusUrl);
   const urlWithLogs = statusUrl.includes("?") ? `${statusUrl}&logs=1` : `${statusUrl}?logs=1`;
   const response = await fetch(urlWithLogs, {
     method: "GET",
@@ -473,6 +482,7 @@ export async function fetchFal3DOutput(responseUrl: string): Promise<FalOutputAs
     throw new Error("FAL_KEY is not configured.");
   }
 
+  assertSafeExternalAssetUrl(responseUrl);
   const response = await fetch(responseUrl, {
     method: "GET",
     headers: {

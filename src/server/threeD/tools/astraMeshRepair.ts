@@ -114,6 +114,18 @@ export function repairProceduralScene(
   let fixesApplied = 0;
 
   // 1. Apply Gemini component adjustments & extra parts if provided
+  const materialByIdOrName = new Map<string, THREE.Material>();
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = (obj as THREE.Mesh).material;
+      const mat = Array.isArray(m) ? m[0] : m;
+      if (mat) {
+        if (mat.name) materialByIdOrName.set(mat.name.toLowerCase(), mat);
+        if (obj.userData?.materialId) materialByIdOrName.set(String(obj.userData.materialId).toLowerCase(), mat);
+      }
+    }
+  });
+
   if (corrections?.adjustments?.length) {
     const adjMap = new Map(corrections.adjustments.map((a) => [a.componentId, a]));
     root.traverse((obj) => {
@@ -126,6 +138,12 @@ export function repairProceduralScene(
       if (Number.isFinite(adj.deltaPosZ)) obj.position.z += Number(adj.deltaPosZ);
       if (Number.isFinite(adj.scaleMultiplier) && Number(adj.scaleMultiplier) > 0.2) {
         obj.scale.multiplyScalar(Math.min(2.5, Number(adj.scaleMultiplier)));
+      }
+      if (adj.materialId && (obj as THREE.Mesh).isMesh) {
+        const matchedMat = materialByIdOrName.get(adj.materialId.toLowerCase());
+        if (matchedMat) {
+          (obj as THREE.Mesh).material = matchedMat;
+        }
       }
       fixesApplied += 1;
     });
@@ -146,10 +164,12 @@ export function repairProceduralScene(
     const matToUse =
       fallbackMat || new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.4, metalness: 0.4 });
 
-    for (const extra of corrections.additionalComponents.slice(0, 6)) {
+    for (const extra of corrections.additionalComponents.slice(0, 8)) {
       if (extra.geometryType === "boolean_cut") continue;
       const geo = buildGeometryForComponent(extra);
-      const mesh = new THREE.Mesh(geo, matToUse);
+      const extraMat =
+        (extra.materialId && materialByIdOrName.get(extra.materialId.toLowerCase())) || matToUse;
+      const mesh = new THREE.Mesh(geo, extraMat);
       mesh.name = extra.name;
       mesh.position.set(...extra.position);
       mesh.rotation.set(
@@ -161,6 +181,9 @@ export function repairProceduralScene(
       mesh.userData.componentId = extra.id;
       mesh.userData.parentId = extra.parentId;
       mesh.userData.semanticRole = extra.semanticRole;
+      mesh.userData.geometryType = extra.geometryType;
+      mesh.userData.groundContact = extra.groundContact;
+      mesh.userData.connectsTo = extra.connectsTo;
       const targetParent = (extra.parentId && componentObjMap.get(extra.parentId)) || root;
       targetParent.add(mesh);
       componentObjMap.set(extra.id, mesh);
@@ -168,7 +191,7 @@ export function repairProceduralScene(
     }
   }
 
-  // 2. Clean degenerate geometry, inverted winding, normals, UVs, materials
+  // 2. Clean degenerate geometry, collapsed scale, inverted winding, normals, UVs, materials
   const fallbackMat = new THREE.MeshStandardMaterial({
     name: "RepairedPBRMaterial",
     color: 0xb0bac5,
@@ -184,6 +207,14 @@ export function repairProceduralScene(
   });
 
   for (const mesh of meshes) {
+    if (mesh.scale.x < 0.05 || mesh.scale.y < 0.05 || mesh.scale.z < 0.05) {
+      mesh.scale.set(
+        Math.max(0.05, Math.abs(mesh.scale.x)),
+        Math.max(0.05, Math.abs(mesh.scale.y)),
+        Math.max(0.05, Math.abs(mesh.scale.z))
+      );
+      fixesApplied += 1;
+    }
     if (!mesh.material) {
       mesh.material = fallbackMat;
       fixesApplied += 1;
@@ -275,7 +306,30 @@ export function repairProceduralScene(
     }
   }
 
-  // 4. Re-ground cleanly at y = 0 by shifting ONLY top-level root.children
+  // 4. Seat elevated groundContact components slightly hovering above ground plane
+  root.updateMatrixWorld(true);
+  const preGroundBox = new THREE.Box3().setFromObject(root);
+  if (!preGroundBox.isEmpty()) {
+    const lowestY = preGroundBox.min.y;
+    for (const mesh of meshes) {
+      if (mesh.userData?.groundContact !== true) continue;
+      const mBox = new THREE.Box3().setFromObject(mesh);
+      const gap = mBox.min.y - lowestY;
+      if (gap > 0.03 && gap < 0.25) {
+        const targetWorldPos = new THREE.Vector3();
+        mesh.getWorldPosition(targetWorldPos);
+        targetWorldPos.y -= gap;
+        if (mesh.parent) {
+          mesh.parent.worldToLocal(targetWorldPos);
+        }
+        mesh.position.copy(targetWorldPos);
+        mesh.updateMatrixWorld(true);
+        fixesApplied += 1;
+      }
+    }
+  }
+
+  // 5. Re-ground cleanly at y = 0 by shifting ONLY top-level root.children
   root.updateMatrixWorld(true);
   const fullBox = new THREE.Box3().setFromObject(root);
   if (!fullBox.isEmpty() && Math.abs(fullBox.min.y) > 0.002) {

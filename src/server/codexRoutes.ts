@@ -15,6 +15,7 @@ import {
 import { codexRuntimeManager } from "./codexRuntimeManager.ts";
 import { buildProjectIndex } from "./codexProjectIndex.ts";
 import { runCodexAgentEngine } from "./codexAgentEngine.ts";
+import { extractUserGeminiApiKeysFromRequest } from "./core/aiClients.ts";
 import { resolveCallerIdentity } from "./security/firebaseAuth.ts";
 
 const PREVIEW_ERROR_BRIDGE_SCRIPT = `
@@ -410,7 +411,6 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
     req.socket?.setTimeout(0);
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
     res.setHeader("X-Codex-Run-Id", runId);
     if (typeof (res as any).flushHeaders === "function") {
@@ -470,6 +470,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
     };
 
     try {
+      const userGeminiKeys = extractUserGeminiApiKeysFromRequest(req);
       const result = await runCodexAgentEngine({
         projectId,
         ownerId,
@@ -483,6 +484,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
         mode: body.mode || "default",
         approvedPlan: body.approvedPlan,
         secrets: body.secrets || {},
+        userGeminiKeys,
         isPublic: Boolean(body.isPublic),
         maxRepairRetries: typeof body.maxRepairRetries === "number" ? body.maxRepairRetries : undefined,
         signal: abortController.signal,
@@ -785,7 +787,6 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
     res.setTimeout(0);
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
     if (typeof (res as any).flushHeaders === "function") {
       (res as any).flushHeaders();

@@ -1,6 +1,653 @@
 {
   "entries": [
     {
+      "id": "aud_377d8214991d70f0",
+      "timestamp": 1796831393947,
+      "userId": "local_df41209d6b418b5ed14baaaf",
+      "toolId": "memory_delete",
+      "toolName": "memory_delete",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 4,
+      "argsSummary": {
+        "memoryId": "mem_5231edbb0a7a"
+      }
+    },
+    {
+      "id": "aud_db2ac0febba882d2",
+      "timestamp": 1796831393942,
+      "userId": "local_df41209d6b418b5ed14baaaf",
+      "toolId": "memory_delete",
+      "toolName": "memory_delete",
+      "sourceType": "builtin",
+      "status": "confirmation_required",
+      "argsSummary": {
+        "memoryId": "mem_5231edbb0a7a"
+      },
+      "error": "Explicit user confirmation is required before running \"Delete Memory\"."
+    },
+    {
+      "id": "aud_fd9e780fabd91cce",
+      "timestamp": 1796831382129,
+      "userId": "local_df41209d6b418b5ed14baaaf",
+      "toolId": "file_generate_document",
+      "toolName": "file_generate_document",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 55,
+      "argsSummary": {
+        "format": "xlsx",
+        "filename": "budget_verify.xlsx",
+        "title": "Budget Verification",
+        "content": "Category,Q1,Q2\nCompute,4200,4800\nStorage,1100,1300",
+        "sheets": [
+          {
+            "name": "Budget",
+            "headers": [
+              "Category",
+              "Q1",
+              "Q2"
+            ],
+            "rows": [
+              [
+                "Compute",
+                "4200",
+                "4800"
+              ],
+              [
+                "Storage",
+                "1100",
+                "1300"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "aud_264eaf7872da9ea7",
+      "timestamp": 1796831364560,
+      "userId": "local_df41209d6b418b5ed14baaaf",
+      "toolId": "file_read_document",
+      "toolName": "file_read_document",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 2037,
+      "argsSummary": {
+        "fileId": "file_4c6c9b82b43d6325"
+      }
+    },
+    {
+      "id": "aud_850685b994dde594",
+      "timestamp": 1796831285283,
+      "userId": "local_ebf1ec5b0fa2565d7eef3c14",
+      "toolId": "memory_delete",
+      "toolName": "memory_delete",
+      "sourceType": "builtin",
+      "status": "confirmation_required",
+      "argsSummary": {
+        "memoryId": "mem_ccef489aac97"
+      },
+      "error": "Explicit user confirmation is required before running \"Delete Memory\"."
+    },
+    {
+      "id": "aud_19958a13498058df",
+      "timestamp": 1796831268260,
+      "userId": "local_ebf1ec5b0fa2565d7eef3c14",
+      "toolId": "memory_delete",
+      "toolName": "memory_delete",
+      "sourceType": "builtin",
+      "status": "confirmation_required",
+      "argsSummary": {
+        "memoryId": "mem_ccef489aac97"
+      },
+      "error": "Explicit user confirmation is required before running \"Delete Memory\"."
+    },
+    {
+      "id": "aud_76570eea2ba44760",
+      "timestamp": 1796831245686,
+      "userId": "local_ebf1ec5b0fa2565d7eef3c14",
+      "toolId": "file_generate_document",
+      "toolName": "file_generate_document",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 58,
+      "argsSummary": {
+        "format": "xlsx",
+        "filename": "budget_verify.xlsx",
+        "title": "Budget Verification",
+        "sheets": [
+          {
+            "name": "Budget",
+            "headers": [
+              "Category",
+              "Q1",
+              "Q2"
+            ],
+            "rows": [
+              [
+                "Compute",
+                "4200",
+                "4800"
+              ],
+              [
+                "Storage",
+                "1100",
+                "1300"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "aud_34fae982b7d039ce",
+      "timestamp": 1796831228599,
+      "userId": "local_ebf1ec5b0fa2565d7eef3c14",
+      "toolId": "file_read_document",
+      "toolName": "file_read_document",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 2114,
+      "argsSummary": {
+        "fileId": "file_4dc3022bf3a89da3"
+      }
+    },
+    {
+      "id": "aud_7e61f26e0104e5ac",
+      "timestamp": 1796831100362,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "open_webpage",
+      "toolName": "open_webpage",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 374,
+      "argsSummary": {
+        "url": "https://blog.rust-lang.org/"
+      }
+    },
+    {
+      "id": "aud_49773300ffc0bcb3",
+      "timestamp": 1796831099221,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "open_webpage",
+      "toolName": "open_webpage",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 481,
+      "argsSummary": {
+        "url": "https://www.rust-lang.org/learn/get-started"
+      }
+    },
+    {
+      "id": "aud_b8ec3b59379be64d",
+      "timestamp": 1796831097272,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 313,
+      "argsSummary": {
+        "query": "site:blog.rust-lang.org \"Announcing Rust 1.\"",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_f20f733d0e625ca3",
+      "timestamp": 1796831096185,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "open_webpage",
+      "toolName": "open_webpage",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 505,
+      "argsSummary": {
+        "url": "https://www.rust-lang.org/"
+      }
+    },
+    {
+      "id": "aud_8e31c1969b2101ba",
+      "timestamp": 1796831094795,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 498,
+      "argsSummary": {
+        "query": "official website of Rust programming language",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_f57ea01932461646",
+      "timestamp": 1796831093548,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 313,
+      "argsSummary": {
+        "query": "site:blog.rust-lang.org \"Announcing Rust\"",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_86001dabcc9cf07b",
+      "timestamp": 1796831092415,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 700,
+      "argsSummary": {
+        "query": "latest Rust programming language release notes site:blog.rust-lang.org",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_a0231053751f98c4",
+      "timestamp": 1796831075119,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "failed",
+      "argsSummary": {
+        "queries": [
+          "latest Rust programming language release notes site:blog.rust-lang.org",
+          "Rust release notes official site"
+        ]
+      },
+      "error": "Invalid input arguments for \"Advanced Web Search\": args.query is required"
+    },
+    {
+      "id": "aud_b355c3ac6fb92f49",
+      "timestamp": 1796831069794,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "code_execute_sandbox",
+      "toolName": "code_execute_sandbox",
+      "sourceType": "codex",
+      "status": "failed",
+      "durationMs": 79,
+      "argsSummary": {
+        "language": "python",
+        "code": "assert 1 == 2, 'intentional failure'",
+        "timeoutMs": 10000
+      },
+      "error": "Execution failed (exit code 1): Traceback (most recent call last):\n  File \"/tmp/adi-code-sandbox-QpGOxV/main.py\", line 1, in <module>\n    assert 1 == 2, 'intentional failure'\n           ^^^^^^\nAssertionError: intentional failure\n"
+    },
+    {
+      "id": "aud_bfe87ae0f2925f7d",
+      "timestamp": 1796831069715,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "file_read_document",
+      "toolName": "file_read_document",
+      "sourceType": "builtin",
+      "status": "failed",
+      "durationMs": 1,
+      "argsSummary": {
+        "fileId": "nonexistent_file_999"
+      },
+      "error": "File not found or access denied."
+    },
+    {
+      "id": "aud_c5a7d6081813fc4e",
+      "timestamp": 1796831069714,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "open_webpage",
+      "toolName": "open_webpage",
+      "sourceType": "builtin",
+      "status": "failed",
+      "durationMs": 1,
+      "argsSummary": {
+        "url": "http://127.0.0.1:3000/api/health"
+      },
+      "error": "Blocked private or reserved IP address \"127.0.0.1\"."
+    },
+    {
+      "id": "aud_39bd59034ce28e46",
+      "timestamp": 1796831056292,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "gmail_listThreads",
+      "toolName": "gmail_listThreads",
+      "sourceType": "plugin",
+      "status": "denied",
+      "argsSummary": {
+        "query": "is:unread"
+      },
+      "error": "Gmail is not connected for this user. Connect it in Settings → Plugins."
+    },
+    {
+      "id": "aud_b03c58612b61d394",
+      "timestamp": 1796831041313,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "github_getRepository",
+      "toolName": "github_getRepository",
+      "sourceType": "plugin",
+      "status": "succeeded",
+      "durationMs": 813,
+      "argsSummary": {
+        "owner": "facebook",
+        "repo": "react"
+      }
+    },
+    {
+      "id": "aud_06ab2292e273d52c",
+      "timestamp": 1796831014946,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "file_generate_document",
+      "toolName": "file_generate_document",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 55,
+      "argsSummary": {
+        "format": "xlsx",
+        "filename": "budget_q1_2026.xlsx",
+        "title": "Q1 2026 Budget",
+        "content": "Category,Q1,Q2\nCompute,4200,4800\nStorage,1100,1300\nBandwidth,650,720",
+        "sheets": [
+          {
+            "name": "Budget",
+            "rows": [
+              [
+                "Category",
+                "Q1",
+                "Q2"
+              ],
+              [
+                "Compute",
+                "4200",
+                "4800"
+              ],
+              [
+                "Storage",
+                "1100",
+                "1300"
+              ],
+              [
+                "Bandwidth",
+                "650",
+                "720"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "aud_50ebeaf915487e15",
+      "timestamp": 1796830990458,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "code_execute_sandbox",
+      "toolName": "code_execute_sandbox",
+      "sourceType": "codex",
+      "status": "succeeded",
+      "durationMs": 67,
+      "argsSummary": {
+        "language": "javascript",
+        "code": "function sumUnique(nums) {\n    if (!Array.isArray(nums) || nums.length === 0) return 0;\n    const counts = {};\n    for (const num of nums) {\n        counts[num] = (counts[num] || 0) + 1;\n    }\n    let sum = 0;\n    for (const [num, count] of Object.entries(coun... [1166 chars]",
+        "timeoutMs": 10000
+      }
+    },
+    {
+      "id": "aud_ce72b4944f82d8a1",
+      "timestamp": 1796830987550,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "code_execute_sandbox",
+      "toolName": "code_execute_sandbox",
+      "sourceType": "codex",
+      "status": "failed",
+      "durationMs": 62,
+      "argsSummary": {
+        "language": "javascript",
+        "code": "function sumUnique(nums) {\n    if (!Array.isArray(nums) || nums.length === 0) return 0;\n    const counts = {};\n    for (const num of nums) {\n        counts[num] = (counts[num] || 0) + 1;\n    }\n    let sum = 0;\n    for (const [num, count] of Object.entries(coun... [1163 chars]",
+        "timeoutMs": 10000
+      },
+      "error": "Execution failed (exit code 1): node:assert:150\n  throw new AssertionError(obj);\n  ^\n\nAssertionError [ERR_ASSERTION]: Should handle negative numbers and zero correctly (0 + 2 = 2, wait: -1 is duplicated, 0 is unique(1), 2 is unique(1), 3 is duplicated. So 0 + 2 = 2)\n\n2 !== 5\n\n    at Object.<anonymous> (/tmp/adi-code-sandbox-yHZ7Ml/main.cjs:32:8)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49 {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: 2,\n  expected: 5,\n  operator: 'strictEqual',\n  diff: 'simple'\n}\n\nNode.js v22.23.5\n"
+    },
+    {
+      "id": "aud_70203be515887ae2",
+      "timestamp": 1796830976285,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "browser_agent",
+      "toolName": "browser_agent",
+      "sourceType": "browser",
+      "status": "denied",
+      "argsSummary": {
+        "action": "extract",
+        "url": "https://example.com"
+      },
+      "error": "No Playwright/Chromium service (BROWSER_SERVICE_URL or PLAYWRIGHT_WS_ENDPOINT) is configured. Real browser automation cannot be simulated."
+    },
+    {
+      "id": "aud_431a813dc0f34770",
+      "timestamp": 1796830966489,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "open_webpage",
+      "toolName": "open_webpage",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 48,
+      "argsSummary": {
+        "url": "https://example.com"
+      }
+    },
+    {
+      "id": "aud_d89ef532c6cb4a7d",
+      "timestamp": 1796830945342,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "data_analyze_dataset",
+      "toolName": "data_analyze_dataset",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 4,
+      "argsSummary": {
+        "fileId": "file_105bdfbda251b235"
+      }
+    },
+    {
+      "id": "aud_fed6dbaa6b611937",
+      "timestamp": 1796830912450,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "file_read_document",
+      "toolName": "file_read_document",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 2492,
+      "argsSummary": {
+        "fileId": "file_b8a92295f7af291e"
+      }
+    },
+    {
+      "id": "aud_761eb2d3e5bd063c",
+      "timestamp": 1796830904558,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 258,
+      "argsSummary": {
+        "query": "\"Node.js\" LTS \"release schedule\" github",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_8e42bc739338ff1e",
+      "timestamp": 1796830903541,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 404,
+      "argsSummary": {
+        "query": "official \"Node.js\" release working group repository \"LTS\" schedule",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_259178dc37987f9a",
+      "timestamp": 1796830902328,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 317,
+      "argsSummary": {
+        "query": "Node.js release schedule \"LTS\" official documentation",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_3c7460d55c061382",
+      "timestamp": 1796830901095,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 323,
+      "argsSummary": {
+        "query": "site:nodejs.org \"LTS\" release schedule",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_4bac5834e1851f57",
+      "timestamp": 1796830900122,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 646,
+      "argsSummary": {
+        "query": "official Node.js release schedule LTS page",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_abee55e9b73afbaa",
+      "timestamp": 1796830880863,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 475,
+      "argsSummary": {
+        "query": "Node js releases official release schedule LTS",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_ee660b15e1c489d5",
+      "timestamp": 1796830878062,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 426,
+      "argsSummary": {
+        "query": "site:github.com/nodejs/release schedule",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_9d4ad6b31bb6ede6",
+      "timestamp": 1796830876606,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 306,
+      "argsSummary": {
+        "query": "\"nodejs/Release\" schedule table lts",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_6e0f5aab7e2bcb7a",
+      "timestamp": 1796830875310,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 521,
+      "argsSummary": {
+        "query": "site:github.com/nodejs/Release README.md",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_e1109563ffa31419",
+      "timestamp": 1796830866606,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 497,
+      "argsSummary": {
+        "query": "site:github.com/nodejs/Release schedule versions",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_5f5be7f522321e65",
+      "timestamp": 1796830865046,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "succeeded",
+      "durationMs": 862,
+      "argsSummary": {
+        "query": "nodejs release schedule lts current versions",
+        "maxResults": 8,
+        "openTopPages": 0
+      }
+    },
+    {
+      "id": "aud_c97e4102825203fa",
+      "timestamp": 1796830859474,
+      "userId": "local_eec1e1e9e0a5a38963126817",
+      "toolId": "web_search",
+      "toolName": "web_search",
+      "sourceType": "builtin",
+      "status": "failed",
+      "argsSummary": {
+        "queries": [
+          "nodejs release schedule lts current versions",
+          "nodejs official releases github"
+        ]
+      },
+      "error": "Invalid input arguments for \"Advanced Web Search\": args.query is required"
+    },
+    {
       "id": "aud_b663b211a32355e8",
       "timestamp": 1796188205307,
       "userId": "local_cb8527e3bae50177be790b7d",

@@ -4,6 +4,7 @@ import type {
   AuteToolDefinition,
   AuteToolHandlerResult,
 } from "../../types/aute.ts";
+import { getPreferredGeminiApiKey } from "../core/aiClients.ts";
 import { AuteActivityTracker } from "./activityTracker.ts";
 import {
   advancedWebSearch,
@@ -43,13 +44,10 @@ export interface DeepResearchOutput {
 }
 
 function getResearchGeminiClient(): GoogleGenAI | null {
-  const apiKey =
-    process.env.ADI_GEMINI_API_KEY ||
-    process.env.GEMINI_API_KEY ||
-    "";
-  if (!apiKey.trim()) return null;
+  const apiKey = getPreferredGeminiApiKey();
+  if (!apiKey) return null;
   return new GoogleGenAI({
-    apiKey: apiKey.trim(),
+    apiKey,
     httpOptions: { headers: { "User-Agent": "aistudio-build" } },
   });
 }
@@ -75,7 +73,7 @@ const RESEARCH_GEMINI_MODELS = [
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
   "gemini-3-flash-preview",
-  "gemini-2.5-flash",
+  "gemini-3.8-flash",
 ];
 
 async function planSubtopics(topic: string): Promise<string[]> {

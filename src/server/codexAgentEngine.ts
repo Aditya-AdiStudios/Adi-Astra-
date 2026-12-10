@@ -27,6 +27,7 @@ import {
   type CodexAgentState,
 } from "./codexTools.ts";
 import { resolveAdiAstraPublicByProviderModel } from "../config/adiAstraRegistry.ts";
+import { getContextUserGeminiKeys, resolveGeminiKeyPool } from "./core/aiClients.ts";
 import { extractVideoFramesFfmpeg } from "./multimodal/multimodalEngine.ts";
 
 // Per-(model, keyLabel) cooldown map so 429 quota/overload failures skip straight to healthy models
@@ -107,23 +108,15 @@ function parseRetryDelayMs(errMsg: string, defaultMs: number): number {
   return defaultMs;
 }
 
-function getCodexApiKeyPool(): Array<{ label: string; key: string }> {
-  const candidates: Array<{ label: string; key?: string }> = [
-    { label: "CODEX_GEMINI_API_KEY", key: process.env.CODEX_GEMINI_API_KEY },
-    { label: "GEMINI_CODEX_API_KEY", key: process.env.GEMINI_CODEX_API_KEY },
-    { label: "GEMINI_API_KEY_CODEX", key: process.env.GEMINI_API_KEY_CODEX },
-    { label: "GEMINI_API_KEY", key: process.env.GEMINI_API_KEY },
-    { label: "GOOGLE_API_KEY", key: process.env.GOOGLE_API_KEY },
-  ];
-  const seen = new Set<string>();
-  const out: Array<{ label: string; key: string }> = [];
-  for (const c of candidates) {
-    const trimmed = String(c.key || "").trim();
-    if (!trimmed || trimmed === "MY_GEMINI_API_KEY" || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push({ label: c.label, key: trimmed });
-  }
-  return out;
+function getCodexApiKeyPool(userGeminiKeys?: string[]): Array<{ label: string; key: string }> {
+  const effectiveUserKeys =
+    Array.isArray(userGeminiKeys) && userGeminiKeys.length > 0
+      ? userGeminiKeys
+      : getContextUserGeminiKeys();
+  return resolveGeminiKeyPool(effectiveUserKeys, { includeCodexEnv: true }).map((entry) => ({
+    label: entry.label,
+    key: entry.key,
+  }));
 }
 
 function createServerAIForKey(apiKey: string, apiVersion: "v1beta" | "v1" = "v1beta"): GoogleGenAI {
@@ -814,7 +807,7 @@ async function generateTurnWithFallback({
       (effectiveThinking === "medium" || effectiveThinking === "high" || effectiveThinking === "very_high");
     let includeMaxOutput = !isGemini4;
     let keyOffset = 0;
-    const maxAttemptsForTarget = Math.min(3, 1 + healthyKeys.length);
+    const maxAttemptsForTarget = Math.max(3, healthyKeys.length + 2);
 
     for (let retry = 0; retry < maxAttemptsForTarget; retry++) {
       if (signal?.aborted) {
@@ -1061,14 +1054,12 @@ async function generateTurnWithFallback({
 
         if (isQuotaOrAuthError(errMsg)) {
           if (/limit:\s*0\b/i.test(errMsg)) {
-            // Free-tier limit: 0 is hard disabled across keys; cool down for 12h and move on immediately
-            for (const k of keyPool) {
-              markCodexTargetCooldown(target.model, k.label, 43200000, true);
-            }
-            break;
+            // Free-tier limit: 0 is hard disabled on this specific key; cool down ONLY activeKey and rotate to fallback key
+            markCodexTargetCooldown(target.model, activeKey.label, 43200000, true);
+          } else {
+            const cooldownMs = parseRetryDelayMs(errMsg, 55000);
+            markCodexTargetCooldown(target.model, activeKey.label, cooldownMs, false);
           }
-          const cooldownMs = parseRetryDelayMs(errMsg, 55000);
-          markCodexTargetCooldown(target.model, activeKey.label, cooldownMs, false);
           if (keyOffset + 1 < healthyKeys.length) {
             keyOffset++;
             continue;
@@ -1116,9 +1107,11 @@ async function generateTurnWithFallback({
         }
 
         if (isTransientUpstreamError(errMsg)) {
-          // Cool down 503/high-demand model for 35s across keys and fail over immediately
-          for (const k of keyPool) {
-            markCodexTargetCooldown(target.model, k.label, 35000, false);
+          // Cool down ONLY activeKey for 35s on 503/high-demand and immediately rotate to Fallback 1 / Fallback 2
+          markCodexTargetCooldown(target.model, activeKey.label, 35000, false);
+          if (keyOffset + 1 < healthyKeys.length) {
+            keyOffset++;
+            continue;
           }
           break;
         }
@@ -1223,6 +1216,7 @@ export async function runCodexAgentEngine(params: {
   mode?: CodexModeType;
   approvedPlan?: CodexExecutionPlan;
   secrets?: Record<string, string>;
+  userGeminiKeys?: string[];
   isPublic?: boolean;
   maxRepairRetries?: number;
   signal?: AbortSignal;
@@ -1499,9 +1493,9 @@ export async function runCodexAgentEngine(params: {
     }
     userContext += `${attachmentSummary}\nUSER REQUEST:\n${prompt}\n`;
 
-    const keyPool = getCodexApiKeyPool();
+    const keyPool = getCodexApiKeyPool(params.userGeminiKeys);
     if (keyPool.length === 0) {
-      throw new Error("Neither CODEX_GEMINI_API_KEY nor GEMINI_API_KEY is configured on the server. Configure your Gemini API key in Settings > Secrets.");
+      throw new Error("No Gemini API key is configured. Add your Gemini API key in Settings → Adi Engine → Gemini or configure GEMINI_API_KEY on the server.");
     }
     const { canonical, publicId, family, targets } = buildModelCandidates(modelName);
     const taskProfile = classifyCodexTaskComplexity(

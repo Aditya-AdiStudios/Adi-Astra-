@@ -127,6 +127,46 @@ export class AuteActivityTracker {
     return ev;
   }
 
+  requireApproval(
+    id: string,
+    reason: string,
+    updates?: { details?: Record<string, any> }
+  ): AuteExecutionTraceEvent | undefined {
+    const ev = this.events.find((e) => e.id === id);
+    if (!ev) return undefined;
+    const now = Date.now();
+    ev.status = "requires_approval";
+    ev.endTime = now;
+    ev.durationMs = Math.max(1, now - ev.startTime);
+    ev.stateLabel = "Waiting for approval";
+    ev.error = reason;
+    if (updates?.details) {
+      ev.details = redactSensitiveData({ ...(ev.details || {}), ...updates.details });
+    }
+    this.listener?.(ev);
+    return ev;
+  }
+
+  cancel(
+    id: string,
+    reason = "Cancelled by user.",
+    updates?: { details?: Record<string, any> }
+  ): AuteExecutionTraceEvent | undefined {
+    const ev = this.events.find((e) => e.id === id);
+    if (!ev) return undefined;
+    const now = Date.now();
+    ev.status = "cancelled";
+    ev.endTime = now;
+    ev.durationMs = Math.max(1, now - ev.startTime);
+    ev.stateLabel = "Cancelled";
+    ev.error = reason;
+    if (updates?.details) {
+      ev.details = redactSensitiveData({ ...(ev.details || {}), ...updates.details });
+    }
+    this.listener?.(ev);
+    return ev;
+  }
+
   getEvents(): AuteExecutionTraceEvent[] {
     return this.events.map((e) => ({ ...e }));
   }

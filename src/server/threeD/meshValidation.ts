@@ -1,3 +1,4 @@
+import net from "net";
 import type { ThreeDFileFormat } from "./types.ts";
 
 export const MAX_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -240,11 +241,27 @@ export function validateThreeDBinary(
     return { valid: false, format: "fbx", mimeType: "application/octet-stream", byteLength: buffer.length, reason: "Invalid FBX header signature." };
   }
 
-  // 4. Check OBJ
+  // 4. Check OBJ (scan line-aligned chunks so large first meshes >512KB still reach their face block)
   if (expectedFormat === "obj") {
-    const text = buffer.toString("utf8", 0, Math.min(buffer.length, 512 * 1024));
-    const hasVertices = /^v\s+[-+]?\d/m.test(text);
-    const hasFaces = /^f\s+\d/m.test(text);
+    let hasVertices = false;
+    let hasFaces = false;
+    const chunkSize = 512 * 1024;
+    let offset = 0;
+    while (offset < buffer.length && !(hasVertices && hasFaces)) {
+      let end = Math.min(buffer.length, offset + chunkSize);
+      if (end < buffer.length) {
+        const nextNl = buffer.indexOf(0x0a, end);
+        end = nextNl !== -1 ? nextNl + 1 : buffer.length;
+      }
+      const chunkText = buffer.toString("utf8", offset, end);
+      if (!hasVertices && /^v\s+[-+]?(?:\d|\.)/m.test(chunkText)) {
+        hasVertices = true;
+      }
+      if (!hasFaces && /^f\s+\d/m.test(chunkText)) {
+        hasFaces = true;
+      }
+      offset = end;
+    }
     if (hasVertices && hasFaces) {
       return { valid: true, format: "obj", mimeType: "text/plain", byteLength: buffer.length };
     }
@@ -281,3 +298,100 @@ export function validateThreeDBinary(
     reason: `Unrecognized or unsupported 3D mesh format (${expectedFormat}).`,
   };
 }
+
+function isPrivateOrLinkLocalIPv4(ip: string): boolean {
+  const parts = ip.split(".").map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // Cloud metadata / link-local
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // Multicast / reserved
+  return false;
+}
+
+function isPrivateOrLinkLocalHost(hostname: string, allowLocalTestLoopback: boolean): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase().trim();
+  if (!host) return true;
+
+  if (allowLocalTestLoopback && (host === "127.0.0.1" || host === "localhost")) {
+    return false;
+  }
+
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "::1" ||
+    host === "::" ||
+    host === "0.0.0.0"
+  ) {
+    return true;
+  }
+
+  const ipType = net.isIP(host);
+  if (ipType === 4) {
+    return isPrivateOrLinkLocalIPv4(host);
+  }
+  if (ipType === 6) {
+    const lower = host.toLowerCase();
+    if (lower.startsWith("::ffff:")) {
+      const mapped = lower.slice(7);
+      if (net.isIP(mapped) === 4) {
+        if (allowLocalTestLoopback && mapped === "127.0.0.1") return false;
+        return isPrivateOrLinkLocalIPv4(mapped);
+      }
+    }
+    // Block ULA fc00::/7, link-local fe80::/10, multicast ff00::/8
+    if (/^(fc|fd|fe8|fe9|fea|feb|ff)/i.test(lower)) return true;
+    return false;
+  }
+
+  return false;
+}
+
+/**
+ * Validates external 3D asset / API URLs against SSRF:
+ * - Enforces HTTPS (or HTTP loopback strictly when ADI_3D_ALLOW_LOCAL_TEST_URLS === "true").
+ * - Rejects embedded URL credentials and private/link-local/metadata IP ranges.
+ */
+export function assertSafeExternalAssetUrl(rawUrl: string): URL {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) {
+    throw new Error("External 3D asset URL is empty.");
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Invalid external 3D asset URL.");
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error("External 3D asset URL must not contain embedded credentials.");
+  }
+
+  const allowLocalTest = process.env.ADI_3D_ALLOW_LOCAL_TEST_URLS === "true";
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+
+  if (parsed.protocol === "https:") {
+    // Allowed unless private/link-local
+  } else if (parsed.protocol === "http:" && allowLocalTest && (host === "127.0.0.1" || host === "localhost")) {
+    // Allowed strictly for isolated local test harness
+  } else {
+    throw new Error(`Unsupported or insecure 3D asset URL protocol: ${parsed.protocol}`);
+  }
+
+  if (isPrivateOrLinkLocalHost(parsed.hostname, allowLocalTest)) {
+    throw new Error(`Blocked unsafe private or link-local 3D asset host: ${parsed.hostname}`);
+  }
+
+  return parsed;
+}
+

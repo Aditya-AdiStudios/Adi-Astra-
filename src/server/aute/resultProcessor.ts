@@ -18,9 +18,20 @@ export class ToolResultProcessor {
     completedAt: number;
     attempts: number;
     confirmationToken?: string;
+    handlerExecuted?: boolean;
+    argsSummary?: Record<string, any>;
   }): AuteToolResult {
-    const { callId, tool, handlerResult, startedAt, completedAt, attempts, confirmationToken } =
-      params;
+    const {
+      callId,
+      tool,
+      handlerResult,
+      startedAt,
+      completedAt,
+      attempts,
+      confirmationToken,
+      handlerExecuted = true,
+      argsSummary,
+    } = params;
     const durationMs = Math.max(1, completedAt - startedAt);
 
     if (!handlerResult.success) {
@@ -33,6 +44,8 @@ export class ToolResultProcessor {
         errorCode: handlerResult.errorCode || "EXECUTION_FAILED",
         requiresConfirmation: handlerResult.requiresConfirmation,
         confirmationToken,
+        handlerExecuted,
+        argsSummary,
         durationMs,
         attempts,
         startedAt,
@@ -51,6 +64,8 @@ export class ToolResultProcessor {
           success: false,
           error: `Tool "${tool.displayName}" returned invalid output shape: ${check.errors.join("; ")}`,
           errorCode: "OUTPUT_SCHEMA_INVALID",
+          handlerExecuted,
+          argsSummary,
           durationMs,
           attempts,
           startedAt,
@@ -81,6 +96,8 @@ export class ToolResultProcessor {
       success: true,
       data: safeData,
       wrappedOutput,
+      handlerExecuted,
+      argsSummary,
       durationMs,
       attempts,
       startedAt,

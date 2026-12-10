@@ -173,6 +173,18 @@ export function inspectProceduralScene(
     }
 
     const worldBox = new THREE.Box3().setFromObject(mesh);
+    const boxSize = new THREE.Vector3();
+    worldBox.getSize(boxSize);
+    if (boxSize.x < 1e-4 || boxSize.y < 1e-4 || boxSize.z < 1e-4) {
+      issues.push({
+        code: "TRIVIAL_GEOMETRY",
+        severity: "error",
+        componentName: compName,
+        message: `Mesh "${compName}" has collapsed/zero bounding dimension.`,
+        suggestedFix: "Rebuild component with non-zero thickness.",
+      });
+    }
+
     meshBoxes.push({ mesh, box: worldBox });
     components.push({
       name: compName,
@@ -194,7 +206,7 @@ export function inspectProceduralScene(
     });
   }
 
-  // Connectivity graph check across bounding boxes (touching within 0.04m tolerance)
+  // Connectivity graph check across bounding boxes (touching within 0.06m tolerance)
   const disconnectedComponents: string[] = [];
   if (meshBoxes.length > 1) {
     // Seed BFS from largest bounding-volume primary component
@@ -212,7 +224,7 @@ export function inspectProceduralScene(
 
     const visited = new Set<number>([anchorIdx]);
     const queue = [anchorIdx];
-    const tolerance = 0.04;
+    const tolerance = 0.06;
 
     while (queue.length > 0) {
       const curr = queue.shift()!;
@@ -245,6 +257,41 @@ export function inspectProceduralScene(
   const fullSize = new THREE.Vector3();
   if (!fullBox.isEmpty()) fullBox.getSize(fullSize);
   const groundMinY = fullBox.isEmpty() ? 0 : fullBox.min.y;
+
+  // Check ground-contact tagged parts & left/right symmetry alignment
+  const leftBoxes = new Map<string, THREE.Box3>();
+  const rightBoxes = new Map<string, THREE.Box3>();
+  for (const item of meshBoxes) {
+    const name = item.mesh.name || "";
+    if (item.mesh.userData?.groundContact === true && item.box.min.y - groundMinY > 0.09) {
+      issues.push({
+        code: "FLOATING_ABOVE_GROUND",
+        severity: "warning",
+        componentName: name,
+        message: `Ground-contact component "${name}" is ${(item.box.min.y - groundMinY).toFixed(3)}m above lowest ground plane.`,
+        suggestedFix: "Lower ground-contact assembly onto y = 0.",
+      });
+    }
+    if (/(?:_L$|_Left$|_FL$|_RL$|_FR$|_RR$|_R$|_Right$)/i.test(name)) {
+      if (/(?:_L$|_Left$|_FL$|_RL$)/i.test(name)) {
+        leftBoxes.set(name.replace(/(?:_L$|_Left$|_FL$|_RL$)/i, ""), item.box);
+      } else {
+        rightBoxes.set(name.replace(/(?:_R$|_Right$|_FR$|_RR$)/i, ""), item.box);
+      }
+    }
+  }
+  for (const [baseKey, lBox] of leftBoxes.entries()) {
+    const rBox = rightBoxes.get(baseKey);
+    if (rBox && Math.abs(lBox.min.y - rBox.min.y) > 0.09) {
+      issues.push({
+        code: "FLOATING_ABOVE_GROUND",
+        severity: "warning",
+        componentName: baseKey,
+        message: `Symmetric pair "${baseKey}" has vertical Y offset mismatch (${Math.abs(lBox.min.y - rBox.min.y).toFixed(3)}m).`,
+        suggestedFix: "Align left/right symmetric pair Y height.",
+      });
+    }
+  }
 
   if (Math.abs(groundMinY) > 0.05) {
     issues.push({

@@ -36,7 +36,7 @@ import {
 import Sidebar from "./components/Sidebar";
 import InputArea from "./components/InputArea";
 import MessageBubble from "./components/MessageBubble";
-import { Message, ChatSession, SavedAnswer, MediaMetadata } from "./types";
+import { Message, ChatSession, SavedAnswer, MediaMetadata, PendingToolConfirmation } from "./types";
 import { chatWithAdi } from "./services/gemini";
 import { isSessionStarted } from "./services/indexedDBCache";
 import { auth, db, signInWithGoogle, logout, loadSessionsFromFirebase, saveSessionToFirebase, deleteSessionFromFirebase, loadUserSettingsFromFirebase, saveUserSettingsToFirebase, UserSettings, getLocalUser, loadSessionsLocally, saveSessionsLocally } from "./services/firebase";
@@ -78,6 +78,8 @@ export default function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(window.innerWidth >= 1024);
   const [isLargeScreen, setIsLargeScreen] = useState(window.innerWidth >= 1024);
   const [isLiveMode, setIsLiveMode] = useState(false);
+  const [isLiveVideoActive, setIsLiveVideoActive] = useState(false);
+  const [liveModelMode, setLiveModelMode] = useState<"live" | "live_deep">("live");
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isApiKeyScreenOpen, setIsApiKeyScreenOpen] = useState(false);
   const [isDeveloperModeOpen, setIsDeveloperModeOpen] = useState(false);
@@ -482,6 +484,248 @@ export default function App() {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const activeAmaiRunRef = useRef<{ runId: string; authTok: string } | null>(null);
+
+  const resolveAmaiAuthToken = useCallback(async (): Promise<string> => {
+    let authTok = "";
+    try {
+      if (auth.currentUser) authTok = await auth.currentUser.getIdToken();
+      if (!authTok) authTok = localStorage.getItem("adi_api_keys_local_session") || "";
+      if (!authTok) {
+        const sRes = await apiFetch("/api/v1/keys/session", { method: "POST" });
+        if (sRes.ok) {
+          const sData = await sRes.json();
+          const tok = sData?.token || sData?.sessionToken || "";
+          if (tok) {
+            authTok = tok;
+            localStorage.setItem("adi_api_keys_local_session", authTok);
+          }
+        }
+      }
+    } catch {}
+    return authTok;
+  }, []);
+
+  const streamAmaiExecution = useCallback(
+    async (params: {
+      sessionId: string;
+      aiMessageId: string;
+      amaiBody: Record<string, any>;
+      abortSignal: AbortSignal;
+      initialTimeline?: any[];
+    }) => {
+      const { sessionId, aiMessageId, amaiBody, abortSignal, initialTimeline } = params;
+      const authTok = await resolveAmaiAuthToken();
+      const amaiTimeline: any[] = Array.isArray(initialTimeline) ? [...initialTimeline] : [];
+      let finalAmaiPayload: any = null;
+      let streamedText = "";
+      let pendingDeltaText: string | null = null;
+      let deltaFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const commitMessagePatch = (patch: Partial<Message>) => {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) => (m.id === aiMessageId ? { ...m, ...patch } : m)),
+                }
+              : s
+          )
+        );
+      };
+
+      const flushDeltaText = () => {
+        if (deltaFlushTimer) {
+          clearTimeout(deltaFlushTimer);
+          deltaFlushTimer = null;
+        }
+        if (pendingDeltaText === null || abortSignal.aborted) return;
+        const textToCommit = pendingDeltaText;
+        pendingDeltaText = null;
+        commitMessagePatch({ content: textToCommit });
+      };
+
+      commitMessagePatch({
+        amaiIdempotencyKey: amaiBody.idempotencyKey,
+        amaiRunStatus: "running",
+        pendingConfirmations: [],
+      });
+
+      try {
+        const amaiRes = await apiFetch("/api/amai/run/stream", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(authTok ? { Authorization: `Bearer ${authTok}` } : {}),
+          },
+          signal: abortSignal,
+          body: JSON.stringify(amaiBody),
+        });
+
+        if (!amaiRes.ok || !amaiRes.body) {
+          const errJson = await amaiRes.json().catch(() => ({}));
+          throw new Error(errJson?.error || `AMAI Agent Mode failed (${amaiRes.status})`);
+        }
+
+        const reader = amaiRes.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+
+        const processSseChunk = (chunk: string) => {
+          const trimmedChunk = chunk.trim();
+          if (!trimmedChunk || trimmedChunk.startsWith(":")) return;
+          const lines = trimmedChunk.split(/\r?\n/);
+          let evType = "";
+          const dataParts: string[] = [];
+          for (const ln of lines) {
+            if (ln.startsWith(":")) continue;
+            if (ln.startsWith("event:")) evType = ln.slice(6).trim();
+            else if (ln.startsWith("data:")) dataParts.push(ln.slice(5).trim());
+          }
+          if (dataParts.length === 0) return;
+          const dataStr = dataParts.join("\n");
+          if (dataStr === "[DONE]") return;
+          let parsed: any;
+          try {
+            parsed = JSON.parse(dataStr);
+          } catch {
+            return;
+          }
+
+          const resolvedType = evType || parsed?.type || "";
+          const payload = evType ? parsed : (parsed?.data ?? parsed);
+
+          if (resolvedType === "run_started") {
+            if (payload?.runId) {
+              activeAmaiRunRef.current = { runId: payload.runId, authTok };
+              commitMessagePatch({
+                amaiRunId: payload.runId,
+                amaiIdempotencyKey: payload.idempotencyKey || amaiBody.idempotencyKey,
+                amaiRunStatus: "running",
+              });
+            }
+          } else if (resolvedType === "timeline_card" || resolvedType === "timeline") {
+            const idx = amaiTimeline.findIndex((x) => x.id === payload.id);
+            if (idx >= 0) amaiTimeline[idx] = payload;
+            else amaiTimeline.push(payload);
+            commitMessagePatch({ agentEvents: [...amaiTimeline] });
+          } else if (resolvedType === "text_delta") {
+            streamedText = payload?.fullText || (streamedText + (payload?.delta || ""));
+            pendingDeltaText = streamedText;
+            if (!deltaFlushTimer) {
+              deltaFlushTimer = setTimeout(flushDeltaText, 60);
+            }
+          } else if (resolvedType === "done") {
+            flushDeltaText();
+            finalAmaiPayload = payload;
+            if (Array.isArray(payload?.timelineCards)) {
+              commitMessagePatch({
+                agentEvents: payload.timelineCards,
+                amaiRunId: payload.runId || activeAmaiRunRef.current?.runId,
+                amaiRunStatus: payload.runStatus || "completed",
+                pendingConfirmations: payload.pendingConfirmations || [],
+              });
+            }
+          } else if (resolvedType === "error") {
+            throw new Error(payload?.error || "Multi-agent execution failed");
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const chunks = buf.split(/\r?\n\r?\n/);
+          buf = chunks.pop() || "";
+          for (const chunk of chunks) {
+            processSseChunk(chunk);
+          }
+        }
+        if (buf.trim()) {
+          processSseChunk(buf);
+        }
+        flushDeltaText();
+
+        // Recover gracefully from dropped SSE connections without duplicating side effects
+        if (!finalAmaiPayload && !abortSignal.aborted) {
+          const knownRunId = activeAmaiRunRef.current?.runId;
+          if (knownRunId) {
+            for (let attempt = 0; attempt < 20 && !abortSignal.aborted; attempt++) {
+              await new Promise((r) => setTimeout(r, 800));
+              if (abortSignal.aborted) break;
+              const statusRes = await apiFetch(`/api/amai/runs/${encodeURIComponent(knownRunId)}`, {
+                method: "GET",
+                headers: authTok ? { Authorization: `Bearer ${authTok}` } : {},
+                signal: abortSignal,
+              }).catch(() => null);
+              if (!statusRes || !statusRes.ok) continue;
+              const rec = await statusRes.json().catch(() => null);
+              if (!rec) continue;
+              if (Array.isArray(rec.timelineCards)) {
+                commitMessagePatch({ agentEvents: rec.timelineCards });
+              }
+              if (rec.streamedText) {
+                streamedText = rec.streamedText;
+                commitMessagePatch({ content: rec.streamedText });
+              }
+              if (rec.response && (rec.status === "completed" || rec.status === "requires_approval")) {
+                finalAmaiPayload = rec.response;
+                break;
+              }
+              if (rec.status === "failed") {
+                throw new Error(rec.error || "Multi-agent execution failed.");
+              }
+              if (rec.status === "cancelled") {
+                finalAmaiPayload = rec.response || {
+                  runId: knownRunId,
+                  runStatus: "cancelled",
+                  finalResponse: streamedText || "Run cancelled.",
+                  timelineCards: rec.timelineCards || amaiTimeline,
+                };
+                break;
+              }
+            }
+          }
+
+          if (!finalAmaiPayload && !abortSignal.aborted) {
+            const fallbackRes = await apiFetch("/api/amai/run", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                ...(authTok ? { Authorization: `Bearer ${authTok}` } : {}),
+              },
+              signal: abortSignal,
+              body: JSON.stringify(amaiBody),
+            });
+            if (fallbackRes.ok) {
+              finalAmaiPayload = await fallbackRes.json();
+              if (Array.isArray(finalAmaiPayload?.timelineCards)) {
+                commitMessagePatch({
+                  agentEvents: finalAmaiPayload.timelineCards,
+                  amaiRunId: finalAmaiPayload.runId || knownRunId,
+                  amaiRunStatus: finalAmaiPayload.runStatus || "completed",
+                  pendingConfirmations: finalAmaiPayload.pendingConfirmations || [],
+                });
+              }
+            } else {
+              const errJson = await fallbackRes.json().catch(() => ({}));
+              throw new Error(errJson?.error || "Multi-agent execution stopped before returning a response.");
+            }
+          }
+        }
+
+        return { finalAmaiPayload, streamedText, amaiTimeline };
+      } finally {
+        if (deltaFlushTimer) {
+          clearTimeout(deltaFlushTimer);
+          deltaFlushTimer = null;
+        }
+        activeAmaiRunRef.current = null;
+      }
+    },
+    [resolveAmaiAuthToken]
+  );
 
   const [mode, setMode] = useState<"study" | "general">("study");
   const [isCodexMode, setIsCodexMode] = useState(false);
@@ -1081,6 +1325,104 @@ export default function App() {
     });
   }, [activeSessionId, tempChatMode]);
 
+  const upsertLiveMessage = useCallback((msg: Message, options?: { finalize?: boolean }) => {
+    const targetId = activeSessionIdRef.current || activeSessionId || initialFreshSessionId.current;
+    if (!targetId) return;
+
+    const existingBefore = sessionsRef.current.find((s) => s.id === targetId);
+    if (!existingBefore || existingBefore.messages.length === 0) {
+      initialFreshSessionId.current = crypto.randomUUID();
+      if (!activeSessionIdRef.current) {
+        activeSessionIdRef.current = targetId;
+        setActiveSessionId(targetId);
+      }
+    }
+
+    let titleCandidateMessages: Message[] | null = null;
+    if (options?.finalize) {
+      const existingMsgs = existingBefore?.messages || [];
+      const hasIdx = existingMsgs.findIndex((m) => m.id === msg.id);
+      const nextMsgs = hasIdx >= 0
+        ? existingMsgs.map((m, i) => (i === hasIdx ? { ...m, ...msg } : m))
+        : [...existingMsgs, msg];
+      const isUntitled =
+        !existingBefore ||
+        !existingBefore.title ||
+        existingBefore.title === "New Chat" ||
+        existingBefore.title === "New Conversation" ||
+        existingBefore.title === "Temporary Chat";
+      if ((isUntitled || nextMsgs.length <= 2) && nextMsgs.some((m) => m.role === "user" && m.content.trim())) {
+        titleCandidateMessages = nextMsgs;
+      }
+    }
+
+    setSessions((prev) => {
+      const idx = prev.findIndex((s) => s.id === targetId);
+      if (idx === -1) {
+        const cleanTitle = (msg.content || "").trim().replace(/\s+/g, " ");
+        const freshSession: ChatSession = {
+          id: targetId,
+          title: cleanTitle ? cleanTitle.slice(0, 30) + (cleanTitle.length > 30 ? "..." : "") : "Live Voice Chat",
+          messages: [msg],
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          isTemporary: isTemporaryChat,
+          tempChatMode,
+        };
+        return [freshSession, ...prev];
+      }
+
+      const existing = prev[idx];
+      const msgIdx = existing.messages.findIndex((m) => m.id === msg.id);
+      const nextMessages =
+        msgIdx >= 0
+          ? existing.messages.map((m, i) => (i === msgIdx ? { ...m, ...msg } : m))
+          : [...existing.messages, msg];
+
+      const isUntitled =
+        !existing.title ||
+        existing.title === "New Chat" ||
+        existing.title === "New Conversation" ||
+        existing.title === "Temporary Chat";
+      let nextTitle = existing.title;
+      if (isUntitled && msg.role === "user" && msg.content.trim()) {
+        const clean = msg.content.trim().replace(/\s+/g, " ");
+        nextTitle = clean.slice(0, 30) + (clean.length > 30 ? "..." : "");
+      }
+
+      const updated: ChatSession = {
+        ...existing,
+        messages: nextMessages,
+        title: nextTitle,
+        updatedAt: new Date(),
+        isTemporary: existing.isTemporary !== undefined ? existing.isTemporary : isTemporaryChat,
+        tempChatMode: existing.tempChatMode !== undefined ? existing.tempChatMode : tempChatMode,
+      };
+
+      const next = [...prev];
+      if (idx > 0) {
+        next.splice(idx, 1);
+        next.unshift(updated);
+      } else {
+        next[0] = updated;
+      }
+      return next;
+    });
+
+    if (titleCandidateMessages && titleCandidateMessages.length > 0 && !existingBefore?.isTemporary && !isTemporaryChat) {
+      import("./services/gemini")
+        .then(({ generateSmartChatTitle }) => generateSmartChatTitle(titleCandidateMessages!))
+        .then((res) => {
+          if (res?.title && res.confidence > 0.4) {
+            setSessions((prev) =>
+              prev.map((s) => (s.id === targetId ? { ...s, title: res.title } : s))
+            );
+          }
+        })
+        .catch(() => {});
+    }
+  }, [activeSessionId, isTemporaryChat, setActiveSessionId, tempChatMode]);
+
   const handleSend = async (content: string, attachments?: string[], customHistory?: Message[], retryMode?: string, mediaItems?: MediaMetadata[], mode?: string) => {
     window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
     if (!content.trim() && (!attachments || attachments.length === 0)) return;
@@ -1337,27 +1679,12 @@ export default function App() {
       try {
         if (mode === "agent") {
           const amaiStart = Date.now();
-          let authTok = "";
-          try {
-            if (auth.currentUser) authTok = await auth.currentUser.getIdToken();
-            if (!authTok) authTok = localStorage.getItem("adi_api_keys_local_session") || "";
-            if (!authTok) {
-              const sRes = await apiFetch("/api/v1/keys/session", { method: "POST" });
-              if (sRes.ok) {
-                const sData = await sRes.json();
-                const tok = sData?.token || sData?.sessionToken || "";
-                if (tok) {
-                  authTok = tok;
-                  localStorage.setItem("adi_api_keys_local_session", authTok);
-                }
-              }
-            }
-          } catch {}
-
+          const idempotencyKey = `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
           const amaiBody = {
             prompt: content,
             mode: "agent",
             conversationId: currentSessionId,
+            idempotencyKey,
             memoriesEnabled: localStorage.getItem("adi_reference_memories") !== "false" && !isUnpersonalized,
             isTemporaryChat: isSessionTemp,
             isUnpersonalized,
@@ -1369,119 +1696,21 @@ export default function App() {
             history: history.slice(-8).map((m) => ({ role: m.role, content: m.content })),
           };
 
-          const amaiRes = await apiFetch("/api/amai/run/stream", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...(authTok ? { Authorization: `Bearer ${authTok}` } : {}),
-            },
-            signal: abortSignal,
-            body: JSON.stringify(amaiBody),
+          const { finalAmaiPayload, streamedText } = await streamAmaiExecution({
+            sessionId: currentSessionId,
+            aiMessageId,
+            amaiBody,
+            abortSignal,
           });
 
-          if (!amaiRes.ok || !amaiRes.body) {
-            const errJson = await amaiRes.json().catch(() => ({}));
-            throw new Error(errJson?.error || `AMAI Agent Mode failed (${amaiRes.status})`);
-          }
-
-          const reader = amaiRes.body.getReader();
-          const decoder = new TextDecoder();
-          let buf = "";
-          let amaiTimeline: any[] = [];
-          let finalAmaiPayload: any = null;
-
-          const processSseChunk = (chunk: string) => {
-            const trimmedChunk = chunk.trim();
-            if (!trimmedChunk || trimmedChunk.startsWith(":")) return;
-            const lines = trimmedChunk.split(/\r?\n/);
-            let evType = "";
-            const dataParts: string[] = [];
-            for (const ln of lines) {
-              if (ln.startsWith(":")) continue;
-              if (ln.startsWith("event:")) evType = ln.slice(6).trim();
-              else if (ln.startsWith("data:")) dataParts.push(ln.slice(5).trim());
-            }
-            if (dataParts.length === 0) return;
-            const dataStr = dataParts.join("\n");
-            if (dataStr === "[DONE]") return;
-            try {
-              const parsed = JSON.parse(dataStr);
-              const resolvedType = evType || parsed?.type || "";
-              const payload = evType ? parsed : (parsed?.data ?? parsed);
-              if (resolvedType === "timeline_card" || resolvedType === "timeline") {
-                const idx = amaiTimeline.findIndex((x) => x.id === payload.id);
-                if (idx >= 0) amaiTimeline[idx] = payload;
-                else amaiTimeline.push(payload);
-                setSessions((prev) =>
-                  prev.map((s) =>
-                    s.id === currentSessionId
-                      ? {
-                          ...s,
-                          messages: s.messages.map((m) =>
-                            m.id === aiMessageId ? { ...m, agentEvents: [...amaiTimeline] } : m
-                          ),
-                        }
-                      : s
-                  )
-                );
-              } else if (resolvedType === "done") {
-                finalAmaiPayload = payload;
-              } else if (resolvedType === "error") {
-                throw new Error(payload?.error || "Multi-agent execution failed");
-              }
-            } catch (parseErr: any) {
-              if (evType === "error") throw parseErr;
-            }
-          };
-
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buf += decoder.decode(value, { stream: true });
-            const chunks = buf.split(/\r?\n\r?\n/);
-            buf = chunks.pop() || "";
-            for (const chunk of chunks) {
-              processSseChunk(chunk);
-            }
-          }
-          if (buf.trim()) {
-            processSseChunk(buf);
-          }
-
-          if (!finalAmaiPayload && !abortSignal.aborted) {
-            const fallbackRes = await apiFetch("/api/amai/run", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...(authTok ? { Authorization: `Bearer ${authTok}` } : {}),
-              },
-              signal: abortSignal,
-              body: JSON.stringify(amaiBody),
-            });
-            if (fallbackRes.ok) {
-              finalAmaiPayload = await fallbackRes.json();
-              if (Array.isArray(finalAmaiPayload?.timelineCards)) {
-                setSessions((prev) =>
-                  prev.map((s) =>
-                    s.id === currentSessionId
-                      ? {
-                          ...s,
-                          messages: s.messages.map((m) =>
-                            m.id === aiMessageId ? { ...m, agentEvents: finalAmaiPayload.timelineCards } : m
-                          ),
-                        }
-                      : s
-                  )
-                );
-              }
-            } else {
-              const errJson = await fallbackRes.json().catch(() => ({}));
-              throw new Error(errJson?.error || "Multi-agent execution stopped before returning a response.");
-            }
-          }
-
+          const resolvedRunStatus = finalAmaiPayload?.runStatus || "completed";
           response = {
-            text: finalAmaiPayload?.finalResponse || "Multi-agent orchestration completed.",
+            text:
+              finalAmaiPayload?.finalResponse ||
+              streamedText ||
+              (resolvedRunStatus === "requires_approval"
+                ? "Authorization is required before running external or state-changing actions."
+                : "Multi-agent orchestration completed."),
             actualModelUsed: "adi-amai-supervisor",
             actualThinkingUsed: "deep",
             responseMode: "Adi Multi-Agent (AMAI)",
@@ -1490,6 +1719,10 @@ export default function App() {
             webSources: finalAmaiPayload?.sources,
             pluginSources: finalAmaiPayload?.pluginSources,
             artifacts: finalAmaiPayload?.artifacts,
+            pendingConfirmations: finalAmaiPayload?.pendingConfirmations,
+            amaiRunId: finalAmaiPayload?.runId,
+            amaiIdempotencyKey: idempotencyKey,
+            amaiRunStatus: resolvedRunStatus,
           };
         } else {
           response = await chatWithAdi(
@@ -1581,6 +1814,10 @@ export default function App() {
                     webSources: response.webSources || m.webSources,
                     pluginSources: response.pluginSources || m.pluginSources,
                     artifacts: response.artifacts || m.artifacts,
+                    pendingConfirmations: response.pendingConfirmations !== undefined ? response.pendingConfirmations : m.pendingConfirmations,
+                    amaiRunId: response.amaiRunId || m.amaiRunId,
+                    amaiIdempotencyKey: response.amaiIdempotencyKey || m.amaiIdempotencyKey,
+                    amaiRunStatus: response.amaiRunStatus || m.amaiRunStatus,
                   } : m
                 ),
               }
@@ -1846,6 +2083,14 @@ export default function App() {
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
+    if (activeAmaiRunRef.current?.runId) {
+      const { runId, authTok } = activeAmaiRunRef.current;
+      activeAmaiRunRef.current = null;
+      apiFetch(`/api/amai/runs/${encodeURIComponent(runId)}/cancel`, {
+        method: "POST",
+        headers: authTok ? { Authorization: `Bearer ${authTok}` } : {},
+      }).catch(() => {});
+    }
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       setIsLoading(false);
@@ -1861,6 +2106,7 @@ export default function App() {
                     i === s.messages.length - 1 && m.role === "assistant"
                       ? { 
                           ...m, 
+                          amaiRunStatus: m.amaiRunStatus === "running" ? "cancelled" : m.amaiRunStatus,
                           content: m.content 
                             ? (m.content.includes("You Stopped the Response") ? m.content : m.content + "\n\nYou Stopped the Response") 
                             : "You Stopped the Response" 
@@ -1875,6 +2121,157 @@ export default function App() {
       abortControllerRef.current = null;
     }
   }, [activeSessionId]);
+
+  const handleApproveAmaiConfirmation = useCallback(
+    async (messageId: string, confirmations: PendingToolConfirmation[], approved: boolean) => {
+      const currentSessions = sessionsRef.current;
+      const targetSession =
+        currentSessions.find((s) => s.id === activeSessionId && s.messages.some((m) => m.id === messageId)) ||
+        currentSessions.find((s) => s.messages.some((m) => m.id === messageId));
+      if (!targetSession) return;
+
+      const msgIndex = targetSession.messages.findIndex((m) => m.id === messageId);
+      if (msgIndex < 0) return;
+      const assistantMsg = targetSession.messages[msgIndex];
+      const sessionId = targetSession.id;
+
+      if (!approved) {
+        if (assistantMsg.amaiRunId) {
+          const tok = await resolveAmaiAuthToken();
+          apiFetch(`/api/amai/runs/${encodeURIComponent(assistantMsg.amaiRunId)}/cancel`, {
+            method: "POST",
+            headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+          }).catch(() => {});
+        }
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === messageId
+                      ? {
+                          ...m,
+                          pendingConfirmations: [],
+                          amaiRunStatus: "cancelled",
+                          agentEvents: m.agentEvents?.map((ev) =>
+                            ev.status === "requires_approval"
+                              ? { ...ev, status: "cancelled", stateLabel: "Cancelled", resultSummary: "Declined by user." }
+                              : ev
+                          ),
+                          content: m.content
+                            ? `${m.content}\n\nAction declined by user.`
+                            : "Action declined by user.",
+                        }
+                      : m
+                  ),
+                }
+              : s
+          )
+        );
+        return;
+      }
+
+      const precedingUserMsg = [...targetSession.messages.slice(0, msgIndex)]
+        .reverse()
+        .find((m) => m.role === "user");
+      const userPrompt = precedingUserMsg?.content || "Execute the approved action.";
+      const priorHistory = targetSession.messages
+        .slice(0, Math.max(0, msgIndex - 1))
+        .slice(-8)
+        .map((m) => ({ role: m.role, content: m.content }));
+
+      const isSessionTemp = isTemporaryChat || !!targetSession.isTemporary;
+      const effectiveTempMode = targetSession.tempChatMode || tempChatMode || "unpersonalized";
+      const isUnpersonalized = isSessionTemp && effectiveTempMode === "unpersonalized";
+
+      setIsLoading(true);
+      abortControllerRef.current = new AbortController();
+      const abortSignal = abortControllerRef.current.signal;
+      const resumeStart = Date.now();
+      const idempotencyKey =
+        assistantMsg.amaiIdempotencyKey || `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+      try {
+        const { finalAmaiPayload, streamedText } = await streamAmaiExecution({
+          sessionId,
+          aiMessageId: messageId,
+          abortSignal,
+          initialTimeline: assistantMsg.agentEvents || [],
+          amaiBody: {
+            prompt: userPrompt,
+            mode: "agent",
+            conversationId: sessionId,
+            idempotencyKey,
+            memoriesEnabled: localStorage.getItem("adi_reference_memories") !== "false" && !isUnpersonalized,
+            isTemporaryChat: isSessionTemp,
+            isUnpersonalized,
+            attachments: (precedingUserMsg?.attachments || []).map((a, idx) => ({
+              name: precedingUserMsg?.mediaItems?.[idx]?.fileName || `attachment-${idx + 1}`,
+              type: precedingUserMsg?.mediaItems?.[idx]?.mimeType || "application/octet-stream",
+              dataUrl: a,
+            })),
+            history: priorHistory,
+            confirmationTokens: confirmations.map((c) => c.confirmationToken).filter(Boolean),
+            confirmedActions: confirmations.map((c) => c.toolId || c.toolName).filter(Boolean),
+          },
+        });
+
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === messageId
+                      ? {
+                          ...m,
+                          content: finalAmaiPayload?.finalResponse || streamedText || m.content,
+                          responseDurationMs: finalAmaiPayload?.durationMs || Date.now() - resumeStart,
+                          webSources: finalAmaiPayload?.sources || m.webSources,
+                          pluginSources: finalAmaiPayload?.pluginSources || m.pluginSources,
+                          artifacts: finalAmaiPayload?.artifacts || m.artifacts,
+                          pendingConfirmations: finalAmaiPayload?.pendingConfirmations || [],
+                          amaiRunId: finalAmaiPayload?.runId || m.amaiRunId,
+                          amaiIdempotencyKey: idempotencyKey,
+                          amaiRunStatus: finalAmaiPayload?.runStatus || "completed",
+                        }
+                      : m
+                  ),
+                }
+              : s
+          )
+        );
+      } catch (err: any) {
+        if (!abortSignal.aborted) {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === sessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === messageId
+                        ? {
+                            ...m,
+                            amaiRunStatus: "failed",
+                            pendingConfirmations: [],
+                            content: err?.message || "Failed to execute approved action.",
+                            isError: true,
+                          }
+                        : m
+                    ),
+                  }
+                : s
+            )
+          );
+        }
+      } finally {
+        setIsLoading(false);
+        abortControllerRef.current = null;
+      }
+    },
+    [activeSessionId, isTemporaryChat, tempChatMode, resolveAmaiAuthToken, streamAmaiExecution]
+  );
 
   // Global Keyboard Shortcuts for Power Users:
   // - New Chat: Ctrl+N / Cmd+N
@@ -2207,7 +2604,7 @@ export default function App() {
         scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
       }
     });
-  }, [activeSessionId, activeMessagesLength, lastMessageContentLength, isLoading, showScrollBottom]);
+  }, [activeSessionId, activeMessagesLength, lastMessageContentLength, isLoading, showScrollBottom, isLiveMode, hasUserSentMessage]);
 
   const handleScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return;
@@ -2315,8 +2712,8 @@ export default function App() {
             <button
               onClick={() => setIsSidebarOpen((prev) => !prev)}
               className={`p-2.5 rounded-xl backdrop-blur-md border transition-colors text-premium-text-dim hover:text-premium-text flex items-center justify-center cursor-pointer shadow-sm ${
-                isDarkMode
-                  ? "bg-gray-900/25 hover:bg-gray-900/45 border-white/10"
+                isDarkMode || (isLiveMode && isLiveVideoActive)
+                  ? "bg-gray-900/40 hover:bg-gray-900/60 border-white/15 text-white"
                   : "bg-white/30 hover:bg-white/50 border-black/10"
               }`}
               title="Toggle Menu"
@@ -2401,15 +2798,25 @@ export default function App() {
                      window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
                      setIsModelDropdownOpen(!isModelDropdownOpen);
                   }}
-                  className="h-6 md:h-7 px-1.5 text-xs font-medium leading-none text-[var(--text-dim)] opacity-85 rounded-lg hover:opacity-100 transition-opacity inline-flex items-center gap-1 bg-transparent cursor-pointer translate-y-[1px]"
+                  className={`h-6 md:h-7 px-1.5 text-xs font-medium leading-none rounded-lg hover:opacity-100 transition-all inline-flex items-center gap-1 cursor-pointer translate-y-[1px] whitespace-nowrap ${
+                    isLiveMode && isLiveVideoActive
+                      ? "bg-black/45 text-white border border-white/20 backdrop-blur-md px-2 opacity-100"
+                      : "text-[var(--text-dim)] opacity-85 bg-transparent"
+                  }`}
                 >
-                  {adiEngine === "adi_ai"
-                    ? (adiAstraModel === "auto" ? "Auto" : adiAstraModel === "lite" ? "Lite" : adiAstraModel === "flux" ? "Flux" : "Pro")
-                    : (model === "auto" ? "Auto" : model === "flash" ? "Lite" : model === "standard" ? "Flux" : "Pro")}
-                  {thinkingLevel === "deep" && (
-                    <span className="text-[10px] bg-premium-blue/15 text-premium-blue font-semibold px-1.5 py-0.5 rounded-full border border-premium-blue/30 ml-0.5 leading-none">
-                      Deep
-                    </span>
+                  {isLiveMode ? (
+                    liveModelMode === "live_deep" ? "Live Deep" : "Live"
+                  ) : (
+                    <>
+                      {adiEngine === "adi_ai"
+                        ? (adiAstraModel === "auto" ? "Auto" : adiAstraModel === "lite" ? "Lite" : adiAstraModel === "flux" ? "Flux" : "Pro")
+                        : (model === "auto" ? "Auto" : model === "flash" ? "Lite" : model === "standard" ? "Flux" : "Pro")}
+                      {thinkingLevel === "deep" && (
+                        <span className="text-[10px] bg-premium-blue/15 text-premium-blue font-semibold px-1.5 py-0.5 rounded-full border border-premium-blue/30 ml-0.5 leading-none">
+                          Deep
+                        </span>
+                      )}
+                    </>
                   )}
                   <ChevronDown className="w-3 h-3 shrink-0" />
                 </button>
@@ -2427,104 +2834,144 @@ export default function App() {
                         backgroundColor: isDarkMode ? "rgba(17, 24, 39, 0.85)" : "rgba(255, 255, 255, 0.85)",
                       }}
                     >
-                      {adiEngine === "adi_ai" ? (
+                      {isLiveMode ? (
                         <>
-                          <button onClick={() => { setAdiAstraModel('auto'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'auto' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                            <div className="mt-0.5">{adiAstraModel === 'auto' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4 text-premium-blue" />}</div>
+                          <button
+                            onClick={() => {
+                              setLiveModelMode("live");
+                              setIsModelDropdownOpen(false);
+                              window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
+                            }}
+                            className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${liveModelMode === "live" ? (isDarkMode ? "bg-white/10" : "bg-black/5") : ""}`}
+                          >
+                            <div className="mt-0.5 text-blue-500">
+                              {liveModelMode === "live" ? <Check className="w-4 h-4 text-premium-blue" /> : <Zap className="w-4 h-4" />}
+                            </div>
                             <div>
-                              <div className={adiAstraModel === 'auto' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Auto</div>
-                              <div className="text-xs text-[var(--text-dim)]">Best model for your request</div>
+                              <div className={liveModelMode === "live" ? "text-premium-blue font-semibold" : "text-premium-text font-medium"}>Astra Live</div>
+                              <div className="text-xs text-[var(--text-dim)]">Fast real-time voice &amp; vision.</div>
                             </div>
                           </button>
 
-                          <div className={`my-1 border-t ${isDarkMode ? "border-white/10" : "border-black/10"}`}></div>
-
-                          <button onClick={() => { setAdiAstraModel('lite'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'lite' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                            <div className="mt-0.5 text-blue-500">{adiAstraModel === 'lite' ? <Check className="w-4 h-4 text-premium-blue" /> : <Zap className="w-4 h-4" />}</div>
-                            <div>
-                              <div className={adiAstraModel === 'lite' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Lite</div>
-                              <div className="text-xs text-[var(--text-dim)]">Very fast and efficient.</div>
+                          <button
+                            onClick={() => {
+                              setLiveModelMode("live_deep");
+                              setIsModelDropdownOpen(false);
+                              window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
+                            }}
+                            className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${liveModelMode === "live_deep" ? (isDarkMode ? "bg-white/10" : "bg-black/5") : ""}`}
+                          >
+                            <div className="mt-0.5 text-purple-500">
+                              {liveModelMode === "live_deep" ? <Check className="w-4 h-4 text-premium-blue" /> : <Brain className="w-4 h-4" />}
                             </div>
-                          </button>
-
-                          <button onClick={() => { setAdiAstraModel('flux'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'flux' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                            <div className="mt-0.5 text-indigo-500">{adiAstraModel === 'flux' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4" />}</div>
                             <div>
-                              <div className={adiAstraModel === 'flux' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Flux</div>
-                              <div className="text-xs text-[var(--text-dim)]">Smart and balanced reasoning.</div>
-                            </div>
-                          </button>
-
-                          <button onClick={() => { setAdiAstraModel('pro'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'pro' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                            <div className="mt-0.5 text-purple-500">{adiAstraModel === 'pro' ? <Check className="w-4 h-4 text-premium-blue" /> : <Brain className="w-4 h-4" />}</div>
-                            <div>
-                              <div className={adiAstraModel === 'pro' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Pro</div>
-                              <div className="text-xs text-[var(--text-dim)]">Deep reasoning.</div>
+                              <div className={liveModelMode === "live_deep" ? "text-premium-blue font-semibold" : "text-premium-text font-medium"}>Astra Live Deep</div>
+                              <div className="text-xs text-[var(--text-dim)]">Extended deep reasoning in live calls.</div>
                             </div>
                           </button>
                         </>
                       ) : (
                         <>
-                          <button onClick={() => { setModel('auto'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'auto' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                            <div className="mt-0.5">{model === 'auto' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4 text-premium-blue" />}</div>
-                            <div>
-                              <div className={model === 'auto' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Auto</div>
-                              <div className="text-xs text-[var(--text-dim)]">Best model for your request</div>
-                            </div>
-                          </button>
+                          {adiEngine === "adi_ai" ? (
+                            <>
+                              <button onClick={() => { setAdiAstraModel('auto'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'auto' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                                <div className="mt-0.5">{adiAstraModel === 'auto' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4 text-premium-blue" />}</div>
+                                <div>
+                                  <div className={adiAstraModel === 'auto' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Auto</div>
+                                  <div className="text-xs text-[var(--text-dim)]">Best model for your request</div>
+                                </div>
+                              </button>
+
+                              <div className={`my-1 border-t ${isDarkMode ? "border-white/10" : "border-black/10"}`}></div>
+
+                              <button onClick={() => { setAdiAstraModel('lite'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'lite' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                                <div className="mt-0.5 text-blue-500">{adiAstraModel === 'lite' ? <Check className="w-4 h-4 text-premium-blue" /> : <Zap className="w-4 h-4" />}</div>
+                                <div>
+                                  <div className={adiAstraModel === 'lite' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Lite</div>
+                                  <div className="text-xs text-[var(--text-dim)]">Very fast and efficient.</div>
+                                </div>
+                              </button>
+
+                              <button onClick={() => { setAdiAstraModel('flux'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'flux' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                                <div className="mt-0.5 text-indigo-500">{adiAstraModel === 'flux' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4" />}</div>
+                                <div>
+                                  <div className={adiAstraModel === 'flux' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Flux</div>
+                                  <div className="text-xs text-[var(--text-dim)]">Smart and balanced reasoning.</div>
+                                </div>
+                              </button>
+
+                              <button onClick={() => { setAdiAstraModel('pro'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'pro' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                                <div className="mt-0.5 text-purple-500">{adiAstraModel === 'pro' ? <Check className="w-4 h-4 text-premium-blue" /> : <Brain className="w-4 h-4" />}</div>
+                                <div>
+                                  <div className={adiAstraModel === 'pro' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Pro</div>
+                                  <div className="text-xs text-[var(--text-dim)]">Deep reasoning.</div>
+                                </div>
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button onClick={() => { setModel('auto'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'auto' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                                <div className="mt-0.5">{model === 'auto' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4 text-premium-blue" />}</div>
+                                <div>
+                                  <div className={model === 'auto' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Auto</div>
+                                  <div className="text-xs text-[var(--text-dim)]">Best model for your request</div>
+                                </div>
+                              </button>
+
+                              <div className={`my-1 border-t ${isDarkMode ? "border-white/10" : "border-black/10"}`}></div>
+
+                              <button onClick={() => { setModel('flash'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'flash' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                                <div className="mt-0.5 text-blue-500">{model === 'flash' ? <Check className="w-4 h-4 text-premium-blue" /> : <Zap className="w-4 h-4" />}</div>
+                                <div>
+                                  <div className={model === 'flash' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Lite</div>
+                                  <div className="text-xs text-[var(--text-dim)]">Very fast and efficient.</div>
+                                </div>
+                              </button>
+
+                              <button onClick={() => { setModel('standard'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'standard' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                                <div className="mt-0.5 text-indigo-500">{model === 'standard' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4" />}</div>
+                                <div>
+                                  <div className={model === 'standard' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Flux</div>
+                                  <div className="text-xs text-[var(--text-dim)]">Smart and balanced reasoning.</div>
+                                </div>
+                              </button>
+
+                              <button onClick={() => { setModel('pro'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'pro' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                                <div className="mt-0.5 text-purple-500">{model === 'pro' ? <Check className="w-4 h-4 text-premium-blue" /> : <Brain className="w-4 h-4" />}</div>
+                                <div>
+                                  <div className={model === 'pro' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Pro</div>
+                                  <div className="text-xs text-[var(--text-dim)]">Deep reasoning.</div>
+                                </div>
+                              </button>
+                            </>
+                          )}
 
                           <div className={`my-1 border-t ${isDarkMode ? "border-white/10" : "border-black/10"}`}></div>
 
-                          <button onClick={() => { setModel('flash'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'flash' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                            <div className="mt-0.5 text-blue-500">{model === 'flash' ? <Check className="w-4 h-4 text-premium-blue" /> : <Zap className="w-4 h-4" />}</div>
-                            <div>
-                              <div className={model === 'flash' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Lite</div>
-                              <div className="text-xs text-[var(--text-dim)]">Very fast and efficient.</div>
+                          <button
+                            onClick={() => {
+                              setThinkingLevel(thinkingLevel === 'deep' ? 'auto' : 'deep');
+                              setIsModelDropdownOpen(false);
+                            }}
+                            className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-center justify-between gap-2 ${
+                              isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"
+                            } ${thinkingLevel === 'deep' ? 'bg-premium-blue/15 text-premium-blue' : 'text-premium-text'}`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <Brain className={`w-4 h-4 ${thinkingLevel === 'deep' ? 'text-premium-blue' : 'text-purple-400'}`} />
+                              <div>
+                                <div className={thinkingLevel === 'deep' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Deep Thinking</div>
+                                <div className="text-xs text-[var(--text-dim)]">Highest reasoning effort</div>
+                              </div>
                             </div>
-                          </button>
-
-                          <button onClick={() => { setModel('standard'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'standard' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                            <div className="mt-0.5 text-indigo-500">{model === 'standard' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4" />}</div>
-                            <div>
-                              <div className={model === 'standard' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Flux</div>
-                              <div className="text-xs text-[var(--text-dim)]">Smart and balanced reasoning.</div>
-                            </div>
-                          </button>
-
-                          <button onClick={() => { setModel('pro'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${model === 'pro' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                            <div className="mt-0.5 text-purple-500">{model === 'pro' ? <Check className="w-4 h-4 text-premium-blue" /> : <Brain className="w-4 h-4" />}</div>
-                            <div>
-                              <div className={model === 'pro' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Pro</div>
-                              <div className="text-xs text-[var(--text-dim)]">Deep reasoning.</div>
+                            <div className={`w-4 h-4 rounded-full flex items-center justify-center border ${
+                              thinkingLevel === 'deep' ? 'border-premium-blue bg-premium-blue text-white' : (isDarkMode ? 'border-white/25' : 'border-black/25')
+                            }`}>
+                              {thinkingLevel === 'deep' && <Check className="w-3 h-3" />}
                             </div>
                           </button>
                         </>
                       )}
-
-                      <div className={`my-1 border-t ${isDarkMode ? "border-white/10" : "border-black/10"}`}></div>
-
-                      <button
-                        onClick={() => {
-                          setThinkingLevel(thinkingLevel === 'deep' ? 'auto' : 'deep');
-                          setIsModelDropdownOpen(false);
-                        }}
-                        className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-center justify-between gap-2 ${
-                          isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"
-                        } ${thinkingLevel === 'deep' ? 'bg-premium-blue/15 text-premium-blue' : 'text-premium-text'}`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <Brain className={`w-4 h-4 ${thinkingLevel === 'deep' ? 'text-premium-blue' : 'text-purple-400'}`} />
-                          <div>
-                            <div className={thinkingLevel === 'deep' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Deep Thinking</div>
-                            <div className="text-xs text-[var(--text-dim)]">Highest reasoning effort</div>
-                          </div>
-                        </div>
-                        <div className={`w-4 h-4 rounded-full flex items-center justify-center border ${
-                          thinkingLevel === 'deep' ? 'border-premium-blue bg-premium-blue text-white' : (isDarkMode ? 'border-white/25' : 'border-black/25')
-                        }`}>
-                          {thinkingLevel === 'deep' && <Check className="w-3 h-3" />}
-                        </div>
-                      </button>
                     </div>
                   </>
                 )}
@@ -2536,8 +2983,8 @@ export default function App() {
             {/* Merged header pill border: (Temporary Chat + Profile) OR (New Chat + Three-dot Menu) */}
             <div
               className={`flex items-center gap-0.5 p-1 rounded-full backdrop-blur-md border shadow-sm transition-colors ${
-                isDarkMode
-                  ? "bg-gray-900/25 border-white/10"
+                isDarkMode || (isLiveMode && isLiveVideoActive)
+                  ? "bg-gray-900/45 border-white/15 text-white"
                   : "bg-white/30 border-black/10"
               }`}
             >
@@ -2796,314 +3243,26 @@ export default function App() {
         {/* Floating ChatGPT-style Voice Output Player Bar */}
         <VoiceOutputPlayer isDarkMode={isDarkMode} />
 
-        {/* Chat Content */}
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          className="flex-1 overflow-y-auto overflow-x-hidden chat-scroll px-4 md:px-8 pt-20 pb-8 flex flex-col relative z-10 min-w-0"
-        >
-          {/* Network Status Banner */}
-          <AnimatePresence>
-            {(isOffline || isSlowNetwork) && (
-              <motion.div
-                initial={{ opacity: 0, y: -20 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -20 }}
-                className="absolute top-20 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 bg-premium-surface border border-premium-border px-4 py-2 rounded-full shadow-lg"
-              >
-                {isOffline ? (
-                  <>
-                    <WifiOff className="w-4 h-4 text-amber-500" />
-                    <span className="text-sm font-medium text-premium-text">
-                      Offline Mode — Cached app &amp; conversations available
-                    </span>
-                  </>
-                ) : isSlowNetwork ? (
-                  <>
-                    <div className="relative flex items-center justify-center w-5 h-5">
-                       <svg className="absolute inset-0 w-full h-full animate-[spin_1.5s_linear_infinite]" viewBox="0 0 24 24" fill="none">
-                          <circle cx="12" cy="12" r="10" stroke="url(#gradient-spark)" strokeWidth="2" strokeDasharray="16 48" strokeLinecap="round" />
-                          <defs>
-                            <linearGradient id="gradient-spark" x1="0%" y1="0%" x2="100%" y2="100%">
-                              <stop offset="0%" stopColor="#1e3a8a" />
-                              <stop offset="100%" stopColor="#ec4899" />
-                            </linearGradient>
-                          </defs>
-                       </svg>
-                    </div>
-                    <span className="text-sm font-medium text-premium-text">Reconnecting...</span>
-                  </>
-                ) : null}
-              </motion.div>
-            )}
-          </AnimatePresence>
-          {!activeSessionId ||
-          !activeSession ||
-          activeSession.messages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-between max-w-5xl xl:max-w-6xl mx-auto w-full min-w-0 pb-2">
-              <div className="flex-1 flex flex-col justify-center items-center text-center px-4">
-                <AnimatePresence mode="wait">
-                  {isTemporaryChat ? (
-                    <motion.div
-                      key="temp-chat-greeting"
-                      initial={{ opacity: 0, y: 15 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -15 }}
-                      transition={{ duration: 0.25, ease: "easeOut" }}
-                      transformTemplate={(_latest, generated) =>
-                        generated === "translateY(0px)" || generated === "translateY(0px) translateZ(0)" || generated === "none"
-                          ? "none"
-                          : generated
-                      }
-                      className="flex flex-col items-center justify-center text-center max-w-lg mx-auto select-none px-4"
-                    >
-                      <h1
-                        className="text-3xl sm:text-4xl md:text-5xl font-black tracking-tight leading-tight mb-2.5 animate-shine"
-                        style={{
-                          backgroundImage: isDarkMode
-                            ? 'linear-gradient(90deg, #f4f4f5 0%, #60a5fa 25%, #c084fc 50%, #60a5fa 75%, #f4f4f5 100%)'
-                            : 'linear-gradient(90deg, #18181b 0%, #3b82f6 25%, #a855f7 50%, #3b82f6 75%, #18181b 100%)',
-                          backgroundSize: '200% 100%',
-                          WebkitBackgroundClip: 'text',
-                          WebkitTextFillColor: 'transparent',
-                          color: 'transparent'
-                        }}
-                      >
-                        Temporary chat
-                      </h1>
-                      <p className="text-base sm:text-lg font-medium text-gray-700 dark:text-zinc-300 mb-4">
-                        This chat won't save or appear in history
-                      </p>
-
-                      {/* Selected option showing below this: Personalized / Unpersonalized */}
-                      <button
-                        onClick={() => setIsTempChatSettingsOpen(true)}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-semibold text-black dark:text-white shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-700 transition-all cursor-pointer group"
-                      >
-                        <span className="capitalize">{tempChatMode === "personalized" ? "Personalized" : "Unpersonalized"}</span>
-                        <ChevronDown className="w-4 h-4 text-gray-500 group-hover:text-black dark:group-hover:text-white transition-colors" />
-                      </button>
-                    </motion.div>
-                  ) : (
-                    <motion.div
-                      key={greeting.id}
-                      initial={{ opacity: 0, y: 15 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -15 }}
-                      transition={{ duration: 0.25, ease: "easeOut" }}
-                      transformTemplate={(_latest, generated) =>
-                        generated === "translateY(0px)" || generated === "translateY(0px) translateZ(0)" || generated === "none"
-                          ? "none"
-                          : generated
-                      }
-                      className="flex flex-col items-center justify-center text-center max-w-2xl mx-auto select-none"
-                    >
-                      {/* Adi AI Logo at top middle on screen */}
-                      <div className="w-32 h-32 sm:w-40 sm:h-40 md:w-48 md:h-48 mb-6 sm:mb-8 flex items-center justify-center">
-                        <AdiLogo
-                          state="full"
-                          className="w-full h-full object-contain drop-shadow-md"
-                          title="Adi AI"
-                        />
-                      </div>
-
-                      <h1 
-                        className="text-4xl sm:text-5xl md:text-6xl font-black tracking-tight leading-tight mb-2 pb-1 animate-shine"
-                        style={{ 
-                          backgroundImage: 'linear-gradient(90deg, #1e3a8a 0%, #2563eb 14%, #9333ea 27%, #ec4899 39%, #fb7185 45%, #fef08a 50%, #fb7185 55%, #ec4899 61%, #9333ea 73%, #2563eb 86%, #1e3a8a 100%)',
-                          backgroundSize: '200% 100%',
-                          WebkitBackgroundClip: 'text',
-                          WebkitTextFillColor: 'transparent',
-                          color: 'transparent'
-                        }}
-                      >
-                        {greeting.title}
-                      </h1>
-                      <h3
-                        className={`text-xl sm:text-2xl md:text-3xl font-medium tracking-tight ${
-                          greeting.id === "12" ? "text-black" : "text-premium-text-dim"
-                        }`}
-                        style={greeting.id === "12" ? { color: "#000000" } : undefined}
-                      >
-                        {greeting.subtitle}
-                      </h3>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+        {/* Chat Content & Inline Live Call Workspace */}
+        {isLiveMode ? (
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center pt-16">
+                <div className="w-8 h-8 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
               </div>
-
-              {/* Flash Cards: Only show to new users who haven't signed in, and not in temporary chat */}
-              {!user && !isTemporaryChat && (
-                <div className="flex overflow-x-auto w-full gap-2 pb-2 no-scrollbar snap-x animate-fadeIn">
-                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
-                    <PromptCard
-                      icon={
-                        <svg
-                          className="w-4 h-4 text-premium-blue fill-current"
-                          viewBox="0 0 24 24"
-                          xmlns="http://www.w3.org/2000/svg"
-                        >
-                          <path d="M12 0C12 6.627 17.373 12 24 12C17.373 12 12 17.373 12 24C12 17.373 6.627 12 0 12C6.627 12 12 6.627 12 0Z" />
-                        </svg>
-                      }
-                      title="Explain a concept"
-                      desc="Break down ideas and topics in a simple way"
-                      onClick={() =>
-                        handleSend(
-                          "Explain a concept: Break down ideas and topics in a simple way",
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
-                    <PromptCard
-                      icon={<svg className="w-4 h-4 text-premium-blue" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3L1 9L12 15L21 10.09V17H23V9M5 13.18V17.18L12 21L19 17.18V13.18L12 17L5 13.18Z" /></svg>}
-                      title="Homework Helper"
-                      desc="Step-by-step guidance and adaptive hints for your assignments"
-                      onClick={() =>
-                        handleSend(
-                          "I need help with my homework. Please act as my Homework Helper. Guide me step-by-step and track my understanding.",
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
-                    <PromptCard
-                      icon={<svg className="w-4 h-4 text-premium-blue" viewBox="0 0 24 24" fill="currentColor"><path d="M12 20C7.59 20 4 16.41 4 12C4 7.59 7.59 4 12 4C16.41 4 20 7.59 20 12C20 16.41 16.41 20 12 20M12 2A10 10 0 0 0 2 12A10 10 0 0 0 12 22A10 10 0 0 0 22 12A10 10 0 0 0 12 2M13 7H11V13H16.2L15 14.5L11.5 12.5V7Z" /></svg>}
-                      title="Revision Mode"
-                      desc="Review key concepts and take quick quizzes to test your memory"
-                      onClick={() =>
-                        handleSend(
-                          "Let's enter Revision Mode. Give me a quick review of my weak areas and quiz me to test my memory.",
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
-                    <PromptCard
-                      icon={<svg className="w-4 h-4 text-premium-blue" viewBox="0 0 24 24" fill="currentColor"><path d="M18,22A2,2 0 0,0 20,20V4C20,2.89 19.1,2 18,2H12V9L9.5,7.5L7,9V2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18Z" /></svg>}
-                      title="Chapter-wise Study Helper"
-                      desc="Master topics chapter by chapter with structured learning"
-                      onClick={() =>
-                        handleSend(
-                          "I want to study chapter-wise. Please act as my Chapter-wise Study Helper. Break down the topic into logical chapters and let's go through them one by one.",
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
-                    <PromptCard
-                      icon={<MessageSquare className="w-4 h-4 text-premium-blue" />}
-                      title="Help me write"
-                      desc="Write stories, emails, blogs and more"
-                      onClick={() =>
-                        handleSend(
-                          "Help me write: Write stories, emails, blogs and more",
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
-                    <PromptCard
-                      icon={<Lightbulb className="w-4 h-4 text-premium-blue" />}
-                      title="Give me ideas"
-                      desc="Get inspiration and suggestions for any topic"
-                      onClick={() =>
-                        handleSend(
-                          "Give me ideas: Get inspiration and suggestions for any topic",
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
-                    <PromptCard
-                      icon={<BarChart2 className="w-4 h-4 text-premium-blue" />}
-                      title="Analyze data"
-                      desc="Solve problemo and analyze data"
-                      onClick={() =>
-                        handleSend(
-                          "Analyze data: Solve problemo and analyze data",
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
-                    <PromptCard
-                      icon={<ImageIcon className="w-4 h-4 text-premium-blue" />}
-                      title="Enhance Images"
-                      desc="Upscale and enhance to ultra HD quality"
-                      onClick={() =>
-                        handleSend(
-                          "I want to enhance an image. Let me upload it to you first, and then you can enhance it to ultra HD quality.",
-                        )
-                      }
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="max-w-5xl xl:max-w-6xl mx-auto w-full min-w-0">
-              {activeSession?.messages.map((msg, index) => (
-                <MessageBubble
-                  key={`msg-${msg.id || 'm'}-${index}`}
-                  message={msg}
-                  onEdit={handleEditMessage}
-                  onRegenerate={handleRegenerate}
-                  voiceSetting={voice}
-                  isDarkMode={isDarkMode}
-                  modelType={adiEngine === "adi_ai" ? adiAstraModel : model}
-                  adiEngine={msg.adiEngineUsed || adiEngine}
-                  userQuery={index > 0 ? activeSession.messages[index - 1].content : ""}
-                  userCreationMode={index > 0 ? activeSession.messages[index - 1].creationMode : msg.creationMode}
-                  userAttachments={index > 0 ? activeSession.messages[index - 1].attachments : undefined}
-                  userMediaItems={index > 0 ? activeSession.messages[index - 1].mediaItems : undefined}
-                  userPhotoURL={user?.photoURL}
-                  threeDGenerationEngine={threeDGenerationEngine}
-                  allowThreeDFallback={allowThreeDFallback}
-                  language={language}
-                  accentColor={accentColor}
-                  isLoading={isLoading}
-                  isLatestMessage={index === (activeSession.messages.length - 1)}
-                />
-              ))}
-              {/* Removed redundant indicator as MessageBubble handles it */}
-            </div>
-          )}
-        </div>
-
-        {/* Input Area */}
-        <InputArea
-          accentColor={accentColor}
-          language={language}
-          thinkingLevel={thinkingLevel}
-          onThinkingLevelChange={setThinkingLevel}
-          onSend={(text, imgs, mediaMetas, mode) => handleSend(text, imgs, undefined, undefined, mediaMetas, mode)}
-          onStop={handleStop}
-          isLoading={isLoading}
-          showScrollBottom={showScrollBottom}
-          onScrollToBottom={() => scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })}
-          onLiveModeClick={() => {
-            if (typeof window !== "undefined" && window.speechSynthesis) {
-              window.speechSynthesis.getVoices();
-              const u = new SpeechSynthesisUtterance("");
-              u.volume = 0;
-              window.speechSynthesis.speak(u);
             }
-            setIsLiveMode(true);
-          }}
-          onOpenPlugins={() => setIsPluginsOpen(true)}
-          isDarkMode={isDarkMode}
-          onOpenQuiz={() => setIsQuizOpen(true)}
-        />
-      </main>
-      <Suspense fallback={null}>
-        <AnimatePresence>
-          {isLiveMode && (
+          >
             <LiveCall
-              onClose={() => setIsLiveMode(false)}
+              onClose={() => {
+                setIsLiveMode(false);
+                setIsLiveVideoActive(false);
+              }}
+              onUpsertMessage={upsertLiveMessage}
+              onVideoStateChange={setIsLiveVideoActive}
               activeSessionId={activeSessionId}
               sessions={sessions}
+              hasConversationMessages={hasUserSentMessage}
+              isDarkMode={isDarkMode}
               userId={user?.uid || (typeof window !== "undefined" ? localStorage.getItem("adi_current_user_uid") || undefined : undefined)}
               userDisplayName={user?.displayName || user?.email?.split("@")[0] || ""}
               voiceSetting={voice}
@@ -3113,24 +3272,367 @@ export default function App() {
               adiType={adiType}
               adiEngine={adiEngine}
               model={adiEngine === "adi_ai" ? adiAstraModel : model}
-              onNewMessage={(msg) => {
-                setSessions((prev) => {
-                  const updated = prev.map((s) =>
-                    s.id === activeSessionId
-                      ? {
-                          ...s,
-                          messages: [...s.messages, msg],
-                          updatedAt: new Date(),
-                        }
-                      : s,
-                  );
-                  return updated;
-                });
+              liveModelMode={liveModelMode}
+              onLiveModelModeChange={setLiveModelMode}
+            >
+              {hasUserSentMessage && (
+                <div
+                  ref={scrollRef}
+                  onScroll={handleScroll}
+                  className={`flex-1 overflow-y-auto overflow-x-hidden scroll-smooth chat-scroll px-4 md:px-8 pt-3 pb-4 flex flex-col relative z-10 min-w-0 ${
+                    isLiveVideoActive ? "text-white" : ""
+                  }`}
+                >
+                  <div className="max-w-5xl xl:max-w-6xl mx-auto w-full min-w-0">
+                    <AnimatePresence initial={true}>
+                      {activeSession?.messages.map((msg, index) => (
+                        <motion.div
+                          key={`live-msg-${msg.id || 'm'}-${index}`}
+                          layout="position"
+                          initial={{ opacity: 0, y: 14, scale: 0.985 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: -8 }}
+                          transition={{
+                            layout: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
+                            opacity: { duration: 0.24, ease: "easeOut" },
+                            y: { duration: 0.28, ease: [0.22, 1, 0.36, 1] },
+                            scale: { duration: 0.26, ease: [0.22, 1, 0.36, 1] },
+                          }}
+                        >
+                          <MessageBubble
+                            message={msg}
+                            onEdit={handleEditMessage}
+                            onRegenerate={handleRegenerate}
+                            voiceSetting={voice}
+                            isDarkMode={isDarkMode || isLiveVideoActive}
+                            modelType={adiEngine === "adi_ai" ? adiAstraModel : model}
+                            adiEngine={msg.adiEngineUsed || adiEngine}
+                            userQuery={index > 0 ? activeSession.messages[index - 1].content : ""}
+                            userCreationMode={index > 0 ? activeSession.messages[index - 1].creationMode : msg.creationMode}
+                            userAttachments={index > 0 ? activeSession.messages[index - 1].attachments : undefined}
+                            userMediaItems={index > 0 ? activeSession.messages[index - 1].mediaItems : undefined}
+                            userPhotoURL={user?.photoURL}
+                            threeDGenerationEngine={threeDGenerationEngine}
+                            allowThreeDFallback={allowThreeDFallback}
+                            language={language}
+                            accentColor={accentColor}
+                            isLoading={isLoading}
+                            isLatestMessage={index === (activeSession.messages.length - 1)}
+                            onApproveConfirmation={handleApproveAmaiConfirmation}
+                          />
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
+                  </div>
+                </div>
+              )}
+            </LiveCall>
+          </Suspense>
+        ) : (
+          <>
+            <div
+              ref={scrollRef}
+              onScroll={handleScroll}
+              className="flex-1 overflow-y-auto overflow-x-hidden chat-scroll px-4 md:px-8 pt-20 pb-8 flex flex-col relative z-10 min-w-0"
+            >
+              {/* Network Status Banner */}
+              <AnimatePresence>
+                {(isOffline || isSlowNetwork) && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -20 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -20 }}
+                    className="absolute top-20 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 bg-premium-surface border border-premium-border px-4 py-2 rounded-full shadow-lg"
+                  >
+                    {isOffline ? (
+                      <>
+                        <WifiOff className="w-4 h-4 text-amber-500" />
+                        <span className="text-sm font-medium text-premium-text">
+                          Offline Mode — Cached app &amp; conversations available
+                        </span>
+                      </>
+                    ) : isSlowNetwork ? (
+                      <>
+                        <div className="relative flex items-center justify-center w-5 h-5">
+                           <svg className="absolute inset-0 w-full h-full animate-[spin_1.5s_linear_infinite]" viewBox="0 0 24 24" fill="none">
+                              <circle cx="12" cy="12" r="10" stroke="url(#gradient-spark)" strokeWidth="2" strokeDasharray="16 48" strokeLinecap="round" />
+                              <defs>
+                                <linearGradient id="gradient-spark" x1="0%" y1="0%" x2="100%" y2="100%">
+                                  <stop offset="0%" stopColor="#1e3a8a" />
+                                  <stop offset="100%" stopColor="#ec4899" />
+                                </linearGradient>
+                              </defs>
+                           </svg>
+                        </div>
+                        <span className="text-sm font-medium text-premium-text">Reconnecting...</span>
+                      </>
+                    ) : null}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              {!activeSessionId ||
+              !activeSession ||
+              activeSession.messages.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-between max-w-5xl xl:max-w-6xl mx-auto w-full min-w-0 pb-2">
+                  <div className="flex-1 flex flex-col justify-center items-center text-center px-4">
+                    <AnimatePresence mode="wait">
+                      {isTemporaryChat ? (
+                        <motion.div
+                          key="temp-chat-greeting"
+                          initial={{ opacity: 0, y: 15 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -15 }}
+                          transition={{ duration: 0.25, ease: "easeOut" }}
+                          transformTemplate={(_latest, generated) =>
+                            generated === "translateY(0px)" || generated === "translateY(0px) translateZ(0)" || generated === "none"
+                              ? "none"
+                              : generated
+                          }
+                          className="flex flex-col items-center justify-center text-center max-w-lg mx-auto select-none px-4"
+                        >
+                          <h1
+                            className="text-3xl sm:text-4xl md:text-5xl font-black tracking-tight leading-tight mb-2.5 animate-shine"
+                            style={{
+                              backgroundImage: isDarkMode
+                                ? 'linear-gradient(90deg, #f4f4f5 0%, #60a5fa 25%, #c084fc 50%, #60a5fa 75%, #f4f4f5 100%)'
+                                : 'linear-gradient(90deg, #18181b 0%, #3b82f6 25%, #a855f7 50%, #3b82f6 75%, #18181b 100%)',
+                              backgroundSize: '200% 100%',
+                              WebkitBackgroundClip: 'text',
+                              WebkitTextFillColor: 'transparent',
+                              color: 'transparent'
+                            }}
+                          >
+                            Temporary chat
+                          </h1>
+                          <p className="text-base sm:text-lg font-medium text-gray-700 dark:text-zinc-300 mb-4">
+                            This chat won't save or appear in history
+                          </p>
+
+                          {/* Selected option showing below this: Personalized / Unpersonalized */}
+                          <button
+                            onClick={() => setIsTempChatSettingsOpen(true)}
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-semibold text-black dark:text-white shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-700 transition-all cursor-pointer group"
+                          >
+                            <span className="capitalize">{tempChatMode === "personalized" ? "Personalized" : "Unpersonalized"}</span>
+                            <ChevronDown className="w-4 h-4 text-gray-500 group-hover:text-black dark:group-hover:text-white transition-colors" />
+                          </button>
+                        </motion.div>
+                      ) : (
+                        <motion.div
+                          key={greeting.id}
+                          initial={{ opacity: 0, y: 15 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -15 }}
+                          transition={{ duration: 0.25, ease: "easeOut" }}
+                          transformTemplate={(_latest, generated) =>
+                            generated === "translateY(0px)" || generated === "translateY(0px) translateZ(0)" || generated === "none"
+                              ? "none"
+                              : generated
+                          }
+                          className="flex flex-col items-center justify-center text-center max-w-2xl mx-auto select-none"
+                        >
+                          {/* Adi AI Logo at top middle on screen */}
+                          <div className="w-32 h-32 sm:w-40 sm:h-40 md:w-48 md:h-48 mb-6 sm:mb-8 flex items-center justify-center">
+                            <AdiLogo
+                              state="full"
+                              className="w-full h-full object-contain drop-shadow-md"
+                              title="Adi AI"
+                            />
+                          </div>
+
+                          <h1 
+                            className="text-4xl sm:text-5xl md:text-6xl font-black tracking-tight leading-tight mb-2 pb-1 animate-shine"
+                            style={{ 
+                              backgroundImage: 'linear-gradient(90deg, #1e3a8a 0%, #2563eb 14%, #9333ea 27%, #ec4899 39%, #fb7185 45%, #fef08a 50%, #fb7185 55%, #ec4899 61%, #9333ea 73%, #2563eb 86%, #1e3a8a 100%)',
+                              backgroundSize: '200% 100%',
+                              WebkitBackgroundClip: 'text',
+                              WebkitTextFillColor: 'transparent',
+                              color: 'transparent'
+                            }}
+                          >
+                            {greeting.title}
+                          </h1>
+                          <h3
+                            className={`text-xl sm:text-2xl md:text-3xl font-medium tracking-tight ${
+                              greeting.id === "12" ? "text-black" : "text-premium-text-dim"
+                            }`}
+                            style={greeting.id === "12" ? { color: "#000000" } : undefined}
+                          >
+                            {greeting.subtitle}
+                          </h3>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+
+                  {/* Flash Cards: Only show to new users who haven't signed in, and not in temporary chat */}
+                  {!user && !isTemporaryChat && (
+                    <div className="flex overflow-x-auto w-full gap-2 pb-2 no-scrollbar snap-x animate-fadeIn">
+                      <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                        <PromptCard
+                          icon={
+                            <svg
+                              className="w-4 h-4 text-premium-blue fill-current"
+                              viewBox="0 0 24 24"
+                              xmlns="http://www.w3.org/2000/svg"
+                            >
+                              <path d="M12 0C12 6.627 17.373 12 24 12C17.373 12 12 17.373 12 24C12 17.373 6.627 12 0 12C6.627 12 12 6.627 12 0Z" />
+                            </svg>
+                          }
+                          title="Explain a concept"
+                          desc="Break down ideas and topics in a simple way"
+                          onClick={() =>
+                            handleSend(
+                              "Explain a concept: Break down ideas and topics in a simple way",
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                        <PromptCard
+                          icon={<svg className="w-4 h-4 text-premium-blue" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3L1 9L12 15L21 10.09V17H23V9M5 13.18V17.18L12 21L19 17.18V13.18L12 17L5 13.18Z" /></svg>}
+                          title="Homework Helper"
+                          desc="Step-by-step guidance and adaptive hints for your assignments"
+                          onClick={() =>
+                            handleSend(
+                              "I need help with my homework. Please act as my Homework Helper. Guide me step-by-step and track my understanding.",
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                        <PromptCard
+                          icon={<svg className="w-4 h-4 text-premium-blue" viewBox="0 0 24 24" fill="currentColor"><path d="M12 20C7.59 20 4 16.41 4 12C4 7.59 7.59 4 12 4C16.41 4 20 7.59 20 12C20 16.41 16.41 20 12 20M12 2A10 10 0 0 0 2 12A10 10 0 0 0 12 22A10 10 0 0 0 22 12A10 10 0 0 0 12 2M13 7H11V13H16.2L15 14.5L11.5 12.5V7Z" /></svg>}
+                          title="Revision Mode"
+                          desc="Review key concepts and take quick quizzes to test your memory"
+                          onClick={() =>
+                            handleSend(
+                              "Let's enter Revision Mode. Give me a quick review of my weak areas and quiz me to test my memory.",
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                        <PromptCard
+                          icon={<svg className="w-4 h-4 text-premium-blue" viewBox="0 0 24 24" fill="currentColor"><path d="M18,22A2,2 0 0,0 20,20V4C20,2.89 19.1,2 18,2H12V9L9.5,7.5L7,9V2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18Z" /></svg>}
+                          title="Chapter-wise Study Helper"
+                          desc="Master topics chapter by chapter with structured learning"
+                          onClick={() =>
+                            handleSend(
+                              "I want to study chapter-wise. Please act as my Chapter-wise Study Helper. Break down the topic into logical chapters and let's go through them one by one.",
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                        <PromptCard
+                          icon={<MessageSquare className="w-4 h-4 text-premium-blue" />}
+                          title="Help me write"
+                          desc="Write stories, emails, blogs and more"
+                          onClick={() =>
+                            handleSend(
+                              "Help me write: Write stories, emails, blogs and more",
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                        <PromptCard
+                          icon={<Lightbulb className="w-4 h-4 text-premium-blue" />}
+                          title="Give me ideas"
+                          desc="Get inspiration and suggestions for any topic"
+                          onClick={() =>
+                            handleSend(
+                              "Give me ideas: Get inspiration and suggestions for any topic",
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                        <PromptCard
+                          icon={<BarChart2 className="w-4 h-4 text-premium-blue" />}
+                          title="Analyze data"
+                          desc="Solve problemo and analyze data"
+                          onClick={() =>
+                            handleSend(
+                              "Analyze data: Solve problemo and analyze data",
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="min-w-[140px] md:min-w-[160px] flex-1 snap-start">
+                        <PromptCard
+                          icon={<ImageIcon className="w-4 h-4 text-premium-blue" />}
+                          title="Enhance Images"
+                          desc="Upscale and enhance to ultra HD quality"
+                          onClick={() =>
+                            handleSend(
+                              "I want to enhance an image. Let me upload it to you first, and then you can enhance it to ultra HD quality.",
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="max-w-5xl xl:max-w-6xl mx-auto w-full min-w-0">
+                  {activeSession?.messages.map((msg, index) => (
+                    <MessageBubble
+                      key={`msg-${msg.id || 'm'}-${index}`}
+                      message={msg}
+                      onEdit={handleEditMessage}
+                      onRegenerate={handleRegenerate}
+                      voiceSetting={voice}
+                      isDarkMode={isDarkMode}
+                      modelType={adiEngine === "adi_ai" ? adiAstraModel : model}
+                      adiEngine={msg.adiEngineUsed || adiEngine}
+                      userQuery={index > 0 ? activeSession.messages[index - 1].content : ""}
+                      userCreationMode={index > 0 ? activeSession.messages[index - 1].creationMode : msg.creationMode}
+                      userAttachments={index > 0 ? activeSession.messages[index - 1].attachments : undefined}
+                      userMediaItems={index > 0 ? activeSession.messages[index - 1].mediaItems : undefined}
+                      userPhotoURL={user?.photoURL}
+                      threeDGenerationEngine={threeDGenerationEngine}
+                      allowThreeDFallback={allowThreeDFallback}
+                      language={language}
+                      accentColor={accentColor}
+                      isLoading={isLoading}
+                      isLatestMessage={index === (activeSession.messages.length - 1)}
+                      onApproveConfirmation={handleApproveAmaiConfirmation}
+                    />
+                  ))}
+                  {/* Removed redundant indicator as MessageBubble handles it */}
+                </div>
+              )}
+            </div>
+
+            {/* Input Area */}
+            <InputArea
+              accentColor={accentColor}
+              language={language}
+              thinkingLevel={thinkingLevel}
+              onThinkingLevelChange={setThinkingLevel}
+              onSend={(text, imgs, mediaMetas, mode) => handleSend(text, imgs, undefined, undefined, mediaMetas, mode)}
+              onStop={handleStop}
+              isLoading={isLoading}
+              showScrollBottom={showScrollBottom}
+              onScrollToBottom={() => scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })}
+              onLiveModeClick={() => {
+                if (typeof window !== "undefined" && window.speechSynthesis) {
+                  window.speechSynthesis.getVoices();
+                  const u = new SpeechSynthesisUtterance("");
+                  u.volume = 0;
+                  window.speechSynthesis.speak(u);
+                }
+                setIsLiveMode(true);
               }}
+              onOpenPlugins={() => setIsPluginsOpen(true)}
+              isDarkMode={isDarkMode}
+              onOpenQuiz={() => setIsQuizOpen(true)}
             />
-          )}
-        </AnimatePresence>
-      </Suspense>
+          </>
+        )}
+      </main>
 
       <Suspense fallback={null}>
         {isSettingsOpen && (

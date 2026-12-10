@@ -87,6 +87,11 @@ interface MessageBubbleProps {
   isLoading?: boolean;
   isLatestMessage?: boolean;
   adiEngine?: "adi_ai" | "gemini" | "puter";
+  onApproveConfirmation?: (
+    messageId: string,
+    confirmations: NonNullable<Message["pendingConfirmations"]>,
+    approved: boolean
+  ) => void;
 }
 
 const SPARK_WATERMARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="Spark">
@@ -1336,7 +1341,8 @@ const MessageBubble = ({
   accentColor = "blue",
   isLoading = false,
   isLatestMessage = false,
-  adiEngine = "adi_ai"
+  adiEngine = "adi_ai",
+  onApproveConfirmation,
 }: MessageBubbleProps) => {
   const isUser = message.role === "user";
   const displayText = message.content;
@@ -1861,10 +1867,12 @@ const MessageBubble = ({
       span: renderWithCursor("span"),
       a: renderWithCursor("a"),
       table: ({ node, children, ...props }: any) => (
-        <div className="w-full max-w-full overflow-x-auto my-4 rounded-xl border border-premium-border/60 custom-scrollbar">
-          <table className="w-full border-collapse !my-0 text-sm" {...props}>
-            {children}
-          </table>
+        <div className="grid grid-cols-[minmax(0,1fr)] w-full max-w-full min-w-0 my-4">
+          <div className="w-full max-w-full min-w-0 overflow-x-auto overflow-y-hidden rounded-xl border border-premium-border/60 custom-scrollbar">
+            <table className="w-max min-w-full border-collapse !my-0 text-sm whitespace-normal" {...props}>
+              {children}
+            </table>
+          </div>
         </div>
       ),
       // @ts-ignore - custom components
@@ -2477,6 +2485,8 @@ const MessageBubble = ({
                   <span>
                     {(() => {
                       const rm = message.responseMode;
+                      if (rm === 'Astra Live' || rm === 'Live') return 'Astra Live';
+                      if (rm === 'Astra Deep' || rm === 'Astra Live Deep' || rm === 'Live Deep') return 'Astra Deep';
                       if (rm === 'Astra Lite' || rm === 'Adi Lite' || rm === 'Lite') return 'Astra Lite';
                       if (rm === 'Astra Flux' || rm === 'Adi Flux' || rm === 'Flux') return 'Astra Flux';
                       if (rm === 'Astra Pro' || rm === 'Adi Pro' || rm === 'Pro') return 'Astra Pro';
@@ -2484,12 +2494,16 @@ const MessageBubble = ({
                       if (rm === 'Fastest Answer') return 'Astra Lite';
 
                       const pubId = (message.responseModelPublicId || '').toLowerCase();
+                      if (pubId.includes('live-deep') || pubId.includes('live-extended')) return 'Astra Deep';
+                      if (pubId.includes('-live') || pubId === 'adi-astra-live') return 'Astra Live';
                       if (pubId.includes('-lite')) return 'Astra Lite';
                       if (pubId.includes('-flux')) return 'Astra Flux';
                       if (pubId.includes('-pro')) return 'Astra Pro';
                       if (pubId.includes('-codex')) return 'Adi Codex Pro';
 
                       const m = message.actualModelUsed?.toLowerCase() || '';
+                      if (m.includes('live-extended') || m.includes('live-deep')) return 'Astra Deep';
+                      if (m.includes('live')) return 'Astra Live';
                       if (m.includes('codex')) return 'Adi Codex Pro';
                       if (m.includes('pro-preview') || m.includes('deep') || m === 'pro' || m.includes('pro deep') || m.includes('r1')) {
                         return 'Astra Pro';
@@ -2580,10 +2594,10 @@ const MessageBubble = ({
           className={`flex flex-col gap-2 min-w-0 w-full`}
         >
           <div
-            className={`whitespace-pre-wrap text-[15px] leading-relaxed w-full min-w-0 max-w-full ${
+            className={`text-[15px] leading-relaxed w-full min-w-0 max-w-full ${
               isUser
-                ? "bg-premium-surface border border-premium-border text-premium-text p-4 rounded-3xl rounded-tr-sm shadow-sm"
-                : "bg-transparent border-none text-premium-text py-0"
+                ? "whitespace-pre-wrap bg-premium-surface border border-premium-border text-premium-text p-4 rounded-3xl rounded-tr-sm shadow-sm"
+                : "whitespace-normal bg-transparent border-none text-premium-text py-0"
             }`}
           >
             {message.attachments && message.attachments.length > 0 && (
@@ -2705,6 +2719,63 @@ const MessageBubble = ({
                       isDarkMode={Boolean(isDarkMode)}
                     />
                   )}
+                  {message.pendingConfirmations &&
+                    message.pendingConfirmations.length > 0 &&
+                    message.amaiRunStatus === "requires_approval" &&
+                    onApproveConfirmation && (
+                      <div
+                        className={`my-2 rounded-xl border p-3.5 text-xs space-y-2.5 max-w-2xl ${
+                          isDarkMode
+                            ? "border-amber-500/40 bg-amber-950/25 text-amber-100"
+                            : "border-amber-300 bg-amber-50 text-amber-950"
+                        }`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="font-semibold flex items-center gap-2">
+                          <span>Authorization required before running external action</span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {message.pendingConfirmations.map((c, idx) => (
+                            <div key={`${c.toolName}-${idx}`} className="text-[11px] leading-snug">
+                              <span className="font-mono font-semibold">{c.displayName || c.toolName}</span>
+                              {": "}
+                              <span>{c.reason}</span>
+                              {c.argsSummary && Object.keys(c.argsSummary).length > 0 && (
+                                <pre className="mt-1 p-2 rounded bg-black/25 text-[10px] font-mono overflow-x-auto">
+                                  {JSON.stringify(c.argsSummary, null, 2)}
+                                </pre>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={Boolean(isLoading)}
+                            onClick={() =>
+                              onApproveConfirmation(message.id, message.pendingConfirmations!, true)
+                            }
+                            className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Approve & Execute
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(isLoading)}
+                            onClick={() =>
+                              onApproveConfirmation(message.id, message.pendingConfirmations!, false)
+                            }
+                            className={`px-3.5 py-1.5 rounded-lg border font-medium cursor-pointer disabled:opacity-50 ${
+                              isDarkMode
+                                ? "border-amber-500/30 hover:bg-white/10"
+                                : "border-amber-400 hover:bg-amber-100"
+                            }`}
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   <div 
                     id={`pdf-content-${message.id}`}
                     className="relative w-full min-w-0 max-w-full"
@@ -2732,7 +2803,7 @@ const MessageBubble = ({
                     </motion.div>
                     )
                   ) : (
-                    <div className="ai-response-text w-full min-w-0 max-w-full">
+                    <div className="ai-response-text grid grid-cols-[minmax(0,1fr)] w-full min-w-0 max-w-full">
                       {isDeepResearch && (
                         <div className={`mb-5 p-4 sm:p-5 rounded-2xl border transition-all shadow-md w-full ${
                           isDarkMode
@@ -3625,6 +3696,8 @@ export default React.memo(MessageBubble, (prevProps, nextProps) => {
     prevProps.message.pluginSources === nextProps.message.pluginSources &&
     prevProps.message.artifacts === nextProps.message.artifacts &&
     prevProps.message.agentEvents === nextProps.message.agentEvents &&
+    prevProps.message.pendingConfirmations === nextProps.message.pendingConfirmations &&
+    prevProps.message.amaiRunStatus === nextProps.message.amaiRunStatus &&
     prevProps.message.actualModelUsed === nextProps.message.actualModelUsed &&
     prevProps.message.actualThinkingUsed === nextProps.message.actualThinkingUsed &&
     prevProps.message.responseMode === nextProps.message.responseMode &&

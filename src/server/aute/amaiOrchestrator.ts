@@ -18,6 +18,7 @@ import { getUserPermissionPolicy, hydrateUserPermissionPolicy } from "./permissi
 import { globalToolRegistry } from "./toolRegistry.ts";
 import { hydrateDeveloperTools } from "../developer/customToolsEngine.ts";
 import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.ts";
+import { getPreferredGeminiApiKey } from "../core/aiClients.ts";
 
 export const AMAI_AGENT_ROSTER: AmaiAgentSpec[] = [
   {
@@ -123,7 +124,7 @@ export const AMAI_AGENT_ROSTER: AmaiAgentSpec[] = [
 ];
 
 function getServerGeminiKey(): string {
-  return (process.env.ADI_GEMINI_API_KEY || process.env.GEMINI_API_KEY || "").trim();
+  return getPreferredGeminiApiKey();
 }
 
 const AMAI_GEMINI_MODELS = [

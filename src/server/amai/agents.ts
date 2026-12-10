@@ -34,22 +34,23 @@ export const AMAI_AGENT_PROFILES: Record<AmaiAgentId, AmaiAgentProfile> = {
     id: "coding_agent",
     name: "Coding Agent",
     role: "Software Architecture, Editing, Testing & Debugging",
-    description: "Analyzes codebases, generates/edits multi-file code inside isolated Codex sandboxes, runs tests/lint/builds, and interacts with GitHub/Vercel/Firebase/Supabase plugins.",
-    capabilities: ["Code generation", "Multi-file editing", "Debugging & testing", "Project analysis"],
+    description: "Analyzes codebases, generates/edits code, runs JavaScript/TypeScript/Python code & unit tests in isolated sandboxes, invokes Adi Codex projects, and interacts with GitHub/Vercel/Firebase/Supabase plugins.",
+    capabilities: ["Code generation", "Sandboxed code execution & unit tests", "Multi-file editing", "Project analysis"],
     allowedToolNames: [
-      "codex_run_task",
+      "code_execute_sandbox",
       "workspace_list_files",
       "workspace_read_file",
       "file_list_vault",
       "file_read_document",
       "file_generate_document",
+      "codex_run_task",
     ],
     allowedPluginPrefixes: ["github_", "vercel_", "supabase_", "firebase_", "linear_", "jira_", "cloudflare_"],
-    requiredScopes: ["public:read", "workspace:read", "workspace:write", "workspace:execute", "plugin:read"],
-    maxToolCalls: 6,
+    requiredScopes: ["public:read", "workspace:read", "workspace:write", "workspace:execute", "plugin:read", "plugin:write", "mcp:read", "mcp:write"],
+    maxToolCalls: 8,
     timeoutMs: 120_000,
     systemPrompt:
-      "You are the Adi Coding Agent. Write clean, production-grade, well-tested code using codex_run_task or workspace tools. Inspect files before claiming fixes and verify builds/tests.",
+      "You are the Adi Coding Agent. For standalone functions, algorithms, scripts, calculations, debugging, or unit tests in normal chat, write the implementation + tests and run `code_execute_sandbox` to actually execute and verify exitCode=0! Use `workspace_list_files`/`workspace_read_file` to inspect files, and `codex_run_task` only when generating or editing a multi-file Codex web project. Never claim tests passed unless `code_execute_sandbox` or `codex_run_task` returned passing output.",
   },
   browser_agent: {
     id: "browser_agent",
@@ -80,7 +81,7 @@ export const AMAI_AGENT_PROFILES: Record<AmaiAgentId, AmaiAgentProfile> = {
       "file_generate_document",
     ],
     allowedPluginPrefixes: ["sheets_"],
-    requiredScopes: ["public:read", "workspace:read", "workspace:write"],
+    requiredScopes: ["public:read", "workspace:read", "workspace:write", "workspace:execute", "plugin:read", "plugin:write"],
     maxToolCalls: 6,
     timeoutMs: 55_000,
     systemPrompt:
@@ -103,7 +104,7 @@ export const AMAI_AGENT_PROFILES: Record<AmaiAgentId, AmaiAgentProfile> = {
       "create_spreadsheet_csv",
     ],
     allowedPluginPrefixes: ["drive_", "docs_", "sheets_", "dropbox_", "onedrive_", "notion_"],
-    requiredScopes: ["public:read", "workspace:read", "workspace:write", "plugin:read", "plugin:write"],
+    requiredScopes: ["public:read", "workspace:read", "workspace:write", "plugin:read", "plugin:write", "mcp:read", "mcp:write"],
     maxToolCalls: 6,
     timeoutMs: 60_000,
     systemPrompt:
@@ -131,15 +132,15 @@ export const AMAI_AGENT_PROFILES: Record<AmaiAgentId, AmaiAgentProfile> = {
     id: "automation_agent",
     name: "Automation Agent",
     role: "Workflow Scheduling & Background Monitoring",
-    description: "Creates, schedules, pauses, resumes, cancels, and inspects multi-step persistent automation workflows with explicit external-action authorization.",
+    description: "Creates, schedules, pauses, resumes, cancels, and inspects multi-step persistent automation workflows and triggers external plugins (Gmail, Slack, Calendar, Linear, Jira) with explicit user authorization.",
     capabilities: ["Create scheduled & cron tasks", "Event & conditional workflows", "Monitor logs", "Manage pause/resume/cancel"],
     allowedToolNames: ["automation_list_status", "automation_create_workflow", "automation_manage_workflow"],
-    allowedPluginPrefixes: ["gmail_", "slack_", "discord_", "calendar_", "trello_", "jira_", "linear_"],
-    requiredScopes: ["public:read", "workspace:read", "workspace:write", "plugin:read"],
-    maxToolCalls: 4,
-    timeoutMs: 40_000,
+    allowedPluginPrefixes: ["gmail_", "slack_", "discord_", "calendar_", "trello_", "jira_", "linear_", "notion_", "github_"],
+    requiredScopes: ["public:read", "workspace:read", "workspace:write", "automation:write", "plugin:read", "plugin:write", "plugin:send", "mcp:read", "mcp:write"],
+    maxToolCalls: 5,
+    timeoutMs: 45_000,
     systemPrompt:
-      "You are the Adi Automation Agent. Build persistent scheduled/recurring/event workflows and always verify whether external actions require explicit user approval.",
+      "You are the Adi Automation Agent. Build persistent scheduled/recurring/event workflows or invoke authorized plugin actions. Never claim an email/message/workflow was executed unless its tool handler returned success.",
   },
   memory_agent: {
     id: "memory_agent",
@@ -148,7 +149,7 @@ export const AMAI_AGENT_PROFILES: Record<AmaiAgentId, AmaiAgentProfile> = {
     description: "Searches relevant user preferences, long-term facts, and project memories while strictly respecting memory controls, temporary chats, and secret protections.",
     capabilities: ["Retrieve relevant memories", "Save user-approved preferences", "Update/delete memories", "Respect privacy controls"],
     allowedToolNames: ["memory_search", "memory_save", "memory_update", "memory_delete"],
-    requiredScopes: ["public:read", "workspace:read", "workspace:write"],
+    requiredScopes: ["public:read", "workspace:read", "workspace:write", "memory:read", "memory:write"],
     maxToolCalls: 4,
     timeoutMs: 20_000,
     systemPrompt:
@@ -248,8 +249,11 @@ export function buildAgentScopedRegistry(
     const matchesExact = allowedExact.has(tool.name) || allowedExact.has(tool.id);
     const matchesPrefix = prefixes.some((p) => tool.name.startsWith(p));
     const matchesCustom =
-      tool.name.startsWith("custom_") &&
-      (agentId === "research_agent" || agentId === "coding_agent" || agentId === "automation_agent");
+      (tool.name.startsWith("custom_") || tool.sourceType === "mcp") &&
+      (agentId === "research_agent" ||
+        agentId === "coding_agent" ||
+        agentId === "file_agent" ||
+        agentId === "automation_agent");
 
     if (matchesExact || matchesPrefix || matchesCustom) {
       scoped.register(tool);

@@ -232,6 +232,7 @@ export function ThreeDStudioModal({
   const [prompt, setPrompt] = useState("");
   const [negativePrompt, setNegativePrompt] = useState("");
   const [provider, setProvider] = useState<ThreeDProviderId>(defaultProvider);
+  const [allowPaidInAuto, setAllowPaidInAuto] = useState(false);
   const [quality, setQuality] = useState<ThreeDQualityLevel>("high");
   const [referencePreview, setReferencePreview] = useState<string | null>(null);
   const [referenceDataUri, setReferenceDataUri] = useState<string | null>(null);
@@ -888,10 +889,12 @@ export function ThreeDStudioModal({
         provider: effectiveProvider,
         quality,
         allowPaid3D:
-          effectiveProvider === "gemini-fal" ||
-          effectiveProvider === "gemini-tripo" ||
-          effectiveProvider === "fal" ||
-          effectiveProvider === "tripo",
+          effectiveProvider === "auto"
+            ? allowPaidInAuto
+            : effectiveProvider === "gemini-fal" ||
+              effectiveProvider === "gemini-tripo" ||
+              effectiveProvider === "fal" ||
+              effectiveProvider === "tripo",
         signal: controller.signal,
         onProgress: (p) => {
           setLiveProgress(p);
@@ -1378,6 +1381,8 @@ export function ThreeDStudioModal({
                   liveProgress={liveProgress}
                   elapsedSeconds={elapsedSeconds}
                   errorMsg={errorMsg}
+                  allowPaidInAuto={allowPaidInAuto}
+                  onAllowPaidInAutoChange={setAllowPaidInAuto}
                 />
               )}
             </>
@@ -1447,6 +1452,7 @@ export function ThreeDStudioModal({
                 onFocusSelected={() => viewerRef.current?.focusSelected()}
                 inspectionReport={activeInspection}
                 semanticValidation={activeSemantic}
+                pipelineTelemetry={activeModelRecord?.pipelineTelemetry || liveProgress?.pipelineTelemetry || null}
               />
             </div>
           </aside>
@@ -1631,6 +1637,8 @@ export function ThreeDStudioModal({
                   liveProgress={liveProgress}
                   elapsedSeconds={elapsedSeconds}
                   errorMsg={errorMsg}
+                  allowPaidInAuto={allowPaidInAuto}
+                  onAllowPaidInAutoChange={setAllowPaidInAuto}
                 />
               )}
 
@@ -1744,6 +1752,7 @@ export function ThreeDStudioModal({
                   onFocusSelected={() => viewerRef.current?.focusSelected()}
                   inspectionReport={activeInspection}
                   semanticValidation={activeSemantic}
+                  pipelineTelemetry={activeModelRecord?.pipelineTelemetry || liveProgress?.pipelineTelemetry || null}
                 />
               )}
 

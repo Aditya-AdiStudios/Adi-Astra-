@@ -1,6 +1,6 @@
 import { ThinkingLevel, Type } from "@google/genai";
 import * as THREE from "three";
-import { getAI, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.ts";
+import { getAI, hasGeminiApiKey, isModelExhausted, markModelCooldownFromError } from "../../core/aiClients.ts";
 import type {
   Gemini3DSpec,
   ObjectCategoryId,
@@ -22,11 +22,31 @@ import { encodeRgbaPng } from "./astraTextureStudio.ts";
  */
 
 const VISION_INSPECTOR_MODELS = [
-  "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-3-flash-preview",
+  "gemini-3.8-flash",
   "gemini-4-hydrogen",
+  "gemini-3.5-flash",
 ];
+
+const SPECIALIZED_CURVED_GEOMETRY_TYPES = new Set([
+  "loft",
+  "lathe",
+  "tube",
+  "extrude",
+  "hollow_cylinder",
+  "airfoil_blade",
+  "gimbal_yoke",
+  "aerodynamic_arm",
+  "gear",
+  "thread",
+  "subdivided_hull",
+  "treaded_tire",
+  "wheel_rim",
+  "hydraulic_cylinder",
+  "tracked_tread",
+  "cab_frame",
+  "beveled_panel",
+]);
 
 const SEMANTIC_VISION_SCHEMA = {
   type: Type.OBJECT,
@@ -314,6 +334,7 @@ export async function inspectSemantics3D(options: {
   quality: ThreeDQualityLevel;
   attempt: number;
   enableVision?: boolean;
+  isCloudMesh?: boolean;
 }): Promise<SemanticValidationReport> {
   const category: ObjectCategoryId = classifyObjectCategory(
     options.prompt,
@@ -325,72 +346,309 @@ export async function inspectSemantics3D(options: {
   const box = new THREE.Box3().setFromObject(options.root);
   const bounds = new THREE.Vector3();
   if (!box.isEmpty()) box.getSize(bounds);
+  const sceneMinY = box.isEmpty() ? 0 : box.min.y;
 
   const tokens = collectMeshDescriptorTokens(options.root, options.blueprint);
-  let meshCount = 0;
+
+  interface MeshEntry {
+    name: string;
+    role: string;
+    geometryType: string;
+    groundContact: boolean;
+    tris: number;
+    hasUv: boolean;
+    hasNormal: boolean;
+    box: THREE.Box3;
+    center: THREE.Vector3;
+    size: THREE.Vector3;
+    materialKey: string;
+  }
+
+  const meshEntries: MeshEntry[] = [];
+  let totalTriangles = 0;
+  let specializedCount = 0;
+  let uvReadyCount = 0;
+  let normalReadyCount = 0;
+  const distinctMaterials = new Set<string>();
+
   options.root.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) meshCount++;
+    if (!(o as THREE.Mesh).isMesh) return;
+    const mesh = o as THREE.Mesh;
+    const geo = mesh.geometry;
+    const pos = geo?.attributes?.position;
+    const vCount = pos ? pos.count : 0;
+    const triCount = geo?.index
+      ? Math.floor(geo.index.count / 3)
+      : Math.floor(vCount / 3);
+    totalTriangles += triCount;
+
+    const hasUv = Boolean(geo?.attributes?.uv && geo.attributes.uv.count === vCount && vCount > 0);
+    const hasNormal = Boolean(geo?.attributes?.normal && geo.attributes.normal.count === vCount && vCount > 0);
+    if (hasUv) uvReadyCount++;
+    if (hasNormal) normalReadyCount++;
+
+    const geoType = String(mesh.userData?.geometryType || "");
+    if (SPECIALIZED_CURVED_GEOMETRY_TYPES.has(geoType) || triCount >= 48) {
+      specializedCount++;
+    }
+
+    const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const matKey = mat ? `${mat.name || "mat"}_${(mat as THREE.MeshStandardMaterial).color?.getHexString?.() || "std"}` : "none";
+    distinctMaterials.add(matKey);
+
+    const mBox = new THREE.Box3().setFromObject(mesh);
+    const mCenter = new THREE.Vector3();
+    const mSize = new THREE.Vector3();
+    if (!mBox.isEmpty()) {
+      mBox.getCenter(mCenter);
+      mBox.getSize(mSize);
+    }
+
+    meshEntries.push({
+      name: mesh.name || "mesh",
+      role: String(mesh.userData?.semanticRole || ""),
+      geometryType: geoType,
+      groundContact: Boolean(mesh.userData?.groundContact),
+      tris: triCount,
+      hasUv,
+      hasNormal,
+      box: mBox,
+      center: mCenter,
+      size: mSize,
+      materialKey: matKey,
+    });
   });
+
+  const meshCount = meshEntries.length;
 
   // 1. Evaluate configurable category structural rules
   const checks: SemanticCheckItem[] = [];
   const missingComponents: string[] = [];
   const dimensionOrPlacementIssues: string[] = [];
   const recommendedFixes: string[] = [];
+  const attachmentIssues: string[] = [];
   let criticalFailures = 0;
+  let spatialFailures = 0;
 
-  for (const rule of templateDef.requiredRules) {
-    const matched = tokens.filter((t) => rule.keywords.test(t));
-    const passed = matched.length >= rule.minCount;
-    if (!passed) {
-      missingComponents.push(`${rule.label} (expected >= ${rule.minCount}, found ${matched.length})`);
-      if (rule.critical) criticalFailures++;
+  if (!options.isCloudMesh) {
+    for (const rule of templateDef.requiredRules) {
+      const matched = tokens.filter((t) => rule.keywords.test(t));
+      const passed = matched.length >= rule.minCount;
+      if (!passed) {
+        missingComponents.push(`${rule.label} (expected >= ${rule.minCount}, found ${matched.length})`);
+        if (rule.critical) criticalFailures++;
+      }
+      checks.push({
+        id: rule.id,
+        label: rule.label,
+        requiredCount: rule.minCount,
+        actualCount: matched.length,
+        passed,
+        detail: passed
+          ? `Found ${matched.length} matching component(s).`
+          : `Missing ${rule.minCount - matched.length} required part(s).`,
+      });
     }
+  } else {
+    // Cloud GLBs (Tripo/fal) frequently export merged watertight meshes rather than named CAD nodes
+    const meshNonTrivial = meshCount >= 1 && totalTriangles > 48;
     checks.push({
-      id: rule.id,
-      label: rule.label,
-      requiredCount: rule.minCount,
-      actualCount: matched.length,
-      passed,
-      detail: passed ? `Found ${matched.length} matching component(s).` : `Missing ${rule.minCount - matched.length} required part(s).`,
+      id: "cloud_mesh_density",
+      label: "Cloud PBR Mesh Richness",
+      requiredCount: 1,
+      actualCount: meshNonTrivial ? 1 : 0,
+      passed: meshNonTrivial,
+      detail: `${meshCount} mesh node(s), ${totalTriangles.toLocaleString()} triangles.`,
     });
+    if (!meshNonTrivial) {
+      criticalFailures++;
+      dimensionOrPlacementIssues.push(`Cloud GLB contains insufficient geometry (${totalTriangles} triangles).`);
+    }
+  }
+
+  // Reject single-box or trivially sparse assemblies even if named with keywords
+  const isTrivialSingleBox =
+    (!options.isCloudMesh && category !== "generic_prop" && (meshCount < 4 || totalTriangles <= 72)) ||
+    (options.isCloudMesh && (meshCount === 0 || totalTriangles <= 48));
+
+  if (isTrivialSingleBox) {
+    criticalFailures++;
+    dimensionOrPlacementIssues.push(
+      `Assembly is too sparse/primitive (${meshCount} mesh(es), ${totalTriangles} triangles) for ${templateDef.displayName}.`
+    );
+    recommendedFixes.push("Construct multi-component silhouette with curved/mechanical geometry.");
   }
 
   // 2. Evaluate category orientation & bounding aspect ratio
   const aspectCheck = templateDef.aspectRule.check(bounds.x, bounds.y, bounds.z);
+  const aspectPassed = options.isCloudMesh ? bounds.x > 0.05 && bounds.y > 0.05 && bounds.z > 0.05 : aspectCheck.ok;
   checks.push({
     id: "aspect_orientation",
     label: "Orientation & aspect ratio",
     requiredCount: 1,
-    actualCount: aspectCheck.ok ? 1 : 0,
-    passed: aspectCheck.ok,
-    detail: aspectCheck.ok
+    actualCount: aspectPassed ? 1 : 0,
+    passed: aspectPassed,
+    detail: aspectPassed
       ? `Bounds ${bounds.x.toFixed(2)} x ${bounds.y.toFixed(2)} x ${bounds.z.toFixed(2)}m match ${templateDef.displayName} orientation.`
       : aspectCheck.issue || "Object aspect ratio mismatch.",
   });
-  if (!aspectCheck.ok && aspectCheck.issue) {
+  if (!aspectPassed && aspectCheck.issue) {
     dimensionOrPlacementIssues.push(aspectCheck.issue);
     recommendedFixes.push(templateDef.orientationRule);
+  }
+
+  // 3. Real 3D Spatial & Geometric Proportion Verification on world Box3 meshes
+  if (!options.isCloudMesh && meshCount > 0) {
+    // 3a. Ground-contact parts must sit near sceneMinY
+    const groundedParts = meshEntries.filter((m) => {
+      const text = `${m.name} ${m.role}`;
+      if (/steering_wheel|flywheel|wheelhouse|hubcap/i.test(text)) return false;
+      return m.groundContact || /(?:tire|wheel|track|foot|tripod_leg)/i.test(text);
+    });
+    for (const gp of groundedParts) {
+      if (gp.box.min.y - sceneMinY > 0.14) {
+        const msg = `${gp.name} floats ${(gp.box.min.y - sceneMinY).toFixed(2)}m above ground plane.`;
+        attachmentIssues.push(msg);
+        dimensionOrPlacementIssues.push(msg);
+      }
+    }
+
+    // 3b. Tractor spatial checks: rear tires >= 1.25x front tires, hood forward of cab/seat
+    if (category === "tractor_vehicle") {
+      const rearTires = meshEntries.filter((m) => /rear.*(tire|wheel)/i.test(m.name));
+      const frontTires = meshEntries.filter((m) => /front.*(tire|wheel)/i.test(m.name));
+      const avgRearDia =
+        rearTires.length > 0
+          ? rearTires.reduce((s, m) => s + Math.max(m.size.y, m.size.z), 0) / rearTires.length
+          : 0;
+      const avgFrontDia =
+        frontTires.length > 0
+          ? frontTires.reduce((s, m) => s + Math.max(m.size.y, m.size.z), 0) / frontTires.length
+          : 0;
+      const tireRatioOk = rearTires.length >= 2 && frontTires.length >= 2 && avgRearDia >= avgFrontDia * 1.25;
+      checks.push({
+        id: "tractor_wheel_asymmetry",
+        label: "Tractor Rear/Front Wheel Proportion (>= 1.25x)",
+        requiredCount: 1,
+        actualCount: tireRatioOk ? 1 : 0,
+        passed: tireRatioOk,
+        detail: tireRatioOk
+          ? `Rear tire avg ${avgRearDia.toFixed(2)}m vs front tire avg ${avgFrontDia.toFixed(2)}m (${(avgRearDia / Math.max(0.01, avgFrontDia)).toFixed(2)}x).`
+          : `Rear wheels (${avgRearDia.toFixed(2)}m) must be >= 1.25x larger than front wheels (${avgFrontDia.toFixed(2)}m).`,
+      });
+      if (!tireRatioOk) {
+        spatialFailures++;
+        dimensionOrPlacementIssues.push("Tractor rear/front wheel size ratio check failed.");
+      }
+
+      const hoodMesh = meshEntries.find((m) => /hood|bonnet|nose/i.test(`${m.name} ${m.role}`));
+      const cabMesh = meshEntries.find((m) => /cab|seat|rops|rollbar/i.test(`${m.name} ${m.role}`));
+      if (hoodMesh && cabMesh && hoodMesh.center.z <= cabMesh.center.z) {
+        const msg = "Tractor hood should sit forward (+Z) of the operator cab/seat.";
+        attachmentIssues.push(msg);
+        dimensionOrPlacementIssues.push(msg);
+        spatialFailures++;
+      }
+    }
+
+    // 3c. Quadcopter spatial check: >= 4 rotor/propeller parts spread across quadrants
+    if (category === "quadcopter_drone") {
+      const rotors = meshEntries.filter((m) => /prop|rotor|blade/i.test(`${m.name} ${m.role}`));
+      const quadrants = new Set(rotors.map((r) => `${r.center.x >= 0 ? "R" : "L"}_${r.center.z >= 0 ? "F" : "B"}`));
+      const spreadOk = rotors.length >= 4 && quadrants.size >= 3;
+      checks.push({
+        id: "quadcopter_rotor_spread",
+        label: "Quadcopter 4-Quadrant Rotor Symmetry",
+        requiredCount: 4,
+        actualCount: rotors.length,
+        passed: spreadOk,
+        detail: `Detected ${rotors.length} rotor assemblies across ${quadrants.size} quadrants.`,
+      });
+      if (!spreadOk) {
+        spatialFailures++;
+        dimensionOrPlacementIssues.push("Quadcopter rotors are missing or collapsed onto a single quadrant.");
+      }
+    }
+
+    // 3d. Excavator check: crawler tracks grounded + boom extending upward
+    if (category === "construction_vehicle" && /excavator|digger|backhoe/i.test(options.prompt)) {
+      const tracks = meshEntries.filter((m) => /track|crawler/i.test(`${m.name} ${m.role}`));
+      const boomParts = meshEntries.filter((m) => /boom|stick|arm|bucket/i.test(`${m.name} ${m.role}`));
+      const tracksMaxY = tracks.length > 0 ? Math.max(...tracks.map((t) => t.box.max.y)) : 0.4;
+      const boomMaxY = boomParts.length > 0 ? Math.max(...boomParts.map((b) => b.box.max.y)) : 0;
+      const excavatorOk = tracks.length >= 2 && boomParts.length >= 2 && boomMaxY > tracksMaxY * 1.4;
+      checks.push({
+        id: "excavator_articulation",
+        label: "Excavator Tracks & Articulated Boom",
+        requiredCount: 1,
+        actualCount: excavatorOk ? 1 : 0,
+        passed: excavatorOk,
+        detail: `Crawler tracks (${tracks.length}) maxY=${tracksMaxY.toFixed(2)}m, boom maxY=${boomMaxY.toFixed(2)}m.`,
+      });
+      if (!excavatorOk) {
+        spatialFailures++;
+        dimensionOrPlacementIssues.push("Excavator requires twin crawler tracks and elevated articulated boom/bucket.");
+      }
+    }
+
+    // 3e. Astronomical telescope check: optical tube elevated above tripod legs
+    if (category === "astronomical_telescope") {
+      const legs = meshEntries.filter((m) => /leg/i.test(`${m.name} ${m.role}`));
+      const ota = meshEntries.find((m) => /tube|optical|ota|dew/i.test(`${m.name} ${m.role}`));
+      const legAvgCenterY =
+        legs.length > 0 ? legs.reduce((s, l) => s + l.center.y, 0) / legs.length : 0;
+      const teleOk = legs.length >= 3 && Boolean(ota && ota.center.y > legAvgCenterY);
+      checks.push({
+        id: "telescope_elevation",
+        label: "Telescope Tripod & Elevated Optical Tube",
+        requiredCount: 1,
+        actualCount: teleOk ? 1 : 0,
+        passed: teleOk,
+        detail: teleOk
+          ? `${legs.length} tripod legs supporting elevated optical tube (centerY=${ota!.center.y.toFixed(2)}m).`
+          : "Optical tube must be mounted above >= 3 tripod legs.",
+      });
+      if (!teleOk) {
+        spatialFailures++;
+        dimensionOrPlacementIssues.push("Telescope optical tube is not properly elevated on tripod mount.");
+      }
+    }
   }
 
   const passedRulesCount = checks.filter((c) => c.passed).length;
   const ruleScore = Math.round((passedRulesCount / Math.max(1, checks.length)) * 100);
 
-  // 3. Render multi-angle 3D preview PNGs
+  // Granular quality sub-scores
+  const structuralAccuracy = isTrivialSingleBox ? 25 : ruleScore;
+  const specializedRatio = meshCount > 0 ? specializedCount / meshCount : 0;
+  const triRichnessBonus = Math.min(20, Math.round(totalTriangles / 250));
+  const geometricAccuracy = isTrivialSingleBox
+    ? 20
+    : Math.min(100, Math.round(62 + specializedRatio * 20 + triRichnessBonus - spatialFailures * 18));
+  const surfaceQuality =
+    meshCount > 0
+      ? Math.round(((uvReadyCount + normalReadyCount) / (meshCount * 2)) * 100)
+      : 0;
+  const componentAlignment = Math.max(0, 100 - attachmentIssues.length * 15 - spatialFailures * 20);
+  const materialQuality = Math.min(100, 55 + distinctMaterials.size * 10);
+
+  // 4. Render multi-angle 3D preview PNGs
   const { views, renderedAngles } = renderMultiAnglePreviews(options.root, 240);
 
-  // 4. Gemini Vision verification across perspective, front, top, and left renders
+  // 5. Gemini Vision verification across perspective, top, front, and left renders
   let visionVerified = false;
   let visionModel: string | undefined;
   let detectedObjectLabel = templateDef.displayName;
-  let silhouetteMatches = aspectCheck.ok && criticalFailures === 0;
-  let silhouetteNotes = aspectCheck.ok
-    ? `Structural & bounds check for ${templateDef.displayName} (${meshCount} meshes).`
+  let silhouetteMatches = aspectPassed && criticalFailures === 0 && spatialFailures === 0 && !isTrivialSingleBox;
+  let silhouetteNotes = aspectPassed
+    ? `Structural & bounds check for ${templateDef.displayName} (${meshCount} meshes, ${totalTriangles.toLocaleString()} tris).`
     : aspectCheck.issue || "Bounds orientation warning.";
-  let visionScore = ruleScore;
+  let visionScore = Math.round(
+    structuralAccuracy * 0.4 + geometricAccuracy * 0.35 + componentAlignment * 0.25
+  );
   let matchesRequestedObject = silhouetteMatches;
 
-  const shouldCallVision = options.enableVision !== false && Boolean(process.env.GEMINI_API_KEY);
+  const shouldCallVision = options.enableVision !== false && hasGeminiApiKey();
   if (shouldCallVision) {
     let ai: ReturnType<typeof getAI> | null = null;
     try {
@@ -400,15 +658,15 @@ export async function inspectSemantics3D(options: {
     }
 
     if (ai) {
-      const inspectionPrompt = `Inspect these 4 rendered angles (PERSPECTIVE, FRONT, TOP, LEFT) of a generated 3D model.
+      const inspectionPrompt = `Inspect these 4 rendered angles (PERSPECTIVE, TOP, FRONT, LEFT) of a generated 3D model.
 User requested: "${options.prompt || options.blueprint?.title || templateDef.displayName}"
 Expected category: ${templateDef.displayName}
-Actual bounding box (meters WxHxD): ${bounds.x.toFixed(2)}m x ${bounds.y.toFixed(2)}m x ${bounds.z.toFixed(2)}m across ${meshCount} meshes.
+Actual bounding box (meters WxHxD): ${bounds.x.toFixed(2)}m x ${bounds.y.toFixed(2)}m x ${bounds.z.toFixed(2)}m across ${meshCount} meshes (${totalTriangles} triangles).
 Parts present: ${tokens.slice(0, 28).join(", ")}
 
 Critically check:
-1. Does this 3D object visually resemble what the user requested (NOT a crude vertical box, stick block, or unrecognizable blob)?
-2. Is the orientation right (e.g., drones wide horizontal X-Z with 4 arms & propellers; cars low with 4 ground wheels; telescopes on tripod; robots bipedal upright)?
+1. Does this 3D object visually resemble what the user requested (NOT a crude rectangular block, stick slab, or unrecognizable blob)?
+2. Is the orientation right (e.g., tractors horizontal with large rear treaded tires, smaller front wheels, sculpted hood, cab/ROPS, exhaust; drones wide horizontal X-Z with 4 arms & propellers; excavators on crawler tracks with articulated boom/bucket; telescopes on tripod)?
 3. List any missing structural components or misaligned floating parts.`;
 
       const visionParts: any[] = [
@@ -434,14 +692,16 @@ Critically check:
                 systemInstruction:
                   "You are a strict 3D Quality Assurance Vision Inspector. Judge rendered 3D model geometry honestly. Never approve a generic block or wrong object.",
                 ...(modelName.startsWith("gemini-4-")
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.XHIGH } }
+                  : modelName === "gemini-3.1-flash-lite"
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH }, temperature: 0.15 }
                   : { temperature: 0.15 }),
                 responseMimeType: "application/json",
                 responseSchema: SEMANTIC_VISION_SCHEMA,
               },
             }),
             new Promise((_, reject) =>
-              setTimeout(() => reject(new Error(`Vision inspector timeout (${modelName})`)), 20000)
+              setTimeout(() => reject(new Error(`Vision inspector timeout (${modelName})`)), modelName.startsWith("gemini-4-") ? 30000 : 22000)
             ),
           ]);
 
@@ -484,13 +744,25 @@ Critically check:
     }
   }
 
-  const combinedScore = visionVerified
-    ? Math.round(ruleScore * 0.45 + visionScore * 0.55)
-    : ruleScore;
+  const localBaseline = Math.round(
+    structuralAccuracy * 0.4 +
+      geometricAccuracy * 0.25 +
+      surfaceQuality * 0.15 +
+      componentAlignment * 0.1 +
+      materialQuality * 0.1
+  );
+
+  const combinedScore = isTrivialSingleBox
+    ? Math.min(30, localBaseline)
+    : visionVerified
+    ? Math.round(localBaseline * 0.45 + visionScore * 0.55)
+    : localBaseline;
 
   const passed =
+    !isTrivialSingleBox &&
     criticalFailures === 0 &&
-    aspectCheck.ok &&
+    spatialFailures === 0 &&
+    aspectPassed &&
     combinedScore >= 68 &&
     (!visionVerified || (matchesRequestedObject && silhouetteMatches));
 
@@ -509,5 +781,12 @@ Critically check:
     previewViewsRendered: renderedAngles,
     visionModel,
     visionVerified,
+    structuralAccuracy,
+    geometricAccuracy,
+    surfaceQuality,
+    componentAlignment,
+    materialQuality,
+    overallSimilarity: combinedScore,
+    attachmentIssues,
   };
 }

@@ -31,8 +31,16 @@ export type AstraToolName =
 export type ObjectCategoryId =
   | "quadcopter_drone"
   | "fixed_wing_aircraft"
+  | "helicopter_rotorcraft"
   | "astronomical_telescope"
+  | "scientific_instrument"
   | "car_vehicle"
+  | "tractor_vehicle"
+  | "construction_vehicle"
+  | "agricultural_machinery"
+  | "heavy_truck_bus"
+  | "tracked_vehicle"
+  | "watercraft"
   | "robot"
   | "human_character"
   | "animal_creature"
@@ -97,7 +105,12 @@ export type ProceduralGeometryType =
   | "gear"
   | "thread"
   | "subdivided_hull"
-  | "boolean_cut";
+  | "boolean_cut"
+  | "treaded_tire"
+  | "wheel_rim"
+  | "hydraulic_cylinder"
+  | "tracked_tread"
+  | "cab_frame";
 
 export type ProceduralSymmetryMode =
   | "none"
@@ -149,6 +162,10 @@ export interface ProceduralComponentSpec {
   rotationDeg: [number, number, number];
   scale: [number, number, number];
   symmetry?: ProceduralSymmetryMode;
+  attachmentPoint?: [number, number, number];
+  connectsTo?: string;
+  groundContact?: boolean;
+  surfaceFinish?: string;
   dimensions: {
     width?: number;
     height?: number;
@@ -165,6 +182,13 @@ export interface ProceduralComponentSpec {
     hollowWall?: number;
     bladeCount?: number;
     pitchSign?: 1 | -1;
+    lugCount?: number;
+    lugHeight?: number;
+    spokeCount?: number;
+    dishDepth?: number;
+    trackLength?: number;
+    trackHeight?: number;
+    windowInset?: number;
     profilePoints?: Array<[number, number]>;
     curvePoints?: Array<[number, number, number]>;
     loftSections?: Array<{
@@ -269,6 +293,14 @@ export interface SemanticValidationReport {
   previewViewsRendered: SemanticPreviewAngle[];
   visionModel?: string;
   visionVerified: boolean;
+  structuralAccuracy?: number;
+  geometricAccuracy?: number;
+  surfaceQuality?: number;
+  componentAlignment?: number;
+  materialQuality?: number;
+  overallSimilarity?: number;
+  attachmentIssues?: string[];
+  qaStageStatus?: "semantic_qa_passed" | "semantic_qa_failed" | "semantic_qa_warning" | string;
 }
 
 export interface ToolExecutionStep {
@@ -297,6 +329,10 @@ export interface AstraPipelineTelemetry {
   componentCount: number;
   validationFailed?: boolean;
   suggestedProviders?: ThreeDProviderId[];
+  qaStageStatus?: "semantic_qa_passed" | "semantic_qa_failed" | "semantic_qa_warning" | string;
+  actualProvider?: string;
+  repairAttempts?: number;
+  fallbackAttempts?: Array<{ provider: string; status: string; reason?: string }>;
 }
 
 export interface Gemini3DSpec {

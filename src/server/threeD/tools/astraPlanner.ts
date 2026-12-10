@@ -25,14 +25,24 @@ import type {
 import type { Gemini3DReferenceImageInput } from "../gemini3DOrchestrator.ts";
 
 const PLANNER_MODELS = [
-  "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-3-flash-preview",
+  "gemini-3.8-flash",
   "gemini-4-hydrogen",
+  "gemini-3.5-flash",
 ];
 
 function isGemini4Model(modelName: string): boolean {
   return modelName.startsWith("gemini-4-");
+}
+
+function buildPlannerThinkingOrTemp(modelName: string, temperature: number) {
+  if (isGemini4Model(modelName)) {
+    return { thinkingConfig: { thinkingLevel: ThinkingLevel.XHIGH } };
+  }
+  if (modelName === "gemini-3.1-flash-lite") {
+    return { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH }, temperature };
+  }
+  return { temperature };
 }
 
 const ASTRA_TOOL_DECLARATIONS: FunctionDeclaration[] = [
@@ -116,7 +126,7 @@ const BLUEPRINT_RESPONSE_SCHEMA = {
     components: {
       type: Type.ARRAY,
       description:
-        "8 to 24 interconnected structural components forming a complete coherent object in meters (Y-up, base resting at y >= 0). Child/attached parts must set parentId and physically touch/connect to their parent.",
+        "8 to 48 interconnected structural components forming a complete coherent object in meters (Y-up, base resting at y >= 0). Child/attached parts must set parentId and physically touch/connect to their parent.",
       items: {
         type: Type.OBJECT,
         properties: {
@@ -124,11 +134,13 @@ const BLUEPRINT_RESPONSE_SCHEMA = {
           name: { type: Type.STRING },
           parentId: { type: Type.STRING },
           semanticRole: { type: Type.STRING },
+          connectsTo: { type: Type.STRING },
+          groundContact: { type: Type.BOOLEAN },
           role: { type: Type.STRING, description: "primary, secondary, accent, or fastener" },
           geometryType: {
             type: Type.STRING,
             description:
-              "One of: box, beveled_panel, cylinder, hollow_cylinder, cone, sphere, capsule, torus, ring, lathe, extrude, tube, loft, airfoil_blade, gimbal_yoke, aerodynamic_arm, gear, thread, subdivided_hull, boolean_cut",
+              "One of: box, beveled_panel, cylinder, hollow_cylinder, cone, sphere, capsule, torus, ring, lathe, extrude, tube, loft, airfoil_blade, gimbal_yoke, aerodynamic_arm, gear, thread, subdivided_hull, boolean_cut, treaded_tire, wheel_rim, hydraulic_cylinder, tracked_tread, cab_frame",
           },
           materialId: { type: Type.STRING },
           posX: { type: Type.NUMBER },
@@ -158,6 +170,12 @@ const BLUEPRINT_RESPONSE_SCHEMA = {
           subdivisions: { type: Type.NUMBER },
           bladeCount: { type: Type.NUMBER },
           pitchSign: { type: Type.NUMBER },
+          lugCount: { type: Type.NUMBER },
+          lugHeight: { type: Type.NUMBER },
+          spokeCount: { type: Type.NUMBER },
+          dishDepth: { type: Type.NUMBER },
+          trackLength: { type: Type.NUMBER },
+          trackHeight: { type: Type.NUMBER },
           profilePoints: {
             type: Type.ARRAY,
             description: "For lathe ([radius, y] pairs) or extrude ([x, y] polygon outline pairs).",
@@ -277,6 +295,11 @@ const VALID_GEOM_TYPES = new Set<ProceduralGeometryType>([
   "thread",
   "subdivided_hull",
   "boolean_cut",
+  "treaded_tire",
+  "wheel_rim",
+  "hydraulic_cylinder",
+  "tracked_tread",
+  "cab_frame",
 ]);
 
 const VALID_PATTERNS = new Set<ProceduralTexturePattern>([
@@ -339,6 +362,7 @@ function sanitizeHexColor(raw: unknown, fallback = "#94a3b8"): string {
 export async function selectPipelineAndToolsWithGemini(options: {
   prompt: string;
   mode: ThreeDGenerationMode;
+  quality?: ThreeDQualityLevel;
   requestedProvider: string;
   hasReferenceImage: boolean;
   hasMultiView: boolean;
@@ -349,6 +373,7 @@ export async function selectPipelineAndToolsWithGemini(options: {
   images?: Gemini3DReferenceImageInput[];
 }): Promise<PipelineRoutingDecision> {
   const req = String(options.requestedProvider || "auto").toLowerCase().trim();
+  const quality = options.quality || "high";
   const paidAllowed = options.paidProviderAuthorized !== false;
   const falUsable = options.falConfigured && paidAllowed;
   const tripoUsable = options.tripoConfigured && paidAllowed;
@@ -470,17 +495,26 @@ export async function selectPipelineAndToolsWithGemini(options: {
     };
   }
 
-  // Fast deterministic routing for known 11 domain categories (saves an LLM round-trip & quota)
+  // Fast deterministic routing for known specialized engineering categories
   if (objectCategory !== "generic_prop" && !options.hasReferenceImage && !options.hasMultiView) {
     const wantsBlender =
-      objectCategory === "quadcopter_drone" ||
-      objectCategory === "astronomical_telescope" ||
-      objectCategory === "car_vehicle" ||
-      objectCategory === "robot" ||
-      objectCategory === "fixed_wing_aircraft" ||
-      objectCategory === "spacecraft" ||
-      objectCategory === "mechanical_assembly" ||
-      objectCategory === "building_architecture";
+      quality !== "standard" &&
+      (objectCategory === "quadcopter_drone" ||
+        objectCategory === "astronomical_telescope" ||
+        objectCategory === "car_vehicle" ||
+        objectCategory === "tractor_vehicle" ||
+        objectCategory === "construction_vehicle" ||
+        objectCategory === "agricultural_machinery" ||
+        objectCategory === "heavy_truck_bus" ||
+        objectCategory === "tracked_vehicle" ||
+        objectCategory === "helicopter_rotorcraft" ||
+        objectCategory === "scientific_instrument" ||
+        objectCategory === "watercraft" ||
+        objectCategory === "robot" ||
+        objectCategory === "fixed_wing_aircraft" ||
+        objectCategory === "spacecraft" ||
+        objectCategory === "mechanical_assembly" ||
+        objectCategory === "building_architecture");
     const selectedMethod: AstraPipelineMethod = wantsBlender ? "gemini-blender" : "gemini-procedural";
     return {
       selectedMethod,
@@ -495,7 +529,7 @@ export async function selectPipelineAndToolsWithGemini(options: {
         "astra_mesh_repair",
         "astra_export_studio",
       ],
-      rationale: `Classified subject as ${objectCategory}; routed directly to ${selectedMethod} + Geometry Builder + Semantic Inspector.`,
+      rationale: `Classified subject as ${objectCategory} (quality=${quality}); routed to ${selectedMethod} + Geometry Builder + PBR Texture Studio + Semantic Inspector.`,
       isOrganicOrComplexSculpt: isOrganicCreatureOrHuman,
       plannerModel: "policy-routing",
     };
@@ -545,14 +579,12 @@ Routing & Quality Policy:
           contents: [{ role: "user", parts: userParts }],
           config: {
             systemInstruction: routingInstruction,
-            ...(isGemini4Model(modelName)
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : { temperature: 0.2 }),
+            ...buildPlannerThinkingOrTemp(modelName, 0.2),
             tools: [{ functionDeclarations: ASTRA_TOOL_DECLARATIONS }],
           },
         }),
         new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Planner routing timeout (${modelName})`)), 16000)
+          setTimeout(() => reject(new Error(`Planner routing timeout (${modelName})`)), isGemini4Model(modelName) ? 30000 : 18000)
         ),
       ]);
 
@@ -628,14 +660,23 @@ Routing & Quality Policy:
   }
 
   const wantsMechanical =
-    objectCategory === "quadcopter_drone" ||
-    objectCategory === "astronomical_telescope" ||
-    objectCategory === "car_vehicle" ||
-    objectCategory === "robot" ||
-    objectCategory === "fixed_wing_aircraft" ||
-    objectCategory === "spacecraft" ||
-    objectCategory === "mechanical_assembly" ||
-    objectCategory === "building_architecture";
+    quality !== "standard" &&
+    (objectCategory === "quadcopter_drone" ||
+      objectCategory === "astronomical_telescope" ||
+      objectCategory === "car_vehicle" ||
+      objectCategory === "tractor_vehicle" ||
+      objectCategory === "construction_vehicle" ||
+      objectCategory === "agricultural_machinery" ||
+      objectCategory === "heavy_truck_bus" ||
+      objectCategory === "tracked_vehicle" ||
+      objectCategory === "helicopter_rotorcraft" ||
+      objectCategory === "scientific_instrument" ||
+      objectCategory === "watercraft" ||
+      objectCategory === "robot" ||
+      objectCategory === "fixed_wing_aircraft" ||
+      objectCategory === "spacecraft" ||
+      objectCategory === "mechanical_assembly" ||
+      objectCategory === "building_architecture");
   const selectedMethod: AstraPipelineMethod = wantsMechanical ? "gemini-blender" : "gemini-procedural";
   return {
     selectedMethod,
@@ -703,7 +744,7 @@ function normalizeBlueprintPayload(
   const fallbackMatId = materials[0].id;
 
   const componentsRaw = Array.isArray(parsed?.components) ? parsed.components : [];
-  const components: ProceduralComponentSpec[] = componentsRaw.slice(0, 24).map((c: any, idx: number) => {
+  const components: ProceduralComponentSpec[] = componentsRaw.slice(0, 56).map((c: any, idx: number) => {
     const rawGeom = String(c?.geometryType || "beveled_panel").toLowerCase().trim() as ProceduralGeometryType;
     const rawSym = String(c?.symmetry || "none").toLowerCase().trim() as ProceduralSymmetryMode;
     const roleRaw = String(c?.role || "secondary").toLowerCase().trim();
@@ -750,6 +791,8 @@ function normalizeBlueprintPayload(
       name: String(c?.name || `Component ${idx + 1}`).trim(),
       parentId: c?.parentId ? String(c.parentId).trim() : undefined,
       semanticRole: c?.semanticRole ? String(c.semanticRole).trim() : undefined,
+      connectsTo: c?.connectsTo ? String(c.connectsTo).trim() : undefined,
+      groundContact: typeof c?.groundContact === "boolean" ? c.groundContact : undefined,
       role,
       geometryType: VALID_GEOM_TYPES.has(rawGeom) ? rawGeom : "beveled_panel",
       materialId: validMatIds.has(matId) ? matId : fallbackMatId,
@@ -782,8 +825,14 @@ function normalizeBlueprintPayload(
         teeth: c?.teeth !== undefined ? Math.round(clampNum(c.teeth, 14, 6, 48)) : undefined,
         segments: c?.segments !== undefined ? Math.round(clampNum(c.segments, 24, 6, 64)) : undefined,
         subdivisions: c?.subdivisions !== undefined ? Math.round(clampNum(c.subdivisions, 1, 1, 2)) : undefined,
-        bladeCount: c?.bladeCount !== undefined ? Math.round(clampNum(c.bladeCount, 2, 2, 5)) : undefined,
+        bladeCount: c?.bladeCount !== undefined ? Math.round(clampNum(c.bladeCount, 2, 2, 10)) : undefined,
         pitchSign: c?.pitchSign !== undefined ? (Number(c.pitchSign) < 0 ? -1 : 1) : undefined,
+        lugCount: c?.lugCount !== undefined ? Math.round(clampNum(c.lugCount, 16, 8, 32)) : undefined,
+        lugHeight: c?.lugHeight !== undefined ? clampNum(c.lugHeight, 0.03, 0.005, 0.2) : undefined,
+        spokeCount: c?.spokeCount !== undefined ? Math.round(clampNum(c.spokeCount, 6, 4, 12)) : undefined,
+        dishDepth: c?.dishDepth !== undefined ? clampNum(c.dishDepth, 0.06, 0.005, 0.4) : undefined,
+        trackLength: c?.trackLength !== undefined ? clampNum(c.trackLength, 2.4, 0.4, 8) : undefined,
+        trackHeight: c?.trackHeight !== undefined ? clampNum(c.trackHeight, 0.62, 0.15, 2.5) : undefined,
         profilePoints: profilePoints && profilePoints.length >= 3 ? profilePoints : undefined,
         curvePoints: curvePoints && curvePoints.length >= 2 ? curvePoints : undefined,
         loftSections: loftSections && loftSections.length >= 2 ? loftSections : undefined,
@@ -843,15 +892,19 @@ CRITICAL DOMAIN ORIENTATION & STRUCTURE:
 - ${templateDef.plannerGuidance}
 
 Engineering Rules (CRITICAL):
-1. NEVER return a tall box, slab, or abstract block standing in for a complex vehicle, drone, robot, or instrument. Break the subject into ${minComponents} to 24 recognizable structural components across primary, secondary, and accent/fastener roles.
+1. NEVER return a tall box, slab, or abstract block standing in for a complex vehicle, tractor, drone, excavator, robot, or instrument. Break the subject into ${minComponents} to 48 recognizable structural components across primary, secondary, and accent/fastener roles.
 2. PARENT-CHILD HIERARCHY & CONTACT:
-   - Set \`parentId\` on child parts (e.g., propellers/stators attached to motors, motors attached to arms, arms attached to fuselage; hands attached to forearms, forearms to upper arms, arms to torso).
+   - Set \`parentId\` on child parts (e.g., wheel rims attached to tires, tires attached to axles, axles attached to chassis; propellers/stators attached to motors, motors attached to arms, arms attached to fuselage).
    - Child coordinates (\`posX, posY, posZ\`) are RELATIVE to their \`parentId\`! When \`parentId\` is omitted, coordinates are world space relative to origin.
-   - Ground plane is Y = 0. Lowest supports (landing skids, wheels, tripod feet, robot feet) must touch y = 0.
+   - Ground plane is Y = 0. Lowest supports (tires, tracks, landing skids, tripod feet, robot feet) must touch y = 0.
 3. SPECIALIZED GEOMETRY TYPES:
-   - \`loft\` with \`loftSections\` ({z, y, width, height, bevelRatio}) for sculpted fuselages, car bodies, aircraft hulls, spacecraft hulls.
+   - \`treaded_tire\` (\`radius\`, \`innerRadius\`, \`width\`, \`lugCount\`) + \`wheel_rim\` (\`radius\`, \`width\`, \`spokeCount\`) for tractors, trucks, vehicles.
+   - \`tracked_tread\` (\`trackLength\`, \`trackHeight\`, \`width\`) for excavators, bulldozers, tanks.
+   - \`hydraulic_cylinder\` (\`radius\`, \`height\`) for excavators, tractors, cranes, bulldozers.
+   - \`cab_frame\` (\`width\`, \`height\`, \`depth\`) for tractor & heavy machinery cabins.
+   - \`loft\` with \`loftSections\` ({z, y, width, height, bevelRatio}) for sculpted fuselages, tractor engine hoods, car bodies, aircraft hulls, spacecraft hulls.
    - \`aerodynamic_arm\` with \`curvePoints\` + \`radiusBottom\`/\`radiusTop\` for tapered drone/robot arms & struts.
-   - \`hollow_cylinder\` (\`radius\`, \`innerRadius\`, \`height\`) for brushless motor bells, car tires, optical telescope barrels, engine cylinders.
+   - \`hollow_cylinder\` (\`radius\`, \`innerRadius\`, \`height\`) for brushless motor bells, optical telescope barrels, engine cylinders.
    - \`airfoil_blade\` (\`radius\`, \`width\`, \`height\`, \`bladeCount\`, \`pitchSign\`) for pitched CW/CCW propellers.
    - \`gimbal_yoke\` for camera gimbals and telescope equatorial yokes.
    - \`lathe\`, \`extrude\`, \`tube\`, \`beveled_panel\`, \`gear\`, \`thread\`, \`capsule\`, \`torus\`, \`sphere\`.
@@ -890,15 +943,13 @@ ${specHint}`,
           contents: [{ role: "user", parts: userParts }],
           config: {
             systemInstruction,
-            ...(isGemini4Model(modelName)
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : { temperature: 0.25 }),
+            ...buildPlannerThinkingOrTemp(modelName, 0.25),
             responseMimeType: "application/json",
             responseSchema: BLUEPRINT_RESPONSE_SCHEMA,
           },
         }),
         new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Blueprint generation timeout (${modelName})`)), 35000)
+          setTimeout(() => reject(new Error(`Blueprint generation timeout (${modelName})`)), isGemini4Model(modelName) ? 40000 : 35000)
         ),
       ]);
 
@@ -1012,15 +1063,13 @@ Provide targeted corrections (deltaPosX/Y/Z, scaleMultiplier) to close gaps, fix
           config: {
             systemInstruction:
               "You are a 3D QA Engineer fixing geometry defects and disconnected components in a multi-part assembly. Output strict JSON matching the schema.",
-            ...(isGemini4Model(modelName)
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : { temperature: 0.2 }),
+            ...buildPlannerThinkingOrTemp(modelName, 0.2),
             responseMimeType: "application/json",
             responseSchema: CORRECTION_RESPONSE_SCHEMA,
           },
         }),
         new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Correction planner timeout (${modelName})`)), 18000)
+          setTimeout(() => reject(new Error(`Correction planner timeout (${modelName})`)), isGemini4Model(modelName) ? 30000 : 20000)
         ),
       ]);
 

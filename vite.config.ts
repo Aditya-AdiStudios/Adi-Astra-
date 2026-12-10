@@ -200,6 +200,7 @@ export default defineConfig(({mode}) => {
       target: 'esnext',
       chunkSizeWarningLimit: 3000,
       rollupOptions: {
+        maxParallelFileOps: 2,
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return;

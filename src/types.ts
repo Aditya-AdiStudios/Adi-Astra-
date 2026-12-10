@@ -6,11 +6,19 @@ export * from "./types/aute";
 
 export type Role = "user" | "assistant";
 
-export type AgentEventStatus = 'pending' | 'running' | 'completed' | 'failed';
+export type AgentEventStatus =
+  | 'waiting'
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'requires_approval'
+  | 'cancelled';
 
 export type AgentEventType = 
   | 'ANALYSIS'
   | 'PLANNING'
+  | 'THINKING'
   | 'TOOL_SELECTION'
   | 'WEB_SEARCH'
   | 'WEB_READING'
@@ -35,11 +43,16 @@ export type AgentEventType =
 
 export type AgentCardCategory =
   | 'agent_planning'
+  | 'agent_thinking'
   | 'agent_selection'
+  | 'tool_selection'
   | 'tool_execution'
   | 'plugin_execution'
+  | 'browser_navigation'
   | 'browser_action'
+  | 'file_reading'
   | 'file_operation'
+  | 'code_generation'
   | 'code_execution'
   | 'verification'
   | 'error';
@@ -57,6 +70,8 @@ export interface AgentEvent {
   toolId?: string;
   toolName?: string;
   action?: FileAgentAction | string;
+  handlerExecuted?: boolean;
+  argsSummary?: Record<string, any>;
   status: AgentEventStatus;
   timestamp: number;
   startTime?: number;
@@ -101,6 +116,15 @@ export interface MediaMetadata {
   createdAt: number;
 }
 
+export interface PendingToolConfirmation {
+  toolId?: string;
+  toolName: string;
+  displayName?: string;
+  confirmationToken?: string;
+  reason: string;
+  argsSummary?: Record<string, any>;
+}
+
 export interface Message {
   id: string;
   role: Role;
@@ -124,6 +148,10 @@ export interface Message {
   webSources?: WebSource[];
   pluginSources?: PluginProvenanceSource[];
   artifacts?: FileArtifact[];
+  pendingConfirmations?: PendingToolConfirmation[];
+  amaiRunId?: string;
+  amaiIdempotencyKey?: string;
+  amaiRunStatus?: 'running' | 'completed' | 'failed' | 'requires_approval' | 'cancelled';
   isError?: boolean;
   switchNotice?: string;
   fallbackTriggered?: boolean;

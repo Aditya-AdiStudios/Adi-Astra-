@@ -5,6 +5,7 @@ import crypto from "crypto";
 import { execFile, spawnSync } from "child_process";
 import { promisify } from "util";
 import { GoogleGenAI } from "@google/genai";
+import { getPreferredGeminiApiKey } from "../core/aiClients.ts";
 import { getPersistentDataDir } from "../storage/persistentStore.ts";
 
 const execFileAsync = promisify(execFile);
@@ -47,17 +48,7 @@ function safeMediaId(id: string): string {
 }
 
 export function getGeminiKey(): string {
-  const candidates = [
-    process.env.ADI_GEMINI_API_KEY,
-    process.env.GEMINI_API_KEY,
-    process.env.CODEX_GEMINI_API_KEY,
-    process.env.GOOGLE_API_KEY,
-  ];
-  for (const c of candidates) {
-    const trimmed = String(c || "").trim();
-    if (trimmed && trimmed !== "MY_GEMINI_API_KEY") return trimmed;
-  }
-  return "";
+  return getPreferredGeminiApiKey(undefined, { includeCodexEnv: true });
 }
 
 function createGeminiClient(): GoogleGenAI {

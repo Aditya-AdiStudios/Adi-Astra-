@@ -178,6 +178,10 @@ export const AgentsAndToolsModal: React.FC<AgentsAndToolsModalProps> = ({
                 }
                 return [...prev, card];
               });
+            } else if (eventType === "text_delta") {
+              if (typeof parsed?.fullText === "string") {
+                setAmaiOutput(parsed.fullText);
+              }
             } else if (eventType === "done") {
               setAmaiOutput(parsed.finalResponse || "");
               setAmaiMeta({

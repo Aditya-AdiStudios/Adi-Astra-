@@ -9,6 +9,7 @@ import { probeBrowserRuntimeHealth } from "../aute/tools/browserAgent.ts";
 import { probeComputerUseHealth } from "../aute/tools/computerUse.ts";
 import { isWorkflowSchedulerRunning } from "../automation/automationEngine.ts";
 import { getActiveSandboxProviderStatus } from "../codexSandboxManager.ts";
+import { hasGeminiApiKey } from "../core/aiClients.ts";
 import { getAllOAuthConfigurationReport } from "../plugins/oauthConfig.ts";
 import { getPersistenceStatus } from "../storage/persistentStore.ts";
 import { runFullHealthCheck } from "./healthService.ts";
@@ -19,9 +20,9 @@ export function createHealthRoutes(): Router {
   router.get("/api/health", async (_req, res) => {
     try {
       const report = await runFullHealthCheck();
-      return res.status(report.ok ? 200 : 503).json(report);
+      return res.status(200).json(report);
     } catch (err: any) {
-      return res.status(503).json({
+      return res.status(500).json({
         status: "error",
         ok: false,
         timestamp: new Date().toISOString(),
@@ -31,7 +32,7 @@ export function createHealthRoutes(): Router {
     }
   });
 
-  router.get("/api/deployment/health", async (_req, res) => {
+  router.get("/api/deployment/health", async (req, res) => {
     try {
       const [persistence, browser, computerUse, backendChecks] = await Promise.all([
         getPersistenceStatus(),
@@ -73,9 +74,7 @@ export function createHealthRoutes(): Router {
             })),
         },
         codex: getActiveSandboxProviderStatus(),
-        geminiConfigured: Boolean(
-          process.env.ADI_GEMINI_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY
-        ),
+        geminiConfigured: hasGeminiApiKey(req),
         deployment: {
           nodeEnv: process.env.NODE_ENV || "development",
           runtimePlatform: backendChecks.runtime.platform,

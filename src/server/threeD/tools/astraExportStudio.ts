@@ -161,16 +161,21 @@ function buildGltf2Document(
         return texIdx;
       };
 
-      const baseTexIdx = addPngTexture(texBuf.baseColorPng, `${gltfMat.name}_baseColor`);
-      const mrTexIdx = addPngTexture(texBuf.metallicRoughnessPng, `${gltfMat.name}_metallicRoughness`);
-      const normTexIdx = addPngTexture(texBuf.normalPng, `${gltfMat.name}_normal`);
-
-      pbr.baseColorTexture = { index: baseTexIdx };
-      pbr.baseColorFactor = [1, 1, 1, Number((std?.opacity ?? 1).toFixed(3))];
-      pbr.metallicRoughnessTexture = { index: mrTexIdx };
-      pbr.roughnessFactor = 1.0;
-      pbr.metallicFactor = 1.0;
-      gltfMat.normalTexture = { index: normTexIdx, scale: 0.85 };
+      if (texBuf.baseColorPng && texBuf.baseColorPng.length > 0) {
+        const baseTexIdx = addPngTexture(texBuf.baseColorPng, `${gltfMat.name}_baseColor`);
+        pbr.baseColorTexture = { index: baseTexIdx };
+        pbr.baseColorFactor = [1, 1, 1, Number((std?.opacity ?? 1).toFixed(3))];
+      }
+      if (texBuf.metallicRoughnessPng && texBuf.metallicRoughnessPng.length > 0) {
+        const mrTexIdx = addPngTexture(texBuf.metallicRoughnessPng, `${gltfMat.name}_metallicRoughness`);
+        pbr.metallicRoughnessTexture = { index: mrTexIdx };
+        pbr.roughnessFactor = 1.0;
+        pbr.metallicFactor = 1.0;
+      }
+      if (texBuf.normalPng && texBuf.normalPng.length > 0) {
+        const normTexIdx = addPngTexture(texBuf.normalPng, `${gltfMat.name}_normal`);
+        gltfMat.normalTexture = { index: normTexIdx, scale: 0.85 };
+      }
     }
 
     const matIdx = materials.length;
@@ -498,6 +503,7 @@ export function parseGlbBufferToGroup(glbBuffer: Buffer): {
   group: THREE.Group;
   gltf: any;
   binChunk: Buffer;
+  extractedTextures: Map<string, MaterialPBRTextureBuffers>;
 } {
   if (glbBuffer.length < 28 || glbBuffer.readUInt32LE(0) !== 0x46546c67) {
     throw new Error("Source asset is not a binary GLB container; download in original format instead.");
@@ -522,6 +528,7 @@ export function parseGlbBufferToGroup(glbBuffer: Buffer): {
 
   const group = new THREE.Group();
   group.name = "AdiAstraGLBScene";
+  const extractedTextures = new Map<string, MaterialPBRTextureBuffers>();
 
   const readAccessor = (accIdx: number): { arr: Float32Array | Uint16Array | Uint32Array | Uint8Array; itemSize: number } => {
     const acc = gltf.accessors[accIdx];
@@ -567,48 +574,117 @@ export function parseGlbBufferToGroup(glbBuffer: Buffer): {
     return { arr: out, itemSize };
   };
 
+  const readGltfTextureImageBuffer = (textureIdx?: number): Buffer | null => {
+    if (typeof textureIdx !== "number") return null;
+    const tex = gltf.textures?.[textureIdx];
+    const sourceIdx = tex?.source;
+    if (typeof sourceIdx !== "number") return null;
+    const img = gltf.images?.[sourceIdx];
+    if (!img) return null;
+    if (typeof img.bufferView === "number") {
+      const bv = gltf.bufferViews?.[img.bufferView];
+      if (!bv) return null;
+      const start = bv.byteOffset || 0;
+      const end = start + (bv.byteLength || 0);
+      if (end > start && end <= binChunk.length) {
+        return Buffer.from(binChunk.subarray(start, end));
+      }
+    }
+    if (typeof img.uri === "string" && img.uri.startsWith("data:")) {
+      const comma = img.uri.indexOf(",");
+      if (comma !== -1) {
+        return Buffer.from(img.uri.slice(comma + 1), "base64");
+      }
+    }
+    return null;
+  };
+
   const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
   const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
   const gltfMats = Array.isArray(gltf.materials) ? gltf.materials : [];
+  const matCache = new Map<number, THREE.MeshStandardMaterial>();
+  let defaultMat: THREE.MeshStandardMaterial | null = null;
 
   const getMat = (matIdx?: number) => {
+    if (typeof matIdx === "number" && matCache.has(matIdx)) {
+      return matCache.get(matIdx)!;
+    }
+    if (typeof matIdx !== "number" && defaultMat) {
+      return defaultMat;
+    }
     const gm = typeof matIdx === "number" ? gltfMats[matIdx] : undefined;
     const bc = gm?.pbrMetallicRoughness?.baseColorFactor;
     const col = Array.isArray(bc) && bc.length >= 3 ? new THREE.Color(bc[0], bc[1], bc[2]) : new THREE.Color(0x94a3b8);
-    return new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshStandardMaterial({
       name: gm?.name || "GLBMaterial",
       color: col,
       roughness: gm?.pbrMetallicRoughness?.roughnessFactor ?? 0.5,
       metalness: gm?.pbrMetallicRoughness?.metallicFactor ?? 0.2,
       opacity: Array.isArray(bc) && bc.length >= 4 ? bc[3] : 1,
       transparent: gm?.alphaMode === "BLEND",
+      side: gm?.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
     });
+
+    if (gm) {
+      const baseColorPng = readGltfTextureImageBuffer(gm?.pbrMetallicRoughness?.baseColorTexture?.index);
+      const mrPng = readGltfTextureImageBuffer(gm?.pbrMetallicRoughness?.metallicRoughnessTexture?.index);
+      const normalPng = readGltfTextureImageBuffer(gm?.normalTexture?.index);
+      if (baseColorPng || mrPng || normalPng) {
+        mat.userData.hasCloudTextures = true;
+        extractedTextures.set(mat.uuid, {
+          materialName: mat.name,
+          baseColorPng: baseColorPng || Buffer.alloc(0),
+          normalPng: normalPng || Buffer.alloc(0),
+          metallicRoughnessPng: mrPng || Buffer.alloc(0),
+        });
+      }
+    }
+
+    if (typeof matIdx === "number") matCache.set(matIdx, mat);
+    else defaultMat = mat;
+    return mat;
+  };
+
+  const buildMeshFromPrimitive = (prim: any, name: string): THREE.Mesh | null => {
+    if (!prim || typeof prim.attributes?.POSITION !== "number") return null;
+    const geo = new THREE.BufferGeometry();
+    const pos = readAccessor(prim.attributes.POSITION);
+    geo.setAttribute("position", new THREE.BufferAttribute(pos.arr as Float32Array, 3));
+    if (typeof prim.attributes.NORMAL === "number") {
+      const norm = readAccessor(prim.attributes.NORMAL);
+      geo.setAttribute("normal", new THREE.BufferAttribute(norm.arr as Float32Array, 3));
+    }
+    if (typeof prim.attributes.TEXCOORD_0 === "number") {
+      const uv = readAccessor(prim.attributes.TEXCOORD_0);
+      geo.setAttribute("uv", new THREE.BufferAttribute(uv.arr as Float32Array, 2));
+    }
+    if (typeof prim.indices === "number") {
+      const idx = readAccessor(prim.indices);
+      geo.setIndex(new THREE.BufferAttribute(idx.arr, 1));
+    }
+    const mesh = new THREE.Mesh(geo, getMat(prim.material));
+    mesh.name = name;
+    return mesh;
   };
 
   const attachNode = (nodeIdx: number, parentObj: THREE.Object3D) => {
     const node = nodes[nodeIdx];
     if (!node) return;
     let obj: THREE.Object3D;
+    const baseName = node.name || `Node_${nodeIdx}`;
     if (typeof node.mesh === "number" && meshes[node.mesh]) {
       const gltfMesh = meshes[node.mesh];
-      const prim = gltfMesh.primitives?.[0];
-      if (prim && typeof prim.attributes?.POSITION === "number") {
-        const geo = new THREE.BufferGeometry();
-        const pos = readAccessor(prim.attributes.POSITION);
-        geo.setAttribute("position", new THREE.BufferAttribute(pos.arr as Float32Array, 3));
-        if (typeof prim.attributes.NORMAL === "number") {
-          const norm = readAccessor(prim.attributes.NORMAL);
-          geo.setAttribute("normal", new THREE.BufferAttribute(norm.arr as Float32Array, 3));
-        }
-        if (typeof prim.attributes.TEXCOORD_0 === "number") {
-          const uv = readAccessor(prim.attributes.TEXCOORD_0);
-          geo.setAttribute("uv", new THREE.BufferAttribute(uv.arr as Float32Array, 2));
-        }
-        if (typeof prim.indices === "number") {
-          const idx = readAccessor(prim.indices);
-          geo.setIndex(new THREE.BufferAttribute(idx.arr, 1));
-        }
-        obj = new THREE.Mesh(geo, getMat(prim.material));
+      const prims = Array.isArray(gltfMesh.primitives) ? gltfMesh.primitives : [];
+      if (prims.length === 1) {
+        obj = buildMeshFromPrimitive(prims[0], baseName) || new THREE.Group();
+      } else if (prims.length > 1) {
+        const container = new THREE.Group();
+        container.name = baseName;
+        prims.forEach((p: any, pIdx: number) => {
+          const pm = buildMeshFromPrimitive(p, `${baseName}_prim${pIdx + 1}`);
+          if (pm) container.add(pm);
+        });
+        obj = container;
       } else {
         obj = new THREE.Group();
       }
@@ -616,7 +692,7 @@ export function parseGlbBufferToGroup(glbBuffer: Buffer): {
       obj = new THREE.Group();
     }
 
-    obj.name = node.name || `Node_${nodeIdx}`;
+    obj.name = baseName;
     if (Array.isArray(node.matrix) && node.matrix.length === 16) {
       const m = new THREE.Matrix4().fromArray(node.matrix);
       m.decompose(obj.position, obj.quaternion, obj.scale);
@@ -636,22 +712,19 @@ export function parseGlbBufferToGroup(glbBuffer: Buffer): {
     for (const rootIdx of sceneRoots) attachNode(rootIdx, group);
   } else {
     for (let i = 0; i < meshes.length; i++) {
-      const prim = meshes[i]?.primitives?.[0];
-      if (!prim || typeof prim.attributes?.POSITION !== "number") continue;
-      const geo = new THREE.BufferGeometry();
-      const pos = readAccessor(prim.attributes.POSITION);
-      geo.setAttribute("position", new THREE.BufferAttribute(pos.arr as Float32Array, 3));
-      if (typeof prim.indices === "number") {
-        geo.setIndex(new THREE.BufferAttribute(readAccessor(prim.indices).arr, 1));
-      }
-      const mesh = new THREE.Mesh(geo, getMat(prim.material));
-      mesh.name = meshes[i].name || `Mesh_${i + 1}`;
-      group.add(mesh);
+      const prims = Array.isArray(meshes[i]?.primitives) ? meshes[i].primitives : [];
+      prims.forEach((prim: any, pIdx: number) => {
+        const mesh = buildMeshFromPrimitive(
+          prim,
+          meshes[i].name ? (prims.length > 1 ? `${meshes[i].name}_prim${pIdx + 1}` : meshes[i].name) : `Mesh_${i + 1}_${pIdx + 1}`
+        );
+        if (mesh) group.add(mesh);
+      });
     }
   }
 
   group.updateMatrixWorld(true);
-  return { group, gltf, binChunk };
+  return { group, gltf, binChunk, extractedTextures };
 }
 
 /**
