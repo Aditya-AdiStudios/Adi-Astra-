@@ -1,5 +1,5 @@
-import { advancedWebSearch } from "../aute/tools/webSearchTools.ts";
-import { getAI } from "./aiClients.ts";
+import { advancedWebSearch } from "../aute/tools/webSearchTools.js";
+import { getAI } from "./aiClients.js";
 
 let searchGroundingQuotaExhaustedUntil = 0;
 

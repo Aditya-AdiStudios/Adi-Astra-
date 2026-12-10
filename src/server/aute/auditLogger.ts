@@ -1,8 +1,8 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import type { AuteAuditEntry } from "../../types/aute.ts";
-import { redactSensitiveData } from "./schemaValidator.ts";
+import type { AuteAuditEntry } from "../../types/aute.js";
+import { redactSensitiveData } from "./schemaValidator.js";
 import {
   atomicWriteFileSync,
   detectPersistentBackendMode,
@@ -11,7 +11,7 @@ import {
   kvGet,
   kvSet,
   withStoreMutex,
-} from "../storage/persistentStore.ts";
+} from "../storage/persistentStore.js";
 
 const LEGACY_AUDIT_PATH = path.join(process.cwd(), ".adi_aute_audit.json");
 const MAX_AUDIT_ENTRIES = 600;

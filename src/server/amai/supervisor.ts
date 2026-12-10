@@ -11,8 +11,8 @@ import type {
   AmaiSubtaskResult,
   AmaiTimelineCard,
   AmaiToolExecutionRecord,
-} from "../../types/amai.ts";
-import type { AuteToolContext, AuteToolDefinition, AuteToolResult } from "../../types/aute.ts";
+} from "../../types/amai.js";
+import type { AuteToolContext, AuteToolDefinition, AuteToolResult } from "../../types/aute.js";
 import type {
   AgentCardCategory,
   AgentEventStatus,
@@ -20,26 +20,26 @@ import type {
   FileArtifact,
   PluginProvenanceSource,
   WebSource,
-} from "../../types.ts";
-import { ToolExecutionEngine } from "../aute/executionEngine.ts";
-import { createUserScopedRegistry } from "../aute/index.ts";
-import { hydrateUserCustomTools } from "../aute/customTools.ts";
-import { hydrateUserMcpServers, syncMcpServerToolsInRegistry } from "../aute/mcpClient.ts";
-import { hydrateUserPermissionPolicy } from "../aute/permissionManager.ts";
-import { globalToolRegistry, AuteToolRegistry } from "../aute/toolRegistry.ts";
-import { hydrateDeveloperTools } from "../developer/customToolsEngine.ts";
-import { saveUserFileBuffer } from "../files/fileIntelligenceEngine.ts";
-import { buildRelevantMemoryContext, hydrateUserMemoriesV2 } from "../memory/memoryEngine.ts";
-import { getGeminiKey } from "../multimodal/multimodalEngine.ts";
-import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.ts";
-import { AMAI_AGENT_PROFILES, buildAgentScopedRegistry } from "./agents.ts";
+} from "../../types.js";
+import { ToolExecutionEngine } from "../aute/executionEngine.js";
+import { createUserScopedRegistry } from "../aute/index.js";
+import { hydrateUserCustomTools } from "../aute/customTools.js";
+import { hydrateUserMcpServers, syncMcpServerToolsInRegistry } from "../aute/mcpClient.js";
+import { hydrateUserPermissionPolicy } from "../aute/permissionManager.js";
+import { globalToolRegistry, AuteToolRegistry } from "../aute/toolRegistry.js";
+import { hydrateDeveloperTools } from "../developer/customToolsEngine.js";
+import { saveUserFileBuffer } from "../files/fileIntelligenceEngine.js";
+import { buildRelevantMemoryContext, hydrateUserMemoriesV2 } from "../memory/memoryEngine.js";
+import { getGeminiKey } from "../multimodal/multimodalEngine.js";
+import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.js";
+import { AMAI_AGENT_PROFILES, buildAgentScopedRegistry } from "./agents.js";
 import {
   findAmaiRunByIdempotencyKey,
   registerRunController,
   saveAmaiRunRecord,
   unregisterRunController,
   type AmaiPersistedRunRecord,
-} from "./runStore.ts";
+} from "./runStore.js";
 
 const PLANNER_MODELS = [
   "gemini-3.5-flash-lite",

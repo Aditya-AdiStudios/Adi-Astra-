@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import type { Gemini3DReferenceImageInput } from "../gemini3DOrchestrator.ts";
-import { validateThreeDBinary } from "../meshValidation.ts";
+import type { Gemini3DReferenceImageInput } from "../gemini3DOrchestrator.js";
+import { validateThreeDBinary } from "../meshValidation.js";
 import type {
   AstraPipelineMethod,
   AstraPipelineTelemetry,
@@ -11,19 +11,19 @@ import type {
   ThreeDProviderId,
   ThreeDQualityLevel,
   ToolExecutionStep,
-} from "../types.ts";
-import { runAstraBlenderGenerator } from "./astraBlenderGenerator.ts";
-import { exportGroupToGLB, parseGlbBufferToGroup } from "./astraExportStudio.ts";
-import { inspectProceduralScene } from "./astraMeshInspector.ts";
-import { repairProceduralScene } from "./astraMeshRepair.ts";
-import { enforceObjectTemplateCompliance } from "./astraObjectTemplates.ts";
+} from "../types.js";
+import { runAstraBlenderGenerator } from "./astraBlenderGenerator.js";
+import { exportGroupToGLB, parseGlbBufferToGroup } from "./astraExportStudio.js";
+import { inspectProceduralScene } from "./astraMeshInspector.js";
+import { repairProceduralScene } from "./astraMeshRepair.js";
+import { enforceObjectTemplateCompliance } from "./astraObjectTemplates.js";
 import {
   generateComponentBlueprintWithGemini,
   planMeshCorrectionsWithGemini,
-} from "./astraPlanner.ts";
-import { buildProceduralSceneFromBlueprint } from "./astraProceduralGenerator.ts";
-import { inspectSemantics3D } from "./astraSemantic3DInspector.ts";
-import { runAstraTextureStudio } from "./astraTextureStudio.ts";
+} from "./astraPlanner.js";
+import { buildProceduralSceneFromBlueprint } from "./astraProceduralGenerator.js";
+import { inspectSemantics3D } from "./astraSemantic3DInspector.js";
+import { runAstraTextureStudio } from "./astraTextureStudio.js";
 
 export const MAX_CORRECTION_ATTEMPTS = 3;
 

@@ -1,8 +1,8 @@
 import express from "express";
-import { resolveCallerIdentity } from "../security/firebaseAuth.ts";
-import { listPublicAgentProfiles } from "./agents.ts";
-import { cancelAmaiRun, getAmaiRunRecord } from "./runStore.ts";
-import { runAmaiOrchestration } from "./supervisor.ts";
+import { resolveCallerIdentity } from "../security/firebaseAuth.js";
+import { listPublicAgentProfiles } from "./agents.js";
+import { cancelAmaiRun, getAmaiRunRecord } from "./runStore.js";
+import { runAmaiOrchestration } from "./supervisor.js";
 
 export function createAmaiRoutes(deps: { authAdmin: any }) {
   const router = express.Router();

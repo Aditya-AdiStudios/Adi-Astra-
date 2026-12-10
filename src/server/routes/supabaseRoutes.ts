@@ -1,7 +1,7 @@
 import { Router } from "express";
 import fs from "fs/promises";
 import path from "path";
-import { authAdmin } from "../core/firebaseAdmin.ts";
+import { authAdmin } from "../core/firebaseAdmin.js";
 
 export function createSupabaseRoutes(): Router {
   const router = Router();

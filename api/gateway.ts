@@ -1,17 +1,17 @@
-import { createApiGatewayRouter } from "../src/server/apiGatewayRoutes.ts";
-import { initializeAuteRegistry } from "../src/server/aute/index.ts";
+import { createApiGatewayRouter } from "../src/server/apiGatewayRoutes.js";
+import { initializeAuteRegistry } from "../src/server/aute/index.js";
 import {
   adiAstraRuntimeAvailability,
   getAI,
   getLiveAI,
-} from "../src/server/core/aiClients.ts";
-import { createVercelApiHandler } from "../src/server/core/expressFactory.ts";
-import { authAdmin, dbAdmin } from "../src/server/core/firebaseAdmin.ts";
+} from "../src/server/core/aiClients.js";
+import { createVercelApiHandler } from "../src/server/core/expressFactory.js";
+import { authAdmin, dbAdmin } from "../src/server/core/firebaseAdmin.js";
 import {
   ADI_VOICE_PROFILES,
   resolveCanonicalAdiVoice,
   resolveIndianLanguageMeta,
-} from "../src/server/core/voiceProfiles.ts";
+} from "../src/server/core/voiceProfiles.js";
 
 export default createVercelApiHandler((app) => {
   initializeAuteRegistry();

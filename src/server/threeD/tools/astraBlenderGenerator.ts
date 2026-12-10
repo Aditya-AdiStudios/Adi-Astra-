@@ -3,8 +3,8 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { promisify } from "util";
-import { validateThreeDBinary } from "../meshValidation.ts";
-import type { ProceduralAssemblyBlueprint } from "../types.ts";
+import { validateThreeDBinary } from "../meshValidation.js";
+import type { ProceduralAssemblyBlueprint } from "../types.js";
 
 const execFileAsync = promisify(execFile);
 

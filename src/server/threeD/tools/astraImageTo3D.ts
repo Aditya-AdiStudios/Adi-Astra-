@@ -1,5 +1,5 @@
-import { analyzeThreeDRequestWithGemini, type Gemini3DReferenceImageInput } from "../gemini3DOrchestrator.ts";
-import type { Gemini3DSpec, ThreeDGenerationMode, ThreeDQualityLevel } from "../types.ts";
+import { analyzeThreeDRequestWithGemini, type Gemini3DReferenceImageInput } from "../gemini3DOrchestrator.js";
+import type { Gemini3DSpec, ThreeDGenerationMode, ThreeDQualityLevel } from "../types.js";
 
 /**
  * Tool 8: Astra Image-to-3D

@@ -6,7 +6,7 @@ import type {
   ProceduralComponentSpec,
   ProceduralMaterialSpec,
   SemanticValidationReport,
-} from "../types.ts";
+} from "../types.js";
 
 import {
   buildAgriculturalMachineryTemplate,
@@ -18,7 +18,7 @@ import {
   buildTrackedVehicleTemplate,
   buildTractorTemplate,
   buildWatercraftTemplate,
-} from "./astraMachineryTemplates.ts";
+} from "./astraMachineryTemplates.js";
 
 /**
  * Domain-specific 3D Object Templates, Classification & Configurable Semantic Rules

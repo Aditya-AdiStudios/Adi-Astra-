@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import { validateThreeDBinary } from "../meshValidation.ts";
-import type { ThreeDFileFormat } from "../types.ts";
-import type { MaterialPBRTextureBuffers } from "./astraTextureStudio.ts";
+import { validateThreeDBinary } from "../meshValidation.js";
+import type { ThreeDFileFormat } from "../types.js";
+import type { MaterialPBRTextureBuffers } from "./astraTextureStudio.js";
 
 /**
  * Tool 9: Astra Export Studio

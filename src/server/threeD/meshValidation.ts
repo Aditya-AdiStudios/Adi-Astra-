@@ -1,5 +1,5 @@
 import net from "net";
-import type { ThreeDFileFormat } from "./types.ts";
+import type { ThreeDFileFormat } from "./types.js";
 
 export const MAX_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_3D_BINARY_BYTES = 95 * 1024 * 1024; // 95 MB (within 100 MB Supabase bucket limit)

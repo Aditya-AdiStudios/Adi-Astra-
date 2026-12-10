@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { Router } from "express";
-import { authAdmin, dbAdmin } from "../core/firebaseAdmin.ts";
+import { authAdmin, dbAdmin } from "../core/firebaseAdmin.js";
 
 export function createDeveloperUsersRoutes(): Router {
   const router = Router();

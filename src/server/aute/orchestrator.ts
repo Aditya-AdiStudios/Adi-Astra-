@@ -4,21 +4,21 @@ import {
   getAdiAstraToolCapabilities,
   getProviderModelsForFamily,
   normalizeAdiAstraFamily,
-} from "../../config/adiAstraRegistry.ts";
+} from "../../config/adiAstraRegistry.js";
 import type {
   AuteExecutionTraceEvent,
   AutePlanStep,
   AuteToolCall,
   AuteToolContext,
   AuteToolResult,
-} from "../../types/aute.ts";
-import { getPreferredGeminiApiKey } from "../core/aiClients.ts";
-import { AuteActivityTracker } from "./activityTracker.ts";
-import { geminiToolAdapter } from "./adapters/providerAdapters.ts";
-import { AuteContextManager } from "./contextManager.ts";
-import { ToolExecutionEngine } from "./executionEngine.ts";
-import { ToolSelectionEngine } from "./selectionEngine.ts";
-import { AuteToolRegistry, globalToolRegistry } from "./toolRegistry.ts";
+} from "../../types/aute.js";
+import { getPreferredGeminiApiKey } from "../core/aiClients.js";
+import { AuteActivityTracker } from "./activityTracker.js";
+import { geminiToolAdapter } from "./adapters/providerAdapters.js";
+import { AuteContextManager } from "./contextManager.js";
+import { ToolExecutionEngine } from "./executionEngine.js";
+import { ToolSelectionEngine } from "./selectionEngine.js";
+import { AuteToolRegistry, globalToolRegistry } from "./toolRegistry.js";
 
 export interface AgentRunResult {
   success: boolean;

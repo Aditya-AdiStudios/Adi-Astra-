@@ -3,7 +3,7 @@ import type {
   MeshComponentSummary,
   MeshInspectionIssue,
   MeshInspectionReport,
-} from "../types.ts";
+} from "../types.js";
 
 /**
  * Tool 6: Astra Mesh Inspector

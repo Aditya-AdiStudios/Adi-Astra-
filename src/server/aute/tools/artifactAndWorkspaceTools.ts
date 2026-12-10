@@ -9,7 +9,7 @@ import type {
   AuteToolContext,
   AuteToolDefinition,
   AuteToolHandlerResult,
-} from "../../../types/aute.ts";
+} from "../../../types/aute.js";
 
 const execFileAsync = promisify(execFile);
 

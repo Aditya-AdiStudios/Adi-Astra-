@@ -1,4 +1,4 @@
-import type { AuteToolDefinition } from "../../../types/aute.ts";
+import type { AuteToolDefinition } from "../../../types/aute.js";
 import {
   deleteMemory,
   saveMemory,
@@ -6,7 +6,7 @@ import {
   summarizeUserMemories,
   updateMemory,
   type MemoryTier,
-} from "../../memory/memoryEngine.ts";
+} from "../../memory/memoryEngine.js";
 
 export function createMemoryTools(): AuteToolDefinition[] {
   return [

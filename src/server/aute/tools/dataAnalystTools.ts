@@ -1,12 +1,12 @@
 import fs from 'fs';
-import type { AuteToolDefinition } from '../../../types/aute.ts';
+import type { AuteToolDefinition } from '../../../types/aute.js';
 import {
   analyzeTabularData,
   cleanTabularDataset,
   loadTabularDataset,
   runSandboxedPythonAnalysis,
-} from '../../data/dataAnalystEngine.ts';
-import { getUserFileRecord, resolveUserFilePath } from '../../files/fileIntelligenceEngine.ts';
+} from '../../data/dataAnalystEngine.js';
+import { getUserFileRecord, resolveUserFilePath } from '../../files/fileIntelligenceEngine.js';
 
 async function loadFromArgs(userId: string, args: Record<string, any>) {
   if (args.fileId) {

@@ -1,5 +1,5 @@
 import express from "express";
-import { requireAuthenticatedCaller } from "../security/firebaseAuth.ts";
+import { requireAuthenticatedCaller } from "../security/firebaseAuth.js";
 import {
   authorizeWorkflowExternalActionsAsync,
   createWorkflow,
@@ -9,7 +9,7 @@ import {
   listWorkflowsAsync,
   setWorkflowStatusAsync,
   triggerAutomationEvent,
-} from "./automationEngine.ts";
+} from "./automationEngine.js";
 
 export function createAutomationRoutes(deps: { authAdmin: any }) {
   const router = express.Router();

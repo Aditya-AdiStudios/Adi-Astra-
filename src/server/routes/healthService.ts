@@ -1,12 +1,12 @@
 import { createClient } from "@supabase/supabase-js";
-import { hasGeminiApiKey } from "../core/aiClients.ts";
+import { hasGeminiApiKey } from "../core/aiClients.js";
 import {
   ensureFirebaseAdminInitialized,
   getAuthAdmin,
   getDbAdmin,
   getFirebaseAdminInitError,
   getFirebaseRuntimeConfig,
-} from "../core/firebaseAdmin.ts";
+} from "../core/firebaseAdmin.js";
 
 export interface SupabaseHealthReport {
   configured: boolean;

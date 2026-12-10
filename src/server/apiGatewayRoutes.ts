@@ -6,7 +6,7 @@ import {
   getGatewayCallableModels,
   getPublicApiAvailableModels,
   resolveAdiAstraApiModel,
-} from "../config/adiAstraRegistry.ts";
+} from "../config/adiAstraRegistry.js";
 import {
   createApiKey,
   deleteApiKey,
@@ -22,9 +22,9 @@ import {
   type UsageGranularity,
   verifyAndAuthorizeApiKey,
   verifyLocalSessionToken,
-} from "./apiKeyService.ts";
-import { createUserScopedRegistry, ToolExecutionEngine } from "./aute/index.ts";
-import type { AuteToolContext } from "../types/aute.ts";
+} from "./apiKeyService.js";
+import { createUserScopedRegistry, ToolExecutionEngine } from "./aute/index.js";
+import type { AuteToolContext } from "../types/aute.js";
 
 export interface ApiGatewayDeps {
   getAI: () => GoogleGenAI;

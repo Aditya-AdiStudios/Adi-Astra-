@@ -4,7 +4,7 @@ import {
   INDIAN_LANGUAGE_TTS_CATALOG,
   resolveCanonicalAdiVoice,
   resolveIndianLanguageMeta,
-} from "../core/voiceProfiles.ts";
+} from "../core/voiceProfiles.js";
 
 export function createVoiceRoutes(): Router {
   const router = Router();
@@ -78,7 +78,7 @@ export function createVoiceRoutes(): Router {
         : `Speak clearly and naturally matching the exact language of the text with authentic native pronunciation and ${toneHint}.`;
 
       const { getLiveAIForKey, isKeyFailoverWorthyError, resolveGeminiKeyPool } = await import(
-        "../core/aiClients.ts"
+        "../core/aiClients.js"
       );
       const keyPool = resolveGeminiKeyPool(req);
       if (keyPool.length === 0) {
@@ -253,7 +253,7 @@ export function createVoiceRoutes(): Router {
       ];
 
       const { getLiveAIForKey, isKeyFailoverWorthyError, resolveGeminiKeyPool } = await import(
-        "../core/aiClients.ts"
+        "../core/aiClients.js"
       );
       const keyPool = resolveGeminiKeyPool(req);
       if (keyPool.length === 0) {

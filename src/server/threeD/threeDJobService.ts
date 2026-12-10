@@ -1,42 +1,42 @@
 import crypto from "crypto";
-import { analyzeThreeDRequestWithGemini, type Gemini3DReferenceImageInput } from "./gemini3DOrchestrator.ts";
+import { analyzeThreeDRequestWithGemini, type Gemini3DReferenceImageInput } from "./gemini3DOrchestrator.js";
 import {
   fetchFal3DOutput,
   isFalConfigured,
   pollFal3DStatus,
   submitFal3DJob,
-} from "./fal3DClient.ts";
+} from "./fal3DClient.js";
 import {
   inferFormatFromUrlOrContentType,
   validateReferenceImageInput,
   validateThreeDBinary,
   type ValidatedReferenceImage,
-} from "./meshValidation.ts";
+} from "./meshValidation.js";
 import {
   getSignedMeshUrlForSavedModel,
   isSupabase3DStorageConfigured,
   saveGenerated3DModel,
   uploadReferenceImageToStorage,
   uploadSourceMeshForEnhancement,
-} from "./threeDStorage.ts";
-import { isBlenderAvailable } from "./tools/astraBlenderGenerator.ts";
-import { parseGlbBufferToGroup } from "./tools/astraExportStudio.ts";
-import { analyzeReferenceImagesFor3D } from "./tools/astraImageTo3D.ts";
-import { inspectProceduralScene } from "./tools/astraMeshInspector.ts";
+} from "./threeDStorage.js";
+import { isBlenderAvailable } from "./tools/astraBlenderGenerator.js";
+import { parseGlbBufferToGroup } from "./tools/astraExportStudio.js";
+import { analyzeReferenceImagesFor3D } from "./tools/astraImageTo3D.js";
+import { inspectProceduralScene } from "./tools/astraMeshInspector.js";
 import {
   disposeSceneResources,
   MAX_CORRECTION_ATTEMPTS,
   runLocalAstraMultiToolPipeline,
-} from "./tools/astraPipelineOrchestrator.ts";
-import { selectPipelineAndToolsWithGemini } from "./tools/astraPlanner.ts";
-import { inspectSemantics3D } from "./tools/astraSemantic3DInspector.ts";
+} from "./tools/astraPipelineOrchestrator.js";
+import { selectPipelineAndToolsWithGemini } from "./tools/astraPlanner.js";
+import { inspectSemantics3D } from "./tools/astraSemantic3DInspector.js";
 import {
   getTripoApiKey,
   isTripoConfigured,
   pollTripoTask,
   submitTripoTask,
-} from "./tripo3DClient.ts";
-import { hasGeminiApiKey } from "../core/aiClients.ts";
+} from "./tripo3DClient.js";
+import { hasGeminiApiKey } from "../core/aiClients.js";
 import {
   getRecentDeduplicatedJob,
   getThreeDJobForUser,
@@ -45,7 +45,7 @@ import {
   saveThreeDJob,
   signJobResumeToken,
   verifyJobResumeToken,
-} from "./threeDJobStore.ts";
+} from "./threeDJobStore.js";
 import {
   ADI_ASTRA_3D_ENGINE_IDENTITY,
   type AstraPipelineTelemetry,
@@ -59,7 +59,7 @@ import {
   type ThreeDMultiViewImages,
   type ThreeDProviderId,
   type ThreeDQualityLevel,
-} from "./types.ts";
+} from "./types.js";
 
 export { getTripoApiKey, isTripoConfigured };
 

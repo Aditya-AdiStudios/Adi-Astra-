@@ -6,22 +6,22 @@ import type {
   CodexFramework,
   CodexRuntimeStatus,
   CodexStreamChunk,
-} from "../types/codex.ts";
+} from "../types/codex.js";
 import {
   codexSandboxManager,
   getActiveSandboxProviderStatus,
-} from "./codexSandboxManager.ts";
+} from "./codexSandboxManager.js";
 import {
   detectProjectFramework,
   getFrameworkAdapter,
   type AdapterCommandResult,
   type SandboxContext,
-} from "./codexAdapters.ts";
+} from "./codexAdapters.js";
 import {
   buildProjectIndex,
   formatProjectIndexSummary,
-} from "./codexProjectIndex.ts";
-import { codexRuntimeManager } from "./codexRuntimeManager.ts";
+} from "./codexProjectIndex.js";
+import { codexRuntimeManager } from "./codexRuntimeManager.js";
 
 export interface CodexAgentState {
   projectId: string;
@@ -1911,7 +1911,7 @@ export async function executeCodexTool(
             error: `GitHub ${op} mutates a remote repository and requires explicit confirmation (confirmed: true).`,
           });
         }
-        const { executePluginToolOnBackend } = await import("./plugins/pluginBackend.ts");
+        const { executePluginToolOnBackend } = await import("./plugins/pluginBackend.js");
         const toolRes = await executePluginToolOnBackend(state.ownerId, "github", op, {
           owner: args.owner,
           repo: args.repo,

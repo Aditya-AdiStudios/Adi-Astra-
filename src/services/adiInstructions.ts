@@ -1,4 +1,4 @@
-import { buildLanguagePromptInstruction } from "../config/languages.ts";
+import { buildLanguagePromptInstruction } from "../config/languages.js";
 
 export type AdiEngineType = "adi_ai" | "gemini" | "puter";
 export type AdiModelTier = "auto" | "lite" | "flux" | "flash" | "plus" | "standard" | "pro" | "codex" | "live" | "live_deep";

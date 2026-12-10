@@ -1,32 +1,32 @@
-import type { AuteToolContext } from "../../types/aute.ts";
-import { createDeepResearchTool } from "./deepResearch.ts";
-import { loadAllSavedMcpToolsIntoRegistry } from "./mcpClient.ts";
-import { globalToolRegistry, AuteToolRegistry } from "./toolRegistry.ts";
-import { createArtifactAndWorkspaceTools } from "./tools/artifactAndWorkspaceTools.ts";
-import { createAutomationTools } from "./tools/automationTools.ts";
-import { createBrowserAgentTool } from "./tools/browserAgent.ts";
-import { createComputerUseTool } from "./tools/computerUse.ts";
-import { createDataAnalystTools } from "./tools/dataAnalystTools.ts";
-import { createFileIntelligenceTools } from "./tools/fileIntelligenceTools.ts";
-import { createMemoryTools } from "./tools/memoryTools.ts";
-import { createMultimodalTools } from "./tools/multimodalTools.ts";
-import { createPluginBridgeTools } from "./tools/pluginBridgeTools.ts";
-import { createWebSearchTools } from "./tools/webSearchTools.ts";
+import type { AuteToolContext } from "../../types/aute.js";
+import { createDeepResearchTool } from "./deepResearch.js";
+import { loadAllSavedMcpToolsIntoRegistry } from "./mcpClient.js";
+import { globalToolRegistry, AuteToolRegistry } from "./toolRegistry.js";
+import { createArtifactAndWorkspaceTools } from "./tools/artifactAndWorkspaceTools.js";
+import { createAutomationTools } from "./tools/automationTools.js";
+import { createBrowserAgentTool } from "./tools/browserAgent.js";
+import { createComputerUseTool } from "./tools/computerUse.js";
+import { createDataAnalystTools } from "./tools/dataAnalystTools.js";
+import { createFileIntelligenceTools } from "./tools/fileIntelligenceTools.js";
+import { createMemoryTools } from "./tools/memoryTools.js";
+import { createMultimodalTools } from "./tools/multimodalTools.js";
+import { createPluginBridgeTools } from "./tools/pluginBridgeTools.js";
+import { createWebSearchTools } from "./tools/webSearchTools.js";
 import {
   buildAuteToolsForDeveloperUser,
   hydrateDeveloperTools,
-} from "../developer/customToolsEngine.ts";
+} from "../developer/customToolsEngine.js";
 import {
   hydrateUserCustomTools,
   listUserCustomAuteTools,
-} from "./customTools.ts";
-import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.ts";
-import { hydrateUserPermissionPolicy } from "./permissionManager.ts";
+} from "./customTools.js";
+import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.js";
+import { hydrateUserPermissionPolicy } from "./permissionManager.js";
 import {
   registerAutomationPlanExecutor,
   startAutomationScheduler as startAuteAutomationScheduler,
-} from "./automationEngine.ts";
-import { AuteOrchestrator } from "./orchestrator.ts";
+} from "./automationEngine.js";
+import { AuteOrchestrator } from "./orchestrator.js";
 
 let initialized = false;
 let automationExecutorWired = false;
@@ -149,18 +149,18 @@ export function createUserScopedRegistry(userId: string): AuteToolRegistry {
   return scoped;
 }
 
-export * from "./activityTracker.ts";
-export * from "./auditLogger.ts";
-export * from "./contextManager.ts";
-export * from "./deepResearch.ts";
-export * from "./discoveryEngine.ts";
-export * from "./errorRecovery.ts";
-export * from "./executionEngine.ts";
-export * from "./mcpClient.ts";
-export * from "./orchestrator.ts";
-export * from "./permissionManager.ts";
-export * from "./resultProcessor.ts";
-export * from "./schemaValidator.ts";
-export * from "./selectionEngine.ts";
-export * from "./toolRegistry.ts";
-export * from "./adapters/providerAdapters.ts";
+export * from "./activityTracker.js";
+export * from "./auditLogger.js";
+export * from "./contextManager.js";
+export * from "./deepResearch.js";
+export * from "./discoveryEngine.js";
+export * from "./errorRecovery.js";
+export * from "./executionEngine.js";
+export * from "./mcpClient.js";
+export * from "./orchestrator.js";
+export * from "./permissionManager.js";
+export * from "./resultProcessor.js";
+export * from "./schemaValidator.js";
+export * from "./selectionEngine.js";
+export * from "./toolRegistry.js";
+export * from "./adapters/providerAdapters.js";

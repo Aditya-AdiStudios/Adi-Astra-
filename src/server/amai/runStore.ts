@@ -1,7 +1,7 @@
 import crypto from "crypto";
-import type { AmaiRunResponse, AmaiTimelineCard, AmaiToolExecutionRecord } from "../../types/amai.ts";
-import type { AuteToolResult } from "../../types/aute.ts";
-import { kvGet, kvSet, withStoreMutex } from "../storage/persistentStore.ts";
+import type { AmaiRunResponse, AmaiTimelineCard, AmaiToolExecutionRecord } from "../../types/amai.js";
+import type { AuteToolResult } from "../../types/aute.js";
+import { kvGet, kvSet, withStoreMutex } from "../storage/persistentStore.js";
 
 export interface AmaiPersistedRunRecord {
   runId: string;
