@@ -2,11 +2,11 @@
 
 ## Architecture Overview
 
-Adi AI Astra deploys as a Vite static SPA (`dist/`) paired with Node.js 22 ESM serverless functions (`api/*.js`) on Vercel:
+Adi AI Astra deploys as a Vite static SPA (`dist/`) paired with Node.js 22 ESM serverless functions (`api/*.ts`) on Vercel:
 
-- **Source entrypoints:** `serverless/*.ts`
-- **Bundled output:** `api/*.js` (generated during `npm run build` via `vite build && node scripts/bundle-api.mjs` using `esbuild`)
-- **Routing:** `vercel.json` rewrites `/api/*` and `/v1/*` requests to the corresponding bundled `api/<function>.js` handler with `__adi_path` preserving the original Express route path, and falls back non-API paths to `/index.html`.
+- **Source entrypoints:** `api/*.ts`
+- **Build bundling:** During `npm run build` (`vite build && node scripts/bundle-api.mjs`), `esbuild` verifies all `api/*.ts` entrypoints locally and, inside Vercel builds (`VERCEL=1`), pre-bundles all `src/server/*` imports in-place into `api/*.ts` for `@vercel/node`.
+- **Routing:** `vercel.json` rewrites `/api/*` and `/v1/*` requests to the corresponding `api/<function>` handler with `__adi_path` preserving the original Express route path, and falls back non-API paths to `/index.html`.
 - **Local development & stateful single-host mode:** `npm run dev` / `npm start` continue to run `tsx server.ts` directly.
 
 ---

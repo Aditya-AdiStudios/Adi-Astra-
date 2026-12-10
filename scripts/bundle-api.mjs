@@ -39,23 +39,21 @@ const result = await build({
   format: "esm",
   target: "node22",
   packages: "external",
-  sourcemap: isVercelBuild,
+  sourcemap: false,
+  allowOverwrite: isVercelBuild,
+  banner: isVercelBuild ? { js: "// @ts-nocheck" } : undefined,
   outdir: apiDir,
-  outExtension: { ".js": ".js" },
+  outExtension: { ".js": ".ts" },
   write: isVercelBuild,
   logLevel: "info",
 });
 
 if (isVercelBuild) {
-  // Inside Vercel's ephemeral build container, keep only the bundled .js functions
-  // so Vercel doesn't attempt to compile .ts entrypoints separately.
-  for (const tsFile of entryPoints) {
-    if (fs.existsSync(tsFile)) {
-      fs.unlinkSync(tsFile);
-    }
-  }
-  const builtFiles = fs.readdirSync(apiDir).filter((name) => name.endsWith(".js")).sort();
-  console.log(`[bundle-api] Bundled ${builtFiles.length} Vercel serverless functions into api/: ${builtFiles.join(", ")}`);
+  // Inside Vercel's ephemeral build container, each api/*.ts file has been bundled
+  // in-place with all relative .ts imports resolved so @vercel/node still finds the
+  // pre-detected api/*.ts entrypoints while avoiding .ts extension resolution issues.
+  const builtFiles = fs.readdirSync(apiDir).filter((name) => name.endsWith(".ts") && !name.endsWith(".d.ts")).sort();
+  console.log(`[bundle-api] Bundled ${builtFiles.length} Vercel serverless functions in-place into api/: ${builtFiles.join(", ")}`);
 } else {
   const verifiedNames = entryPoints.map((p) => path.basename(p));
   console.log(
