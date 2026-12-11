@@ -1,8 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
+// puter.js is not loaded server-side: its init.cjs does require('open') and
+// open@10 is ESM-only, which throws ERR_REQUIRE_ESM on Vercel and kills the
+// whole serverless function before any Gemini code runs.
 // @ts-ignore
-import { init as initPuter } from "@heyputer/puter.js/src/init.cjs";
+const initPuter: any = () => {
+  throw new Error("puter.js is unavailable on this server runtime; puter features run in the browser.");
+};
 
 export const MAX_USER_GEMINI_KEYS = 3;
 
