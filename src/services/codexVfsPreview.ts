@@ -159,7 +159,7 @@ export function findHtmlEntryInVfs(
  * artifact inside an opaque-origin srcDoc iframe (no bundler/server compilation required).
  */
 export function isDirectVfsHtmlArtifact(fs: FileSystem, framework?: string): boolean {
-  if (framework && framework !== "HTML") return false;
+  if (framework && framework !== "HTML" && framework !== "Auto") return false;
   if (fs.isFile("package.json")) return false;
   const entry = findHtmlEntryInVfs(fs);
   if (!entry) return false;
