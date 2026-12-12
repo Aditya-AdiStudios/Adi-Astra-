@@ -1100,7 +1100,30 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
       const safeTarget = codexSandboxManager.resolveSafePath(workspaceDir, subPath);
       const safePublicTarget = codexSandboxManager.resolveSafePath(workspaceDir, `public/${subPath}`);
 
-      let fileToServe = safeTarget;
+          let fileToServe = safeTarget;
+      // Extensionless module imports (e.g. `import './utils'`) must resolve to a real
+      // script file. Otherwise the browser gets index.html with a text/html MIME type
+      // and refuses to execute it as a module.
+      if (!fs.existsSync(fileToServe) && !path.extname(subPath)) {
+        for (const ext of [".js", ".mjs", ".jsx", ".ts", ".tsx", ".json", ".css"]) {
+          if (fs.existsSync(safeTarget + ext)) {
+            fileToServe = safeTarget + ext;
+            break;
+          }
+        }
+      }
+      if (!fs.existsSync(fileToServe) || fs.statSync(fileToServe).isDirectory()) {
+        if (fs.existsSync(safePublicTarget) && fs.statSync(safePublicTarget).isFile()) {
+          fileToServe = safePublicTarget;
+        } else {
+          const indexCand = path.join(workspaceDir, "index.html");
+          if (fs.existsSync(indexCand) && (!path.extname(subPath) || subPath === "/")) {
+            fileToServe = indexCand;
+          } else {
+            return res.status(404).send(`Not found in sandbox: ${subPath}`);
+          }
+        }
+      }
       if (!fs.existsSync(fileToServe) || fs.statSync(fileToServe).isDirectory()) {
         if (fs.existsSync(safePublicTarget) && fs.statSync(safePublicTarget).isFile()) {
           fileToServe = safePublicTarget;
