@@ -193,9 +193,6 @@ function saveUserMemories(userId: string, records: MemoryRecord[]): void {
     throw new Error("Authenticated user required to persist memories.");
   }
   memoryCache.set(userId, records);
-  try {
-    atomicWriteFileSync(getUserMemoryPath(userId), JSON.stringify(records, null, 2), 0o600);
-  } catch {}
 }
 
 const SENSITIVE_PATTERNS: Array<{ label: string; regex: RegExp }> = [

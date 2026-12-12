@@ -6,3 +6,6 @@ coverage/
 !.env.example
 api/*.js
 api/*.js.map
+.adi_*
+adi_3d_store/
+

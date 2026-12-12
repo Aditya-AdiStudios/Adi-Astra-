@@ -140,7 +140,7 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
     const dbProbe = (async () => {
       try {
         const result: any = await withTimeout(
-          Promise.resolve(supabase.from("user_settings").select("key").limit(1)),
+          Promise.resolve(supabase.from("user_settings").select("user_id").limit(1)),
           3500,
           "Supabase DB probe"
         );

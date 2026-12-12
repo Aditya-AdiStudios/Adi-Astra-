@@ -906,7 +906,15 @@ export default function App() {
             localStorage.setItem('firebaseToken', t);
             localStorage.setItem('firebase_token', t);
           }).catch(() => {});
-          const userSettings = await loadUserSettingsFromFirebase(currentUser.uid);
+          const [{ loadUserSettingsFromSupabase }, fbSettingsRes] = await Promise.all([
+            import('./services/supabase'),
+            loadUserSettingsFromFirebase(currentUser.uid).catch(() => null),
+          ]);
+          const sbSettingsRes = await loadUserSettingsFromSupabase(currentUser.uid).catch(() => null);
+          const userSettings =
+            fbSettingsRes || sbSettingsRes
+              ? { ...(fbSettingsRes || {}), ...(sbSettingsRes || {}) }
+              : null;
           if (userSettings) {
               if (userSettings.isDarkMode !== undefined) setIsDarkMode(userSettings.isDarkMode);
               if (userSettings.theme) setTheme(userSettings.theme as any);
@@ -943,8 +951,34 @@ export default function App() {
         setHasLoadedSettings(true);
 
         try {
-          const userSessions = await loadSessionsFromFirebase(currentUser.uid);
-          const validSessions = userSessions.filter(isSessionStarted);
+          const { loadSessionsFromSupabase } = await import('./services/supabase');
+          const [fbRes, sbRes] = await Promise.allSettled([
+            loadSessionsFromFirebase(currentUser.uid),
+            loadSessionsFromSupabase(currentUser.uid),
+          ]);
+          const fbSessions = fbRes.status === "fulfilled" && Array.isArray(fbRes.value) ? fbRes.value : [];
+          const sbSessions = sbRes.status === "fulfilled" && Array.isArray(sbRes.value) ? sbRes.value : [];
+
+          const mergedRemoteMap = new Map<string, ChatSession>();
+          for (const s of fbSessions) {
+            if (isSessionStarted(s)) mergedRemoteMap.set(s.id, s);
+          }
+          for (const s of sbSessions) {
+            if (!isSessionStarted(s)) continue;
+            const existing = mergedRemoteMap.get(s.id);
+            if (!existing) {
+              mergedRemoteMap.set(s.id, s);
+            } else {
+              const existingMs = existing.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
+              const nextMs = s.updatedAt ? new Date(s.updatedAt).getTime() : 0;
+              const existingCount = existing.messages?.length || 0;
+              const nextCount = s.messages?.length || 0;
+              if (nextCount > existingCount || (nextCount === existingCount && nextMs > existingMs)) {
+                mergedRemoteMap.set(s.id, s);
+              }
+            }
+          }
+          const validSessions = Array.from(mergedRemoteMap.values());
           try {
             const uidWelcomeKey = `adi_welcome_uid_${currentUser.uid}`;
             if (validSessions.length === 0 && !localStorage.getItem(uidWelcomeKey)) {
@@ -985,7 +1019,7 @@ export default function App() {
           const targetId = activeSessionIdRef.current || activeSessionId || initialFreshSessionId.current;
           setActiveSessionId(targetId);
         } catch (e) {
-          console.warn("Failed to load sessions from Firebase:", e);
+          console.warn("Failed to load sessions from cloud:", e);
         } finally {
           isHydratedRef.current = true;
         }
@@ -1126,12 +1160,10 @@ export default function App() {
       // 2. Remote backend synchronization
       const effectiveUid = user?.uid || localStorage.getItem("adi_current_user_uid");
       if (effectiveUid && active && isSessionStarted(active) && !active.isTemporary) {
-        // Supabase sync
+        // Supabase sync (bridge works via server SUPABASE_URL even without VITE_SUPABASE_*)
         try {
-          const { isSupabaseConfigured, saveSessionToSupabase } = await import("./services/supabase");
-          if (isSupabaseConfigured()) {
-            await saveSessionToSupabase(active, effectiveUid);
-          }
+          const { saveSessionToSupabase } = await import("./services/supabase");
+          await saveSessionToSupabase(active, effectiveUid);
         } catch (e) {
           console.warn("[Supabase] Debounced session sync notice:", e);
         }
@@ -1242,7 +1274,7 @@ export default function App() {
 
   useEffect(() => {
     if (user && hasLoadedSettings) {
-        saveUserSettingsToFirebase(user.uid, {
+        const settingsPayload = {
             isDarkMode,
             theme,
             textColor,
@@ -1258,9 +1290,13 @@ export default function App() {
             threeDGenerationEngine,
             allowThreeDFallback,
             adiEngine
-        }).catch((err) => {
+        };
+        saveUserSettingsToFirebase(user.uid, settingsPayload).catch((err) => {
             console.warn("[App] Error syncing settings to Firebase:", err?.message || err);
         });
+        import("./services/supabase")
+          .then(({ saveUserSettingsToSupabase }) => saveUserSettingsToSupabase(user.uid, settingsPayload))
+          .catch(() => {});
     }
   }, [user, hasLoadedSettings, isDarkMode, theme, textColor, accentColor, language, voice, model, adiAstraModel, thinkingLevel, imageApiModel,
             videoApiModel, adiType, threeDGenerationEngine, allowThreeDFallback, adiEngine]);
@@ -1905,10 +1941,8 @@ export default function App() {
           const finishedSession = curr.find(s => s.id === currentSessionId);
           if (finishedSession && isSessionStarted(finishedSession) && !finishedSession.isTemporary) {
             saveSessionsLocally(curr, completedUid, { activeSessionOnly: finishedSession });
-            import("./services/supabase").then(({ isSupabaseConfigured, saveSessionToSupabase }) => {
-              if (isSupabaseConfigured()) {
-                saveSessionToSupabase(finishedSession, completedUid).catch(() => {});
-              }
+            import("./services/supabase").then(({ saveSessionToSupabase }) => {
+              return saveSessionToSupabase(finishedSession, completedUid);
             }).catch(() => {});
             saveSessionToFirebase(completedUid, finishedSession).catch(() => {});
           }
@@ -2347,7 +2381,12 @@ export default function App() {
 
     if (user && !wasTemporary) {
        try {
-         await deleteSessionFromFirebase(user.uid, id);
+         await Promise.allSettled([
+           deleteSessionFromFirebase(user.uid, id),
+           import("./services/supabase").then(({ deleteSessionFromSupabase }) =>
+             deleteSessionFromSupabase(id, user.uid)
+           ),
+         ]);
        } catch (error) {
          console.warn("Failed to delete session", error);
        }
@@ -2396,11 +2435,7 @@ export default function App() {
     const effectiveUid = user?.uid || (typeof localStorage !== "undefined" ? localStorage.getItem("adi_current_user_uid") : null);
     if (effectiveUid && isSessionStarted(savedSession)) {
       import("./services/supabase")
-        .then(({ isSupabaseConfigured, saveSessionToSupabase }) => {
-          if (isSupabaseConfigured()) {
-            return saveSessionToSupabase(savedSession, effectiveUid);
-          }
-        })
+        .then(({ saveSessionToSupabase }) => saveSessionToSupabase(savedSession, effectiveUid))
         .catch(() => {});
       saveSessionToFirebase(effectiveUid, savedSession).catch(() => {});
     }
@@ -2428,8 +2463,14 @@ export default function App() {
     );
     const sessionToSave = sessions.find(s => s.id === id);
     if (user && sessionToSave) {
+      const updated = { ...sessionToSave, title: newTitle, updatedAt: new Date() };
       try {
-        await saveSessionToFirebase(user.uid, { ...sessionToSave, title: newTitle });
+        await Promise.allSettled([
+          saveSessionToFirebase(user.uid, updated),
+          import("./services/supabase").then(({ saveSessionToSupabase }) =>
+            saveSessionToSupabase(updated, user.uid)
+          ),
+        ]);
       } catch (error) {
         console.warn("Failed to rename session", error);
       }
@@ -2442,8 +2483,14 @@ export default function App() {
     );
     const sessionToSave = sessions.find(s => s.id === id);
     if (user && sessionToSave) {
+      const updated = { ...sessionToSave, isPinned: !sessionToSave.isPinned, updatedAt: new Date() };
       try {
-        await saveSessionToFirebase(user.uid, { ...sessionToSave, isPinned: !sessionToSave.isPinned });
+        await Promise.allSettled([
+          saveSessionToFirebase(user.uid, updated),
+          import("./services/supabase").then(({ saveSessionToSupabase }) =>
+            saveSessionToSupabase(updated, user.uid)
+          ),
+        ]);
       } catch (error) {
         console.warn("Failed to pin session", error);
       }
@@ -2456,8 +2503,14 @@ export default function App() {
     );
     const sessionToSave = sessions.find((s) => s.id === id);
     if (user && sessionToSave) {
+      const updated = { ...sessionToSave, isArchived: true, updatedAt: new Date() };
       try {
-        await saveSessionToFirebase(user.uid, { ...sessionToSave, isArchived: true });
+        await Promise.allSettled([
+          saveSessionToFirebase(user.uid, updated),
+          import("./services/supabase").then(({ saveSessionToSupabase }) =>
+            saveSessionToSupabase(updated, user.uid)
+          ),
+        ]);
       } catch (error) {
         console.warn("Failed to archive session", error);
       }

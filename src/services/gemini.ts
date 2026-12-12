@@ -619,12 +619,29 @@ export async function getUserMemory(userId: string): Promise<string> {
         return "";
     }
     try {
-        const { loadUserMemoryFromFirebase } = await import('./firebase');
-        const memoryData = await loadUserMemoryFromFirebase(userId);
-        if (memoryData) {
-            let combined = memoryData.summary || "";
-            if (memoryData.memories && memoryData.memories.length > 0) {
-                const factsText = memoryData.memories.map(m => `• ${m}`).join("\n");
+        const [{ loadUserMemoryFromFirebase }, { loadUserMemoryFromSupabase }] = await Promise.all([
+            import('./firebase'),
+            import('./supabase'),
+        ]);
+        const [fbRes, sbRes] = await Promise.allSettled([
+            loadUserMemoryFromFirebase(userId),
+            loadUserMemoryFromSupabase(userId),
+        ]);
+        const fbData = fbRes.status === "fulfilled" ? fbRes.value : null;
+        const sbData = sbRes.status === "fulfilled" ? sbRes.value : null;
+
+        const summary = sbData?.summary || fbData?.summary || "";
+        const mergedMemories = Array.from(
+            new Set([
+                ...(Array.isArray(fbData?.memories) ? fbData.memories : []),
+                ...(Array.isArray(sbData?.memories) ? sbData.memories : []),
+            ])
+        );
+
+        if (summary || mergedMemories.length > 0) {
+            let combined = summary;
+            if (mergedMemories.length > 0) {
+                const factsText = mergedMemories.map(m => `• ${m}`).join("\n");
                 combined = combined ? `${combined}\n\nKey Facts:\n${factsText}` : `Key Facts:\n${factsText}`;
             }
             return combined;
@@ -643,9 +660,29 @@ export async function saveUserMemoryExplicit(userId: string, fact: string): Prom
     }
     try {
         if (userId) {
-            const { addUserMemoryFact } = await import('./firebase');
-            await addUserMemoryFact(userId, cleanFact);
-            return { saved: true, message: `Saved memory: "${cleanFact}"` };
+            const [{ addUserMemoryFact }, { loadUserMemoryFromSupabase, saveUserMemoryToSupabase }] = await Promise.all([
+                import('./firebase'),
+                import('./supabase'),
+            ]);
+            const sbTask = (async () => {
+                const current = (await loadUserMemoryFromSupabase(userId)) || { summary: "", memories: [] };
+                const list = Array.isArray(current.memories) ? [...current.memories] : [];
+                if (!list.includes(cleanFact)) list.push(cleanFact);
+                return saveUserMemoryToSupabase(userId, {
+                    summary: current.summary || "",
+                    memories: list.slice(-25),
+                });
+            })();
+            const [fbRes, sbRes] = await Promise.allSettled([
+                addUserMemoryFact(userId, cleanFact),
+                sbTask,
+            ]);
+            const sbOk = sbRes.status === "fulfilled" && Boolean(sbRes.value);
+            const fbOk = fbRes.status === "fulfilled";
+            if (sbOk || fbOk) {
+                return { saved: true, message: `Saved memory: "${cleanFact}"` };
+            }
+            throw new Error("Failed to save memory to cloud store.");
         }
         if (typeof window !== "undefined") {
             const guestRaw = localStorage.getItem("adi_memory_guest") || '{"summary":"","memories":[]}';
@@ -675,15 +712,31 @@ export async function deleteUserMemoryByQuery(userId: string, query: string): Pr
 
     try {
         if (userId) {
-            const { loadUserMemoryFromFirebase, saveUserMemoryToFirebase, clearUserMemoryFromFirebase } = await import('./firebase');
-            const currentData = await loadUserMemoryFromFirebase(userId);
-            if (!currentData) return { removedCount: 0, message: "No stored memories found to remove." };
+            const [
+                { loadUserMemoryFromFirebase, saveUserMemoryToFirebase, clearUserMemoryFromFirebase },
+                { loadUserMemoryFromSupabase, saveUserMemoryToSupabase },
+            ] = await Promise.all([
+                import('./firebase'),
+                import('./supabase'),
+            ]);
+            const [fbRes, sbRes] = await Promise.allSettled([
+                loadUserMemoryFromFirebase(userId),
+                loadUserMemoryFromSupabase(userId),
+            ]);
+            const fbData = fbRes.status === "fulfilled" ? fbRes.value : null;
+            const sbData = sbRes.status === "fulfilled" ? sbRes.value : null;
+            if (!fbData && !sbData) return { removedCount: 0, message: "No stored memories found to remove." };
 
-            const existing = Array.isArray(currentData.memories) ? currentData.memories : [];
+            const existing = Array.from(
+                new Set([
+                    ...(Array.isArray(fbData?.memories) ? fbData.memories : []),
+                    ...(Array.isArray(sbData?.memories) ? sbData.memories : []),
+                ])
+            );
             const filtered = existing.filter(m => !matchesQuery(m));
             const removedCount = existing.length - filtered.length;
 
-            let updatedSummary = currentData.summary || "";
+            let updatedSummary = sbData?.summary || fbData?.summary || "";
             if (updatedSummary && matchesQuery(updatedSummary)) {
                 updatedSummary = updatedSummary
                     .split(/(?<=[.!?])\s+|\n+/)
@@ -693,15 +746,24 @@ export async function deleteUserMemoryByQuery(userId: string, query: string): Pr
             }
 
             if (cleanQuery === "all" || cleanQuery === "everything" || (filtered.length === 0 && !updatedSummary)) {
-                await clearUserMemoryFromFirebase(userId);
+                await Promise.allSettled([
+                    clearUserMemoryFromFirebase(userId),
+                    saveUserMemoryToSupabase(userId, { summary: "", memories: [] }),
+                ]);
                 return { removedCount: Math.max(removedCount, existing.length), message: "Cleared stored memory records." };
             }
 
-            await saveUserMemoryToFirebase(userId, {
-                summary: updatedSummary,
-                memories: filtered,
-                updatedAt: Date.now(),
-            });
+            await Promise.allSettled([
+                saveUserMemoryToFirebase(userId, {
+                    summary: updatedSummary,
+                    memories: filtered,
+                    updatedAt: Date.now(),
+                }),
+                saveUserMemoryToSupabase(userId, {
+                    summary: updatedSummary,
+                    memories: filtered,
+                }),
+            ]);
             return {
                 removedCount,
                 message: removedCount > 0 ? `Removed ${removedCount} matching memory item(s).` : "No exact matching memory item found, summary checked."
@@ -719,9 +781,26 @@ export async function updateUserMemory(userId: string, currentSessionMessages: M
         if (typeof window !== "undefined" && localStorage.getItem("adi_reference_memories") === "false") {
             return;
         }
-        const { loadUserMemoryFromFirebase, saveUserMemoryToFirebase } = await import('./firebase');
-        const currentData = await loadUserMemoryFromFirebase(userId) || { summary: "", memories: [], updatedAt: Date.now() };
-        const previousMemory = currentData.summary || "";
+        const [
+            { loadUserMemoryFromFirebase, saveUserMemoryToFirebase },
+            { loadUserMemoryFromSupabase, saveUserMemoryToSupabase },
+        ] = await Promise.all([
+            import('./firebase'),
+            import('./supabase'),
+        ]);
+        const [fbRes, sbRes] = await Promise.allSettled([
+            loadUserMemoryFromFirebase(userId),
+            loadUserMemoryFromSupabase(userId),
+        ]);
+        const fbData = fbRes.status === "fulfilled" ? fbRes.value : null;
+        const sbData = sbRes.status === "fulfilled" ? sbRes.value : null;
+        const previousMemory = sbData?.summary || fbData?.summary || "";
+        const existingMemories = Array.from(
+            new Set([
+                ...(Array.isArray(fbData?.memories) ? fbData.memories : []),
+                ...(Array.isArray(sbData?.memories) ? sbData.memories : []),
+            ])
+        );
         
         const ai = getAI();
         const recentMessages = currentSessionMessages.slice(-6).map(m => `${m.role}: ${m.content}`).join('\n');
@@ -779,7 +858,6 @@ FORGET: [Keyword to remove]`
             }
 
             const newSummary = summaryLines.join("\n").trim() || text;
-            const existingMemories = currentData.memories || [];
             let combinedFacts = existingMemories.filter(existing =>
                 !forgetQueries.some(fq => existing.toLowerCase().includes(fq.toLowerCase()))
             );
@@ -789,11 +867,18 @@ FORGET: [Keyword to remove]`
                 }
             }
 
-            await saveUserMemoryToFirebase(userId, {
-                summary: newSummary,
-                memories: combinedFacts.slice(-20),
-                updatedAt: Date.now()
-            });
+            const finalFacts = combinedFacts.slice(-20);
+            await Promise.allSettled([
+                saveUserMemoryToFirebase(userId, {
+                    summary: newSummary,
+                    memories: finalFacts,
+                    updatedAt: Date.now()
+                }),
+                saveUserMemoryToSupabase(userId, {
+                    summary: newSummary,
+                    memories: finalFacts,
+                }),
+            ]);
         }
     } catch (err) {
         console.warn("Failed to update memory (gracefully ignored):", err);

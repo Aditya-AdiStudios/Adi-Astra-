@@ -17,6 +17,7 @@ import {
   detectPersistentBackendMode,
   getPersistentDataDir,
   getSupabaseAdminClient,
+  kvDelete,
   kvGet,
   kvListByPrefix,
   kvSet,
@@ -149,14 +150,7 @@ async function deleteMcpServerFromStore(userId: string, serverId: string): Promi
   if (sb && mode === "supabase_kv") {
     const existing = await kvGet<StoredMcpServerRecord>("mcp_servers", serverId);
     if (existing && existing.userId === userId) {
-      const col = await kvListByPrefix<StoredMcpServerRecord>("mcp_servers", "");
-      if (col.some((x) => x.key === serverId)) {
-        await sb
-          .from("user_settings")
-          .delete()
-          .eq("user_id", "__adi_system__")
-          .eq("key", `adi-ps:mcp_servers:${serverId}`);
-      }
+      await kvDelete("mcp_servers", serverId);
     }
     return;
   }

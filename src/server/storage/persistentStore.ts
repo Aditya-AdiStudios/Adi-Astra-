@@ -19,8 +19,6 @@ export interface PersistenceHealthStatus {
   warning?: string;
 }
 
-const KV_SYSTEM_UID = "__adi_system__";
-
 let supabaseAdminClient: SupabaseClient | null = null;
 let detectedModeCache: PersistentBackendMode | null = null;
 let lastProbeMs = 0;
@@ -47,10 +45,7 @@ export function getPersistentDataDir(): string {
   if (custom) {
     return path.resolve(custom);
   }
-  if (process.env.VERCEL === "1" || process.env.VERCEL_ENV) {
-    return path.join(os.tmpdir(), "adi-store");
-  }
-  return process.cwd();
+  return path.join(os.tmpdir(), "adi-store");
 }
 
 export function isProductionRuntime(): boolean {
@@ -155,7 +150,7 @@ export async function detectPersistentBackendMode(force = false): Promise<Persis
         detectedModeCache = "supabase_tables";
         return "supabase_tables";
       }
-      const { error: kvErr } = await sb.from("user_settings").select("key").limit(1);
+      const { error: kvErr } = await sb.from("user_settings").select("user_id").limit(1);
       if (!kvErr) {
         dedicatedReady = false;
         kvReady = true;
@@ -214,16 +209,15 @@ export async function kvGet<T = any>(namespace: string, recordKey: string): Prom
     const compositeKey = `adi-ps:${namespace}:${recordKey}`;
     const { data, error } = await sb
       .from("user_settings")
-      .select("value")
-      .eq("user_id", KV_SYSTEM_UID)
-      .eq("key", compositeKey)
+      .select("settings")
+      .eq("user_id", compositeKey)
       .maybeSingle();
-    if (!error && data?.value !== undefined) {
-      try {
-        return typeof data.value === "string" ? (JSON.parse(data.value) as T) : (data.value as T);
-      } catch {
-        return data.value as T;
+    if (!error && data?.settings !== undefined) {
+      const raw = data.settings as any;
+      if (raw && typeof raw === "object" && raw.__adiKv === true && "v" in raw) {
+        return raw.v as T;
       }
+      return raw as T;
     }
     return null;
   }
@@ -239,17 +233,20 @@ export async function kvSet<T = any>(namespace: string, recordKey: string, value
   const sb = getSupabaseAdminClient();
   if (sb && (mode === "supabase_tables" || mode === "supabase_kv")) {
     const compositeKey = `adi-ps:${namespace}:${recordKey}`;
-    const serialized = JSON.stringify(value);
     const { error } = await sb
       .from("user_settings")
       .upsert(
         {
-          user_id: KV_SYSTEM_UID,
-          key: compositeKey,
-          value: serialized,
+          user_id: compositeKey,
+          settings: {
+            __adiKv: true,
+            ns: namespace,
+            k: recordKey,
+            v: value,
+          },
           updated_at: new Date().toISOString(),
         },
-        { onConflict: "user_id,key" }
+        { onConflict: "user_id" }
       );
     if (error) {
       throw new Error(`Supabase KV write failed (${namespace}/${recordKey}): ${error.message}`);
@@ -274,8 +271,7 @@ export async function kvDelete(namespace: string, recordKey: string): Promise<vo
     await sb
       .from("user_settings")
       .delete()
-      .eq("user_id", KV_SYSTEM_UID)
-      .eq("key", compositeKey);
+      .eq("user_id", compositeKey);
     return;
   }
 
@@ -299,18 +295,16 @@ export async function kvListByPrefix<T = any>(
     const nsPrefix = `adi-ps:${namespace}:`;
     const { data, error } = await sb
       .from("user_settings")
-      .select("key, value")
-      .eq("user_id", KV_SYSTEM_UID)
-      .like("key", `${fullPrefix}%`);
+      .select("user_id, settings")
+      .like("user_id", `${fullPrefix}%`);
     if (error || !Array.isArray(data)) return [];
     return data.map((row: any) => {
-      let parsed = row.value;
-      try {
-        if (typeof row.value === "string") parsed = JSON.parse(row.value);
-      } catch {}
+      const raw = row.settings;
+      const val =
+        raw && typeof raw === "object" && raw.__adiKv === true && "v" in raw ? raw.v : raw;
       return {
-        key: String(row.key).slice(nsPrefix.length),
-        value: parsed as T,
+        key: String(row.user_id).slice(nsPrefix.length),
+        value: val as T,
       };
     });
   }
