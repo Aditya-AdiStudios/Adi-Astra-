@@ -614,7 +614,7 @@ export default function App() {
             streamedText = payload?.fullText || (streamedText + (payload?.delta || ""));
             pendingDeltaText = streamedText;
             if (!deltaFlushTimer) {
-              deltaFlushTimer = setTimeout(flushDeltaText, 60);
+              deltaFlushTimer = setTimeout(flushDeltaText, 32);
             }
           } else if (resolvedType === "done") {
             flushDeltaText();
@@ -1782,7 +1782,7 @@ export default function App() {
               if (isInitialMediaPlaceholder) {
                 flushPendingStream();
               } else if (!streamFlushTimer) {
-                streamFlushTimer = setTimeout(flushPendingStream, 65);
+                streamFlushTimer = setTimeout(flushPendingStream, 32);
               }
             },
             abortControllerRef.current.signal,
@@ -2761,7 +2761,12 @@ export default function App() {
         <header
           className="h-16 flex items-center justify-between px-4 md:px-6 absolute top-0 left-0 right-0 z-30 bg-transparent border-0 pointer-events-none"
         >
-          <div className="flex items-center gap-2 md:gap-3 pointer-events-auto">
+          {/* Gemini-style feathered frosted blur scrim under floating top controls */}
+          <div
+            aria-hidden="true"
+            className={`gemini-header-blur ${isLiveMode && isLiveVideoActive ? "gemini-header-blur--video" : ""}`}
+          />
+          <div className="relative z-10 flex items-center gap-2 md:gap-3 pointer-events-auto">
             <button
               onClick={() => setIsSidebarOpen((prev) => !prev)}
               className={`p-2.5 rounded-xl backdrop-blur-md border transition-colors text-premium-text-dim hover:text-premium-text flex items-center justify-center cursor-pointer shadow-sm ${
@@ -3032,7 +3037,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="pointer-events-auto relative">
+          <div className="pointer-events-auto relative z-10">
             {/* Merged header pill border: (Temporary Chat + Profile) OR (New Chat + Three-dot Menu) */}
             <div
               className={`flex items-center gap-0.5 p-1 rounded-full backdrop-blur-md border shadow-sm transition-colors ${

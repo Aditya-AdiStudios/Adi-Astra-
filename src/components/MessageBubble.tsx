@@ -1345,7 +1345,104 @@ const MessageBubble = ({
   onApproveConfirmation,
 }: MessageBubbleProps) => {
   const isUser = message.role === "user";
-  const displayText = message.content;
+  const fullContent = message.content || "";
+  const isStreamingTarget =
+    !isUser &&
+    !message.isError &&
+    !fullContent.includes("You Stopped the Response") &&
+    !fullContent.includes("An error occurred") &&
+    ((Boolean(isLoading && isLatestMessage)) || Boolean(message.isGenerating));
+  const [revealedLen, setRevealedLen] = useState<number>(() =>
+    isStreamingTarget ? 0 : fullContent.length
+  );
+  const revealedLenRef = useRef<number>(revealedLen);
+  revealedLenRef.current = revealedLen;
+
+  useEffect(() => {
+    if (
+      isUser ||
+      message.isError ||
+      fullContent.includes("You Stopped the Response") ||
+      fullContent.includes("An error occurred") ||
+      (typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches)
+    ) {
+      setRevealedLen(fullContent.length);
+      return;
+    }
+
+    if (fullContent.length < revealedLenRef.current) {
+      setRevealedLen(isStreamingTarget ? 0 : fullContent.length);
+      return;
+    }
+
+    if (revealedLenRef.current >= fullContent.length) {
+      return;
+    }
+
+    if (!isStreamingTarget && !isLatestMessage) {
+      setRevealedLen(fullContent.length);
+      return;
+    }
+
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const stepReveal = (now: number) => {
+      const dt = Math.min(48, Math.max(8, now - lastTs));
+      lastTs = now;
+      const cur = revealedLenRef.current;
+      const total = fullContent.length;
+      if (cur >= total) return;
+
+      const remaining = total - cur;
+      const rateMultiplier = isStreamingTarget ? 1 : 2.6;
+      const baseChars = Math.max(2, Math.ceil((remaining * 0.18 * rateMultiplier * dt) / 16));
+      let next = Math.min(total, cur + (remaining <= 4 ? remaining : baseChars));
+
+      // Keep UTF-16 surrogate pairs intact (emojis, symbols)
+      if (next < total) {
+        const code = fullContent.charCodeAt(next - 1);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          next = Math.min(total, next + 1);
+        }
+      }
+
+      // Avoid slicing mid-<adi-...> custom tag while streaming
+      if (next < total) {
+        const lastOpen = fullContent.lastIndexOf("<adi-", next);
+        if (lastOpen !== -1) {
+          const closeIdx = fullContent.indexOf(">", lastOpen);
+          if (closeIdx === -1) {
+            next = total;
+          } else if (closeIdx >= next) {
+            next = Math.min(total, closeIdx + 1);
+          }
+        }
+      }
+
+      revealedLenRef.current = next;
+      setRevealedLen(next);
+      if (next < total) {
+        rafId = requestAnimationFrame(stepReveal);
+      }
+    };
+
+    rafId = requestAnimationFrame(stepReveal);
+    return () => cancelAnimationFrame(rafId);
+  }, [fullContent, isUser, message.isError, isStreamingTarget, isLatestMessage]);
+
+  const isCatchingUp =
+    !isUser &&
+    revealedLen < fullContent.length &&
+    !fullContent.includes("You Stopped the Response") &&
+    !fullContent.includes("An error occurred");
+
+  const displayText = isUser
+    ? fullContent
+    : revealedLen >= fullContent.length
+      ? fullContent
+      : fullContent.slice(0, revealedLen);
   const [isTyping, setIsTyping] = useState(false);
   const typingIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -1366,15 +1463,15 @@ const MessageBubble = ({
   // Logo Animation State Handler Logic
   // State 1: Message Sent / Analyzing State (User sends message, waiting for AI)
   const isAnalyzing = !isUser && (
-    (!message.content || message.content === "Analysing your video...") &&
+    (!fullContent || fullContent === "Analysing your video...") &&
     (Boolean(isLoading && isLatestMessage) || Boolean(message.isGenerating))
   );
 
   // State 2: Responding State (AI starts streaming/generating the response)
   const isGenerating = !isUser && (
-    Boolean(message.content) &&
-    message.content !== "Analysing your video..." &&
-    (isTyping || ((Boolean(isLoading && isLatestMessage) || Boolean(message.isGenerating)) && !message.isError))
+    Boolean(fullContent) &&
+    fullContent !== "Analysing your video..." &&
+    (isTyping || isCatchingUp || ((Boolean(isLoading && isLatestMessage) || Boolean(message.isGenerating)) && !message.isError))
   );
 
   // State 3: Completion State (AI finishes responding, only middle spark visible)
@@ -1696,6 +1793,7 @@ const MessageBubble = ({
 
   const isActivelyStreaming =
     isTyping ||
+    isCatchingUp ||
     (Boolean(isLoading && isLatestMessage) &&
       !isUser &&
       !message.isError &&
@@ -2407,8 +2505,8 @@ const MessageBubble = ({
     cleanText = injectCitationsIntoMarkdown(cleanText, message.webSources);
     if (hasImage && imageMatch) cleanText += `\n\n${imageMatch[1]}\n\n`;
     if (has3D && threeDMatch) cleanText += `\n\n${threeDMatch[1]}\n\n`;
-    return cleanText + (isTyping && displayText ? " ⚆_⚆" : "");
-  }, [isUser, displayText, message.generatedImages, message.webSources, Boolean(canvasAppInfo), isTyping]);
+    return cleanText + ((isTyping || isCatchingUp) && displayText ? " ⚆_⚆" : "");
+  }, [isUser, displayText, message.generatedImages, message.webSources, Boolean(canvasAppInfo), isTyping, isCatchingUp]);
 
   return (
     <>
@@ -2479,7 +2577,7 @@ const MessageBubble = ({
               </div>
             )}
             
-            {message.content && !isTyping && !isAnalyzing && (
+            {message.content && !isTyping && !isCatchingUp && !isAnalyzing && (
               <div className="flex-1 flex items-center justify-between min-w-0">
                 <div className="text-[13px] font-semibold text-premium-blue truncate flex items-center gap-1.5">
                   <span>
@@ -2929,7 +3027,7 @@ const MessageBubble = ({
                           appName={canvasAppInfo.appName}
                           code={canvasAppInfo.code}
                           language={canvasAppInfo.language}
-                          isWriting={Boolean(isTyping || isLoading)}
+                          isWriting={Boolean(isTyping || isCatchingUp || isLoading)}
                           isDarkMode={Boolean(isDarkMode)}
                         />
                       )}

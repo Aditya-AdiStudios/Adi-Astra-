@@ -368,6 +368,51 @@
   margin-bottom: 1em;
 }
 
+/* Gemini-style feathered frosted blur scrim behind floating top header controls */
+.gemini-header-blur {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 5.75rem;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--bg-dark) 88%, transparent) 0%,
+    color-mix(in srgb, var(--bg-dark) 62%, transparent) 52%,
+    color-mix(in srgb, var(--bg-dark) 18%, transparent) 82%,
+    transparent 100%
+  );
+  -webkit-backdrop-filter: blur(18px) saturate(1.18);
+  backdrop-filter: blur(18px) saturate(1.18);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    rgba(0, 0, 0, 0.92) 52%,
+    rgba(0, 0, 0, 0.42) 78%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    rgba(0, 0, 0, 0.92) 52%,
+    rgba(0, 0, 0, 0.42) 78%,
+    transparent 100%
+  );
+}
+
+.gemini-header-blur--video {
+  background: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.36) 0%,
+    rgba(0, 0, 0, 0.14) 55%,
+    transparent 100%
+  );
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
 .streaming-highlight {
   color: var(--color-premium-blue);
 }

@@ -614,6 +614,17 @@ Output ONLY the enhanced prompt following the exact internal structure above. Do
 
   async generate(modelId: string, params: ImageProviderParams, engineOverride?: string): Promise<{ result: ImageProviderResult, providerName: string }> {
     const isEditing = Boolean(params.lastUploadedImgBase64 && !params.lastUploadedImgMime?.includes("svg") && params.useLastUploadedImage !== false);
+    const promptLower = (params.prompt || "").toLowerCase();
+    const isDeveloperPortraitPrompt =
+      !isEditing &&
+      (
+        /\baditya\s+kushwaha\b/i.test(promptLower) ||
+        /\b(?:adi\s*ai|astra|your)\s+(?:developer|creator|founder|maker)\b/i.test(promptLower) ||
+        /\b(?:developer|creator|founder)(?:'s|s)?\s+(?:image|photo|picture|portrait|face|avatar|selfie)\b/i.test(promptLower)
+      );
+    if (isDeveloperPortraitPrompt) {
+      throw new Error("I don't have access to my developer's image, and I can't create or show an image of my developer.");
+    }
     
     // Priority list: include Gemini multimodal edit when editing so image edits never drop the source photo
     let priorityList: string[] = isEditing

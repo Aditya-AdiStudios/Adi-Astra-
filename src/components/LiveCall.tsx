@@ -1606,11 +1606,11 @@ function LiveCallComponent({
       <div className="relative z-20 pt-16 px-4 flex flex-col items-center shrink-0">
         <div
           className={`w-full max-w-2xl flex flex-wrap items-center gap-2 py-1.5 ${
-            showLiveConversations || isVideoEnabled ? "justify-between" : "justify-end"
+            isVideoEnabled && !showLiveConversations ? "justify-between" : "justify-end"
           }`}
         >
-          {/* Live Status Chip when conversations or video are active */}
-          {(showLiveConversations || isVideoEnabled) && (
+          {/* Live Status Chip only in non-chat Video mode (conversations mode displays status directly below the bottom logo.svg) */}
+          {isVideoEnabled && !showLiveConversations && (
             <div
               className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border ${
                 onVideoText
@@ -1718,98 +1718,7 @@ function LiveCallComponent({
             transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
             className="relative z-10 flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-hidden"
           >
-            {/* Compact Fixed Live Animated Logo Strip (hidden during active Video mode) */}
-            {!isVideoEnabled && (
-              <motion.div
-                initial={{ opacity: 0, scale: 0.92, y: -8 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
-                className="shrink-0 flex flex-col items-center justify-center py-1.5 px-4"
-              >
-                <div className="relative flex items-center justify-center w-20 h-20 sm:w-24 sm:h-24 shrink-0">
-                  {/* Reactive Aura */}
-                  <div
-                    ref={swirlAuraRef}
-                    className="absolute -inset-4 rounded-full pointer-events-none blur-2xl"
-                    style={{
-                      background:
-                        "radial-gradient(circle, rgba(30, 58, 138, 0.35) 0%, rgba(59, 130, 246, 0.32) 28%, rgba(147, 51, 234, 0.30) 52%, rgba(236, 72, 153, 0.32) 72%, rgba(254, 240, 138, 0.22) 86%, transparent 96%)",
-                      willChange: "transform, opacity",
-                    }}
-                  />
-                  {/* Outer Swirl Ring */}
-                  <div
-                    ref={swirlOuterRef}
-                    className="absolute inset-0 rounded-full pointer-events-none"
-                    style={{
-                      background:
-                        "conic-gradient(from 0deg, #1e3a8a, #3b82f6, #9333ea, #ec4899, #fef08a, transparent 78%)",
-                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px))",
-                      mask: "radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px))",
-                      willChange: "transform, opacity",
-                    }}
-                  />
-                  {/* Inner Counter Swirl */}
-                  <div
-                    ref={swirlInnerRef}
-                    className="absolute inset-1.5 rounded-full pointer-events-none"
-                    style={{
-                      background:
-                        "conic-gradient(from 180deg, transparent 22%, #3b82f6, #9333ea, #ec4899, #fef08a)",
-                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
-                      mask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
-                      willChange: "transform, opacity",
-                    }}
-                  />
-                  {/* Pulse Ring */}
-                  <div
-                    ref={swirlPulseRingRef}
-                    className="absolute -inset-1 rounded-full border border-pink-400/50 pointer-events-none"
-                    style={{ willChange: "transform, opacity" }}
-                  />
-                  {/* Original /logo.svg */}
-                  <div
-                    ref={logoScaleRef}
-                    className={`relative w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center p-2 ${
-                      isDarkMode
-                        ? "bg-slate-950/75 backdrop-blur-md border border-white/10"
-                        : "bg-white/85 backdrop-blur-md border border-white shadow-md"
-                    }`}
-                    style={{ willChange: "transform" }}
-                  >
-                    <img
-                      src="/logo.svg"
-                      alt="Adi AI"
-                      loading="eager"
-                      decoding="sync"
-                      className="w-full h-full object-contain pointer-events-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="mt-1 flex items-center gap-2 text-center">
-                  <span
-                    className={`text-xs font-semibold tracking-wide ${
-                      isDarkMode ? "text-slate-300" : "text-slate-600"
-                    }`}
-                  >
-                    {getStatusText()}
-                  </span>
-                  {status === "error" && (
-                    <button
-                      type="button"
-                      onClick={() => connectLiveAPI()}
-                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-semibold hover:bg-blue-700 cursor-pointer"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      Retry
-                    </button>
-                  )}
-                </div>
-              </motion.div>
-            )}
-
-            {/* Live Scrollable Chat Conversation Feed with Smooth Entry Animation */}
+            {/* Live Scrollable Chat Conversation Feed (Single bottom logo.svg below displays active status) */}
             <motion.div
               ref={chatStageContainerRef}
               initial={{ opacity: 0, y: 14 }}
@@ -2002,7 +1911,7 @@ function LiveCallComponent({
             </span>
           </div>
 
-          {/* CENTER MEDALLION BUTTON: /logo.svg in the middle of Video, Hold, Mic, End Call — toggles live chat conversations */}
+          {/* CENTER MEDALLION BUTTON: single /logo.svg in the middle of Video, Hold, Mic, End Call — toggles live chat conversations */}
           <div className="flex flex-col items-center gap-1.5 shrink-0">
             <button
               type="button"
@@ -2028,27 +1937,96 @@ function LiveCallComponent({
                     : "bg-white/95 hover:bg-white border-slate-200/95 backdrop-blur-md shadow-[0_6px_22px_rgba(59,130,246,0.2)]"
               }`}
             >
-              <span
-                className={`absolute -inset-[2px] rounded-full pointer-events-none ${
-                  isCallOnHold ? "opacity-30" : isThinking || isSpeaking ? "animate-[spin_2.2s_linear_infinite] opacity-90" : "animate-[spin_7s_linear_infinite] opacity-70"
-                }`}
-                style={{
-                  background: "conic-gradient(from 0deg, #2563eb, #9333ea, #ec4899, #fef08a, transparent 70%)",
-                  WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
-                  mask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
-                }}
-              />
-              <img
-                src="/logo.svg"
-                alt="Adi AI"
-                loading="eager"
-                decoding="sync"
-                className="relative z-10 w-full h-full object-contain pointer-events-none select-none"
-              />
+              {/* When in conversations or video view, attach the audio-reactive swirl refs directly to the single bottom logo.svg */}
+              {(showLiveConversations || isVideoEnabled) ? (
+                <>
+                  <span
+                    ref={swirlAuraRef}
+                    className="absolute -inset-2.5 rounded-full pointer-events-none blur-md"
+                    style={{
+                      background:
+                        "radial-gradient(circle, rgba(59, 130, 246, 0.35) 0%, rgba(147, 51, 234, 0.32) 48%, rgba(236, 72, 153, 0.32) 78%, transparent 100%)",
+                      willChange: "transform, opacity",
+                    }}
+                  />
+                  <span
+                    ref={swirlOuterRef}
+                    className="absolute -inset-[3px] rounded-full pointer-events-none"
+                    style={{
+                      background:
+                        "conic-gradient(from 0deg, #1e3a8a, #2563eb, #9333ea, #ec4899, #fef08a, transparent 76%)",
+                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
+                      mask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
+                      willChange: "transform, opacity",
+                    }}
+                  />
+                  <span
+                    ref={swirlInnerRef}
+                    className="absolute inset-0 rounded-full pointer-events-none"
+                    style={{
+                      background:
+                        "conic-gradient(from 180deg, transparent 22%, #3b82f6, #9333ea, #ec4899, #fef08a)",
+                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px))",
+                      mask: "radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px))",
+                      willChange: "transform, opacity",
+                    }}
+                  />
+                  <span
+                    ref={swirlPulseRingRef}
+                    className="absolute -inset-1 rounded-full border border-pink-400/50 pointer-events-none"
+                    style={{ willChange: "transform, opacity" }}
+                  />
+                  <span
+                    ref={logoScaleRef}
+                    className="relative z-10 w-full h-full flex items-center justify-center"
+                    style={{ willChange: "transform" }}
+                  >
+                    <img
+                      src="/logo.svg"
+                      alt="Adi AI"
+                      loading="eager"
+                      decoding="sync"
+                      className="w-full h-full object-contain pointer-events-none select-none"
+                    />
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span
+                    className={`absolute -inset-[2px] rounded-full pointer-events-none ${
+                      isCallOnHold ? "opacity-30" : isThinking || isSpeaking ? "animate-[spin_2.2s_linear_infinite] opacity-90" : "animate-[spin_7s_linear_infinite] opacity-70"
+                    }`}
+                    style={{
+                      background: "conic-gradient(from 0deg, #2563eb, #9333ea, #ec4899, #fef08a, transparent 70%)",
+                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
+                      mask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
+                    }}
+                  />
+                  <img
+                    src="/logo.svg"
+                    alt="Adi AI"
+                    loading="eager"
+                    decoding="sync"
+                    className="relative z-10 w-full h-full object-contain pointer-events-none select-none"
+                  />
+                </>
+              )}
             </button>
-            <span className={`text-[11px] font-semibold tracking-tight ${labelTextClass}`}>
-              {showLiveConversations ? "Hide Chat" : "Adi"}
-            </span>
+            <div className="flex flex-col items-center gap-0.5">
+              <span className={`text-[11px] font-semibold tracking-tight whitespace-nowrap ${labelTextClass}`}>
+                {getStatusText()}
+              </span>
+              {status === "error" && (showLiveConversations || isVideoEnabled) && (
+                <button
+                  type="button"
+                  onClick={() => connectLiveAPI()}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-semibold hover:bg-blue-700 cursor-pointer"
+                >
+                  <RefreshCw className="w-2.5 h-2.5" />
+                  Retry
+                </button>
+              )}
+            </div>
           </div>
 
           {/* 3. MICROPHONE (Mute / Unmute independent of Hold) */}

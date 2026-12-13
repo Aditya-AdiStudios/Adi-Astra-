@@ -60,7 +60,7 @@ export default defineConfig(({mode}) => {
           'logo.svg',
           'spark-logo.svg',
           'Codex.svg',
-          'Astra icon.jpeg',
+          'Astra icon.png',
         ],
         manifest: {
           id: '/',
@@ -75,15 +75,15 @@ export default defineConfig(({mode}) => {
           scope: '/',
           icons: [
             {
-              src: '/Astra%20icon.jpeg',
-              sizes: '1024x1024',
-              type: 'image/jpeg',
+              src: '/Astra%20icon.png',
+              sizes: '1254x1254',
+              type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/Astra%20icon.jpeg',
-              sizes: '1024x1024',
-              type: 'image/jpeg',
+              src: '/Astra%20icon.png',
+              sizes: '1254x1254',
+              type: 'image/png',
               purpose: 'maskable',
             },
             {
@@ -95,7 +95,6 @@ export default defineConfig(({mode}) => {
           ],
         },
         workbox: {
-          mode: 'development',
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2}'],
           globIgnores: ['**/version.json', '**/vendor-*.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,

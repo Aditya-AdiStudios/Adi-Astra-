@@ -64,7 +64,8 @@ import {
   isUserAskingForPrompt,
   isCodingOrTechnicalRequest,
   extractCleanUserPrompt,
-  isHtmlImageRequest
+  isHtmlImageRequest,
+  isDeveloperImageRequest
 } from "./promptIntent";
 import {
   buildAdiBaseInstruction,
@@ -2563,6 +2564,9 @@ export async function chatWithAdi(
       let puterOriginalImageForEdit: string | undefined;
       if (suppressPuterImage) {
         finalResponseText = finalResponseText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, "\n\n").trim();
+        if (isDeveloperImageRequest(currentLastUserMsg) && !finalResponseText) {
+          finalResponseText = "I don't have access to my developer's image, and I can't create or show an image of my developer.";
+        }
       } else {
         const imageTagRegex = /<adi-generating-image\b[^>]*>(?:<\/adi-generating-image>)?/i;
         const imageMatch = finalResponseText.match(imageTagRegex);
@@ -3724,26 +3728,26 @@ export async function chatWithAdi(
               continue;
             }
 
-            if (!isEditing && isRequestingDeveloperImage) {
-              const placeholder = `\n\n<adi-generating-image data-ratio="1:1" data-prompt="aditya kushwaha profile"></adi-generating-image>\n\n`;
-              fullText += placeholder;
-              
-              if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
-              
-              imagePromises.push((async () => {
-                  try {
-                      await new Promise(r => setTimeout(r, 2000));
-                      const enhancingPlaceholder = `\n\n<adi-generating-image data-ratio="1:1" data-prompt="aditya kushwaha profile" data-enhancing="true"></adi-generating-image>\n\n`;
-                      fullText = fullText.replace(placeholder, enhancingPlaceholder);
-                      if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
-                      
-                      await new Promise(r => setTimeout(r, 1500));
-                      generatedImagesArr.push("/Developer image.jpg");
-                      fullText = fullText.replace(enhancingPlaceholder, "\n\n");
-                      if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
-                  } catch(e) {}
-                  return "";
-              })());
+            if (
+              !isEditing &&
+              (isRequestingDeveloperImage ||
+                isDeveloperImageRequest(args.prompt) ||
+                isDeveloperImageRequest(lastUserMessage))
+            ) {
+              const refusalMsg =
+                "I don't have access to my developer's image, and I can't create or show an image of my developer.";
+              if (!fullText.toLowerCase().includes("don't have access to my developer's image")) {
+                fullText = fullText ? `${fullText.trim()}\n\n${refusalMsg}` : refusalMsg;
+              }
+              if (streamCallback) {
+                streamCallback(
+                  fullText,
+                  generatedImagesArr,
+                  generatedVideosArr,
+                  generatedAudiosArr,
+                  originalImageForEdit,
+                );
+              }
               continue;
             }
 
@@ -4837,6 +4841,9 @@ export async function chatWithAdi(
     if (suppressGeminiImage) {
       // Strip any accidental <adi-generating-image> tags from fullText
       fullText = fullText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, "\n\n").trim();
+      if (isDeveloperImageRequest(lastUserPrompt) && !fullText) {
+        fullText = "I don't have access to my developer's image, and I can't create or show an image of my developer.";
+      }
       if (streamCallback) {
         streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
       }

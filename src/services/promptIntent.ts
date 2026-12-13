@@ -217,10 +217,58 @@ export function isExplicitVideoGenerationRequest(text: string, hasImageAttachmen
 }
 
 /**
+ * Checks whether the user is asking to show, view, or generate a photo/portrait of Adi AI's developer.
+ */
+export function isDeveloperImageRequest(text: string): boolean {
+  if (!text) return false;
+  const clean = extractCleanUserPrompt(text).trim().toLowerCase();
+  if (!clean) return false;
+
+  // Always block explicit requests naming the developer
+  if (/\baditya\s+kushwaha\b/i.test(clean)) {
+    if (/\b(?:image|photo|pic|picture|portrait|face|avatar|selfie|look|drawing|sketch|paint|render|generate|create|make|show|see|view|dikhao|tasveer|banao)\b/i.test(clean)) {
+      return true;
+    }
+  }
+
+  const developerTarget = /\b(?:your|the|adi\s*ai(?:'s|s)?|astra(?:'s|s)?|adi\s*studios?(?:'s|s)?|app(?:'s)?|my)?\s*(?:developer|creator|founder|maker|owner|author|builder)\b/i;
+  const imageVerbOrNoun = /\b(?:image|photo|pic|picture|portrait|face|headshot|avatar|selfie|snapshot|dp|profile\s*(?:pic|photo|image)|tasveer|chitra|look\s+like)\b/i;
+  const directVisualRequest = /\b(?:show|see|view|display|generate|create|make|draw|paint|render|send|give|dikhao|bhejo|banao)\b/i;
+
+  if (developerTarget.test(clean) && imageVerbOrNoun.test(clean)) {
+    // Avoid false positive for unrelated prompts like "a software developer sitting at a desk"
+    const genericRoleContext = /\b(?:software|web|game|app|frontend|backend|full[-\s]?stack|react|python|java|coding)\s+developer\b/i;
+    if (!genericRoleContext.test(clean)) {
+      return true;
+    }
+  }
+
+  if (
+    /\b(?:how|what)\s+does\s+(?:your|adi\s*ai(?:'s|s)?|astra(?:'s|s)?)\s+(?:developer|creator|founder|maker)\s+look(?:\s+like)?\b/i.test(clean)
+  ) {
+    return true;
+  }
+
+  if (
+    directVisualRequest.test(clean) &&
+    /\b(?:your|adi\s*ai(?:'s|s)?|astra(?:'s|s)?)\s+(?:developer|creator|founder|maker)(?:'s)?\s+(?:image|photo|pic|picture|portrait|face|avatar|selfie)\b/i.test(clean)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Determines whether image generation should be strictly suppressed.
  */
 export function shouldSuppressImageGeneration(text: string, adiType?: string): boolean {
   const clean = extractCleanUserPrompt(text);
+
+  // Never generate or show developer portrait images
+  if (isDeveloperImageRequest(clean)) {
+    return true;
+  }
 
   // If the user is requesting an HTML image, do NOT suppress
   if (isHtmlImageRequest(clean)) {

@@ -77,6 +77,18 @@ export function createImageRoutes(): Router {
         }
       }
       const isEditing = Boolean(normalizedRawBase64 && !normalizedMime.includes("svg") && useLastUploadedImage !== false);
+      if (
+        !isEditing &&
+        (
+          /\baditya\s+kushwaha\b/i.test(cleanPrompt) ||
+          /\b(?:adi\s*ai|astra|your)\s+(?:developer|creator|founder|maker)\b/i.test(cleanPrompt) ||
+          /\b(?:developer|creator|founder)(?:'s|s)?\s+(?:image|photo|picture|portrait|face|avatar|selfie)\b/i.test(cleanPrompt)
+        )
+      ) {
+        return res.status(403).json({
+          error: "I don't have access to my developer's image, and I can't create or show an image of my developer.",
+        });
+      }
       const inputImageDataUri = isEditing ? `data:${normalizedMime};base64,${normalizedRawBase64}` : "";
 
       const runGeminiMultimodalTier = async (candidateModels: string[], timeoutMs = 20000) => {
