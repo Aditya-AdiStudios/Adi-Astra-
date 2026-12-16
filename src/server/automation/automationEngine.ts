@@ -1,3 +1,14 @@
+/**
+ * Workflows & Cron Automation Engine (`engine: "workflows"`).
+ *
+ * Intentionally kept separate from `src/server/aute/automationEngine.ts` (`engine: "aute"`):
+ * - Triggers & scheduling: supports `one_time | scheduled | recurring` (via `cron-parser`), `event`, and `conditional`,
+ *   whereas `aute/automationEngine.ts` uses `one_time | interval | daily | webhook` (`webhookSecret`).
+ * - Step model & execution: executes `AutomationStep[]` (`aute_tool | http_check | condition | delay`) directly
+ *   through `ToolExecutionEngine` with `{{steps.*}}` / `{{event.*}}` interpolation and `detectSensitiveWorkflowActions()`,
+ *   whereas `aute/automationEngine.ts` delegates `AutePlanStep[]` to a registered `PlanExecutorFn`.
+ * - Storage: uses `.adi_automation_store.json` and `workflows` envelopes with `AutomationExecutionLog` step logs.
+ */
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";

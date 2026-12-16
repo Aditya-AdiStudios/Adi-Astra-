@@ -22,10 +22,10 @@ import { encodeRgbaPng } from "./astraTextureStudio.js";
  */
 
 const VISION_INSPECTOR_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3-flash-preview",
   "gemini-3.1-flash-lite",
-  "gemini-3.8-flash",
   "gemini-4-hydrogen",
-  "gemini-3.5-flash",
 ];
 
 const SPECIALIZED_CURVED_GEOMETRY_TYPES = new Set([
@@ -46,6 +46,10 @@ const SPECIALIZED_CURVED_GEOMETRY_TYPES = new Set([
   "tracked_tread",
   "cab_frame",
   "beveled_panel",
+  "swept_wing",
+  "canopy_bubble",
+  "jet_intake",
+  "afterburner_nozzle",
 ]);
 
 const SEMANTIC_VISION_SCHEMA = {
@@ -335,6 +339,7 @@ export async function inspectSemantics3D(options: {
   attempt: number;
   enableVision?: boolean;
   isCloudMesh?: boolean;
+  abortSignal?: AbortSignal;
 }): Promise<SemanticValidationReport> {
   const category: ObjectCategoryId = classifyObjectCategory(
     options.prompt,
@@ -506,7 +511,7 @@ export async function inspectSemantics3D(options: {
       return m.groundContact || /(?:tire|wheel|track|foot|tripod_leg)/i.test(text);
     });
     for (const gp of groundedParts) {
-      if (gp.box.min.y - sceneMinY > 0.14) {
+      if (gp.box.min.y - sceneMinY > 0.06) {
         const msg = `${gp.name} floats ${(gp.box.min.y - sceneMinY).toFixed(2)}m above ground plane.`;
         attachmentIssues.push(msg);
         dimensionOrPlacementIssues.push(msg);
@@ -613,6 +618,30 @@ export async function inspectSemantics3D(options: {
         dimensionOrPlacementIssues.push("Telescope optical tube is not properly elevated on tripod mount.");
       }
     }
+
+    // 3f. Fighter jet / fixed-wing aircraft check: symmetric wings, canopy, intakes/nozzles, wheeled landing gear
+    if (category === "fixed_wing_aircraft") {
+      const wings = meshEntries.filter((m) => /wing/i.test(`${m.name} ${m.role}`));
+      const hasRightWing = wings.some((w) => w.center.x > 0.25);
+      const hasLeftWing = wings.some((w) => w.center.x < -0.25);
+      const hasCanopy = meshEntries.some((m) => /canopy|cockpit/i.test(`${m.name} ${m.role}`));
+      const hasNozzle = meshEntries.some((m) => /nozzle|exhaust|afterburner/i.test(`${m.name} ${m.role}`));
+      const hasIntake = meshEntries.some((m) => /intake/i.test(`${m.name} ${m.role}`));
+      const gearWheels = meshEntries.filter((m) => /tire|wheel/i.test(`${m.name} ${m.role}`));
+      const aircraftOk = hasRightWing && hasLeftWing && hasCanopy && hasNozzle && hasIntake && gearWheels.length >= 2;
+      checks.push({
+        id: "aircraft_aerospace_assembly",
+        label: "Fighter Jet Wings, Canopy, Intakes, Nozzles & Wheels",
+        requiredCount: 1,
+        actualCount: aircraftOk ? 1 : 0,
+        passed: aircraftOk,
+        detail: `Wings L/R=${hasLeftWing}/${hasRightWing}, canopy=${hasCanopy}, intake=${hasIntake}, nozzle=${hasNozzle}, wheels=${gearWheels.length}.`,
+      });
+      if (!aircraftOk) {
+        spatialFailures++;
+        dimensionOrPlacementIssues.push("Fixed-wing aircraft requires symmetrical left/right wings, cockpit canopy, air intakes, exhaust nozzle, and landing gear wheels.");
+      }
+    }
   }
 
   const passedRulesCount = checks.filter((c) => c.passed).length;
@@ -681,8 +710,13 @@ Critically check:
         { text: inspectionPrompt },
       ];
 
+      const tVisionStart = Date.now();
       for (const modelName of VISION_INSPECTOR_MODELS) {
+        if (options.abortSignal?.aborted) break;
         if (isModelExhausted(modelName)) continue;
+        if (Date.now() - tVisionStart > 16000) break;
+
+        let timer: ReturnType<typeof setTimeout> | null = null;
         try {
           const response: any = await Promise.race([
             ai.models.generateContent({
@@ -692,18 +726,29 @@ Critically check:
                 systemInstruction:
                   "You are a strict 3D Quality Assurance Vision Inspector. Judge rendered 3D model geometry honestly. Never approve a generic block or wrong object.",
                 ...(modelName.startsWith("gemini-4-")
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.XHIGH } }
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                   : modelName === "gemini-3.1-flash-lite"
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH }, temperature: 0.15 }
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }, temperature: 0.15 }
                   : { temperature: 0.15 }),
                 responseMimeType: "application/json",
                 responseSchema: SEMANTIC_VISION_SCHEMA,
               },
             }),
-            new Promise((_, reject) =>
-              setTimeout(() => reject(new Error(`Vision inspector timeout (${modelName})`)), modelName.startsWith("gemini-4-") ? 30000 : 22000)
-            ),
+            new Promise((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error(`Vision inspector timeout (${modelName})`)),
+                12000
+              );
+              if (options.abortSignal) {
+                options.abortSignal.addEventListener(
+                  "abort",
+                  () => reject(new Error("3D job cancelled")),
+                  { once: true }
+                );
+              }
+            }),
           ]);
+          if (timer) clearTimeout(timer);
 
           const rawText = typeof response?.text === "string" ? response.text.trim() : "";
           if (!rawText) continue;
@@ -738,6 +783,8 @@ Critically check:
           }
           break;
         } catch (err: any) {
+          if (timer) clearTimeout(timer);
+          if (options.abortSignal?.aborted) break;
           markModelCooldownFromError(modelName, err);
         }
       }

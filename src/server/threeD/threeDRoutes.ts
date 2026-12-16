@@ -9,11 +9,16 @@ import {
   validateThreeDBinary,
 } from "./meshValidation.js";
 import {
+  cancelThreeDJob,
   getThreeDCapabilities,
   listThreeDJobsForUser,
   pollThreeDJobProgress,
+  retryThreeDJob,
+  startCloudJobMonitorIfNeeded,
   startThreeDGenerationJob,
 } from "./threeDJobService.js";
+import { getPreviewGlb, subscribeJobEvents } from "./threeDJobEvents.js";
+import { verifyJobResumeToken } from "./threeDJobStore.js";
 import {
   createShareTokenFor3DModel,
   createUser3DProject,
@@ -39,7 +44,7 @@ import { enhancePromptWithGemini, runAstraCopilotWithGemini } from "./tools/astr
 import { convertGlbBufferToFormat } from "./tools/astraExportStudio.js";
 import { applyAiModelEdit } from "./tools/astraModelEditor.js";
 import { generateTexturePreviewDataUris } from "./tools/astraTextureStudio.js";
-import type { ProceduralTexturePattern, ThreeDFileFormat } from "./types.js";
+import type { ProceduralTexturePattern, ThreeDFileFormat, ThreeDProgressivePreviewStage } from "./types.js";
 
 async function getEffective3DUserId(req: any): Promise<string> {
   const caller = await resolveCallerIdentity(req, authAdmin);
@@ -251,7 +256,13 @@ export function createThreeDRoutes(): Router {
         jobToken,
         status: job.status,
         progress: job.progress,
+        indeterminateProgress: Boolean(job.indeterminateProgress),
         statusMessage: job.statusMessage,
+        currentTool: job.currentTool,
+        currentProvider: job.currentProvider,
+        stages: job.stages || [],
+        executionLogs: job.executionLogs || [],
+        previews: job.previews || [],
         providerUsed: job.providerUsed,
         modelId: job.modelId,
         mode: job.mode,
@@ -321,6 +332,194 @@ export function createThreeDRoutes(): Router {
       return res.status(status).json({
         error: err?.message || "Failed to check 3D job status.",
       });
+    }
+  });
+
+  router.get("/api/3d/jobs/:jobId/stream", async (req, res) => {
+    const userId = await getEffective3DUserId(req);
+    const jobId = String(req.params.jobId || "").trim();
+    if (!jobId) {
+      return res.status(400).json({ error: "Missing jobId" });
+    }
+    const jobToken = String(req.headers["x-adi-job-token"] || req.query.jobToken || "").trim() || undefined;
+
+    let initial;
+    try {
+      initial = await pollThreeDJobProgress({ jobId, userId, jobToken });
+    } catch (err: any) {
+      const status = typeof err?.statusCode === "number" ? err.statusCode : 404;
+      return res.status(status).json({ error: err?.message || "Job not found." });
+    }
+
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    if (typeof (res as any).flushHeaders === "function") {
+      (res as any).flushHeaders();
+    }
+
+    const sendEvent = (eventType: string, payload: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${eventType}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const isTerminal = (status?: string) =>
+      status === "completed" || status === "failed" || status === "cancelled" || status === "timed_out";
+
+    sendEvent("snapshot", { ...initial.job, jobToken: initial.jobToken });
+
+    if (isTerminal(initial.job.status)) {
+      sendEvent(initial.job.status === "completed" ? "done" : "error", {
+        ...initial.job,
+        jobToken: initial.jobToken,
+      });
+      res.end();
+      return;
+    }
+
+    if (initial.job.providerUsed === "fal" || initial.job.providerUsed === "tripo") {
+      startCloudJobMonitorIfNeeded(jobId, userId);
+    }
+
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(pingInterval);
+      unsubscribe();
+    };
+
+    const unsubscribe = subscribeJobEvents(jobId, (evt) => {
+      if (closed) return;
+      if (evt.type === "log") {
+        sendEvent("log", { jobId: evt.jobId, entry: evt.entry });
+        return;
+      }
+      if (evt.type === "preview") {
+        sendEvent("preview", {
+          jobId: evt.jobId,
+          preview: evt.preview,
+          job: evt.job,
+        });
+        return;
+      }
+      sendEvent(evt.type, evt.job);
+      if (evt.type === "done" || evt.type === "error" || isTerminal(evt.job.status)) {
+        cleanup();
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }
+    });
+
+    const pingInterval = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(": ping\n\n");
+      }
+    }, 15000);
+
+    req.on("close", cleanup);
+  });
+
+  router.get("/api/3d/jobs/:jobId/preview/:stage", async (req, res) => {
+    try {
+      const jobId = String(req.params.jobId || "").trim();
+      const stage = String(req.params.stage || "").trim() as ThreeDProgressivePreviewStage;
+      const validStages: ThreeDProgressivePreviewStage[] = [
+        "clay_base",
+        "clay_assembly",
+        "clay_refined",
+        "pbr_materials",
+        "final_export",
+      ];
+      if (!jobId || !validStages.includes(stage)) {
+        return res.status(400).json({ error: "Invalid preview jobId or stage." });
+      }
+
+      const jobToken = String(req.headers["x-adi-job-token"] || req.query.jobToken || "").trim() || undefined;
+      let authorized = false;
+      if (jobToken) {
+        const verified = verifyJobResumeToken(jobToken);
+        if (verified && verified.jobId === jobId) {
+          authorized = true;
+        }
+      }
+      if (!authorized) {
+        const userId = await getEffective3DUserId(req);
+        try {
+          const check = await pollThreeDJobProgress({ jobId, userId });
+          if (check.job.userId === userId) {
+            authorized = true;
+          }
+        } catch {
+          authorized = false;
+        }
+      }
+
+      if (!authorized) {
+        return res.status(403).json({ error: "Unauthorized preview access." });
+      }
+
+      const glbBuffer = getPreviewGlb(jobId, stage);
+      if (!glbBuffer) {
+        return res.status(404).json({ error: "Progressive 3D preview stage not available or expired." });
+      }
+
+      res.setHeader("Content-Type", "model/gltf-binary");
+      res.setHeader("Cache-Control", "private, max-age=600");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Disposition", `inline; filename="astra-${jobId.slice(0, 8)}-${stage}.glb"`);
+      return res.send(glbBuffer);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to serve progressive 3D preview." });
+    }
+  });
+
+  router.post("/api/3d/jobs/:jobId/cancel", async (req, res) => {
+    try {
+      const userId = await getEffective3DUserId(req);
+      const jobId = String(req.params.jobId || "").trim();
+      if (!jobId) {
+        return res.status(400).json({ error: "Missing jobId" });
+      }
+      const jobToken = String(req.headers["x-adi-job-token"] || req.body?.jobToken || req.query.jobToken || "").trim() || undefined;
+      const result = await cancelThreeDJob({ jobId, userId, jobToken });
+      return res.json({
+        success: true,
+        ...result.job,
+        jobToken: result.jobToken,
+      });
+    } catch (err: any) {
+      const status = typeof err?.statusCode === "number" ? err.statusCode : 500;
+      return res.status(status).json({ error: err?.message || "Failed to cancel 3D generation job." });
+    }
+  });
+
+  router.post("/api/3d/jobs/:jobId/retry", async (req, res) => {
+    try {
+      const userId = await getEffective3DUserId(req);
+      const jobId = String(req.params.jobId || "").trim();
+      if (!jobId) {
+        return res.status(400).json({ error: "Missing jobId" });
+      }
+      const jobToken = String(req.headers["x-adi-job-token"] || req.body?.jobToken || req.query.jobToken || "").trim() || undefined;
+      const allowPaid3D = req.body?.allowPaid3D;
+      const billingAuthorized =
+        typeof allowPaid3D === "boolean"
+          ? allowPaid3D
+          : req.headers["x-adi-allow-paid-3d"] === "false"
+          ? false
+          : true;
+      const result = await retryThreeDJob({ jobId, userId, jobToken, billingAuthorized });
+      return res.status(202).json({
+        success: true,
+        ...result.job,
+        jobToken: result.jobToken,
+      });
+    } catch (err: any) {
+      const status = typeof err?.statusCode === "number" ? err.statusCode : 500;
+      return res.status(status).json({ error: err?.message || "Failed to retry 3D generation job." });
     }
   });
 

@@ -9,6 +9,10 @@
   },
   "rewrites": [
     {
+      "source": "/api/version",
+      "destination": "/api/health?__adi_path=/api/version"
+    },
+    {
       "source": "/api/deployment/health",
       "destination": "/api/health?__adi_path=/api/deployment/health"
     },

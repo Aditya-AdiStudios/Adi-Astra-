@@ -281,8 +281,10 @@ export function createCreativeRoutes(): Router {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
+        const errBody = await response.text().catch(() => "");
+        const detail = errBody ? errBody.slice(0, 300) : `HTTP ${response.status}`;
         return res.status(response.status).json({
-          error: "Video generation is currently unavailable.",
+          error: `Video generation failed (${model}, HTTP ${response.status}): ${detail}`,
         });
       }
 
@@ -295,9 +297,11 @@ export function createCreativeRoutes(): Router {
         durationSeconds: durationSeconds || 5,
         aspectRatio: aspectRatio || "16:9",
       });
-    } catch {
+    } catch (err: any) {
+      const code = err?.code || err?.status || (err?.name === "AbortError" ? "timeout" : undefined);
+      const detail = err?.message || String(err || "Video generation is currently unavailable.");
       return res.status(500).json({
-        error: "Video generation is currently unavailable.",
+        error: `Video generation failed (FLUX 3${code ? `, ${code}` : ""}): ${detail}`,
       });
     }
   });
@@ -343,8 +347,10 @@ export function createCreativeRoutes(): Router {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
+        const errBody = await response.text().catch(() => "");
+        const detail = errBody ? errBody.slice(0, 300) : `HTTP ${response.status}`;
         return res.status(response.status).json({
-          error: "Audio generation is currently unavailable.",
+          error: `Audio generation failed (${model}, HTTP ${response.status}): ${detail}`,
         });
       }
 
@@ -356,9 +362,11 @@ export function createCreativeRoutes(): Router {
         modelUsed: model,
         durationSeconds: durationSeconds || 30,
       });
-    } catch {
+    } catch (err: any) {
+      const code = err?.code || err?.status || (err?.name === "AbortError" ? "timeout" : undefined);
+      const detail = err?.message || String(err || "Audio generation is currently unavailable.");
       return res.status(500).json({
-        error: "Audio generation is currently unavailable.",
+        error: `Audio generation failed (FLUX 3${code ? `, ${code}` : ""}): ${detail}`,
       });
     }
   });

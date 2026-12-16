@@ -1,3 +1,14 @@
+/**
+ * AUTE Plan Automation Engine (`engine: "aute"`).
+ *
+ * Intentionally kept separate from `src/server/automation/automationEngine.ts` (`engine: "workflows"`):
+ * - Triggers & scheduling: supports `one_time | interval | daily | webhook` (with `webhookSecret` verification),
+ *   whereas `automation/automationEngine.ts` uses `one_time | scheduled | recurring (cron) | event | conditional`.
+ * - Step model & execution: runs `AutePlanStep[]` through a registered `PlanExecutorFn`, whereas
+ *   `automation/automationEngine.ts` executes typed `AutomationStep[]` (`aute_tool | http_check | condition | delay`)
+ *   with `{{...}}` context interpolation via `ToolExecutionEngine`.
+ * - Storage & APIs: uses `.adi_automations.json` and `aute_*` persistence envelopes, plus `createAutomationAuteTools()`.
+ */
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";

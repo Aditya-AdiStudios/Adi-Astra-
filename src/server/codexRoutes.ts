@@ -17,6 +17,13 @@ import { buildProjectIndex } from "./codexProjectIndex.js";
 import { runCodexAgentEngine } from "./codexAgentEngine.js";
 import { extractUserGeminiApiKeysFromRequest } from "./core/aiClients.js";
 import { resolveCallerIdentity } from "./security/firebaseAuth.js";
+import { kvDelete, kvGet, kvListByPrefix, kvSet } from "./storage/persistentStore.js";
+import {
+  CODEX_PREVIEW_CACHE_TTL_MS,
+  CODEX_RUN_EVENT_BUFFER_CAP,
+  CODEX_RUN_STORE_TTL_MS,
+  CODEX_SSE_KEEPALIVE_INTERVAL_MS,
+} from "./config/limits.js";
 
 const PREVIEW_ERROR_BRIDGE_SCRIPT = `
 <script data-adi-codex-bridge="true">
@@ -359,7 +366,7 @@ function renderAndroidUiPreviewHtml(projectName: string, files: Record<string, s
 </html>`;
 }
 
-interface CodexRunSession {
+interface PersistedCodexRunSession {
   runId: string;
   projectId: string;
   ownerId: string;
@@ -367,19 +374,108 @@ interface CodexRunSession {
   events: CodexStreamChunk[];
   result?: any;
   error?: string;
-  abortController: AbortController;
   updatedAt: number;
 }
 
+interface CodexRunSession extends PersistedCodexRunSession {
+  abortController: AbortController;
+}
+
+const CODEX_RUN_KV_NAMESPACE = "codex_agent_runs";
+const CODEX_PREVIEW_KV_NAMESPACE = "codex_preview_cache";
 const codexAgentRunStore = new Map<string, CodexRunSession>();
-const CODEX_RUN_STORE_TTL_MS = 20 * 60 * 1000;
+const codexRunLastPersistAt = new Map<string, number>();
+let lastKvRunPruneAt = 0;
+
+function toPersistedCodexRun(session: CodexRunSession): PersistedCodexRunSession {
+  return {
+    runId: session.runId,
+    projectId: session.projectId,
+    ownerId: session.ownerId,
+    status: session.status,
+    events: session.events,
+    result: session.result,
+    error: session.error,
+    updatedAt: session.updatedAt,
+  };
+}
+
+function formatCodexError(err: any, fallback: string, context?: string): string {
+  const raw = err?.message ? String(err.message) : err ? String(err) : "";
+  const statusOrCode = err?.status || err?.statusCode || err?.code;
+  const prefix = context ? `${context}: ` : "";
+  const base = raw || fallback;
+  if (statusOrCode && !base.includes(String(statusOrCode))) {
+    return `${prefix}${base} (${statusOrCode})`;
+  }
+  return `${prefix}${base}`;
+}
+
+async function persistCodexRunSession(session: CodexRunSession, immediate = false): Promise<void> {
+  const now = Date.now();
+  const lastAt = codexRunLastPersistAt.get(session.runId) || 0;
+  if (!immediate && session.status === "running" && now - lastAt < 1500) {
+    return;
+  }
+  codexRunLastPersistAt.set(session.runId, now);
+  try {
+    await kvSet<PersistedCodexRunSession>(
+      CODEX_RUN_KV_NAMESPACE,
+      session.runId,
+      toPersistedCodexRun(session)
+    );
+  } catch (err: any) {
+    console.warn(`[CodexRoutes] Failed to persist run ${session.runId}:`, err?.message || err);
+  }
+}
+
+async function getCodexRunSession(runId: string): Promise<CodexRunSession | null> {
+  const l1 = codexAgentRunStore.get(runId);
+  if (l1) return l1;
+
+  try {
+    const persisted = await kvGet<PersistedCodexRunSession>(CODEX_RUN_KV_NAMESPACE, runId);
+    if (!persisted || !persisted.runId) return null;
+    const cutoff = Date.now() - CODEX_RUN_STORE_TTL_MS;
+    if (persisted.updatedAt < cutoff) {
+      void kvDelete(CODEX_RUN_KV_NAMESPACE, runId).catch(() => {});
+      return null;
+    }
+    const hydrated: CodexRunSession = {
+      ...persisted,
+      events: Array.isArray(persisted.events) ? persisted.events : [],
+      abortController: new AbortController(),
+    };
+    codexAgentRunStore.set(runId, hydrated);
+    return hydrated;
+  } catch (err: any) {
+    console.warn(`[CodexRoutes] Failed to load run ${runId} from KV:`, err?.message || err);
+    return null;
+  }
+}
 
 function pruneExpiredCodexRuns() {
-  const cutoff = Date.now() - CODEX_RUN_STORE_TTL_MS;
+  const now = Date.now();
+  const cutoff = now - CODEX_RUN_STORE_TTL_MS;
   for (const [id, session] of codexAgentRunStore.entries()) {
     if (session.status !== "running" && session.updatedAt < cutoff) {
       codexAgentRunStore.delete(id);
+      codexRunLastPersistAt.delete(id);
     }
+  }
+  if (now - lastKvRunPruneAt > 60_000) {
+    lastKvRunPruneAt = now;
+    void (async () => {
+      try {
+        const items = await kvListByPrefix<PersistedCodexRunSession>(CODEX_RUN_KV_NAMESPACE);
+        for (const item of items) {
+          const val = item.value;
+          if (!val || (val.status !== "running" && val.updatedAt < cutoff) || val.updatedAt < cutoff) {
+            await kvDelete(CODEX_RUN_KV_NAMESPACE, item.key).catch(() => {});
+          }
+        }
+      } catch {}
+    })();
   }
 }
 
@@ -428,6 +524,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
       updatedAt: Date.now(),
     };
     codexAgentRunStore.set(runId, session);
+    void persistCodexRunSession(session, true);
 
     let sseClosed = false;
     res.on("close", () => {
@@ -451,15 +548,17 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
           sseClosed = true;
         }
       }
-    }, 4000);
+    }, CODEX_SSE_KEEPALIVE_INTERVAL_MS);
 
     const recordAndWriteEvent = (payload: CodexStreamChunk) => {
       session.updatedAt = Date.now();
       session.events.push(payload);
       // Cap retained events safely while preserving latest state
-      if (session.events.length > 2500) {
-        session.events.splice(0, session.events.length - 2500);
+      if (session.events.length > CODEX_RUN_EVENT_BUFFER_CAP) {
+        session.events.splice(0, session.events.length - CODEX_RUN_EVENT_BUFFER_CAP);
       }
+      const isMilestone = payload.type === "done" || payload.type === "error" || payload.type === "status";
+      void persistCodexRunSession(session, isMilestone);
       if (!sseClosed && !res.writableEnded) {
         try {
           res.write(`data: ${JSON.stringify(payload)}\n\n`);
@@ -495,17 +594,20 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
       session.result = result;
       session.updatedAt = Date.now();
       recordAndWriteEvent({ type: "done", result });
+      await persistCodexRunSession(session, true);
     } catch (err: any) {
-      const msg = err?.message || String(err || "Agent execution failed");
-      if (msg === "Agent cancelled by user" || abortController.signal.aborted) {
+      const msg = formatCodexError(err, "Agent execution failed");
+      if (err?.message === "Agent cancelled by user" || abortController.signal.aborted) {
         session.status = "cancelled";
         session.error = "Agent cancelled by user";
       } else {
+        console.error(`[CodexRoutes] /api/codex/agent/run failed (${runId}):`, msg);
         session.status = "failed";
         session.error = msg;
         recordAndWriteEvent({ type: "error", error: msg });
       }
       session.updatedAt = Date.now();
+      await persistCodexRunSession(session, true);
     } finally {
       clearInterval(keepaliveTimer);
       if (!sseClosed && !res.writableEnded) {
@@ -521,7 +623,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
   router.get("/api/codex/agent/runs/:runId", async (req, res) => {
     pruneExpiredCodexRuns();
     const { runId } = req.params;
-    const session = codexAgentRunStore.get(runId);
+    const session = await getCodexRunSession(runId);
     if (!session) {
       return res.status(404).json({ error: "Codex run session not found or expired" });
     }
@@ -545,7 +647,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
   // 1c. Explicitly Cancel a Running Codex Agent Session
   router.post("/api/codex/agent/runs/:runId/cancel", async (req, res) => {
     const { runId } = req.params;
-    const session = codexAgentRunStore.get(runId);
+    const session = await getCodexRunSession(runId);
     if (!session) {
       return res.json({ success: true, found: false });
     }
@@ -556,8 +658,10 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
     if (session.status === "running") {
       session.status = "cancelled";
       session.error = "Agent cancelled by user";
+      session.updatedAt = Date.now();
       session.abortController.abort();
       codexSandboxManager.cancelActiveCommand(session.projectId);
+      await persistCodexRunSession(session, true);
     }
     return res.json({ success: true, found: true, status: session.status });
   });
@@ -590,8 +694,10 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
         runtime,
       });
     } catch (err: any) {
-      const code = String(err?.message || "").includes("Access denied") ? 403 : 500;
-      return res.status(code).json({ error: err?.message || "Sync failed" });
+      const msg = formatCodexError(err, "Sync failed", "Sandbox sync");
+      const code = msg.includes("Access denied") ? 403 : 500;
+      console.warn(`[CodexRoutes] /sandbox/${req.params.projectId}/sync failed:`, msg);
+      return res.status(code).json({ error: msg });
     }
   });
 
@@ -626,7 +732,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
       });
       return res.json({ success: true, runtime });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || "Runtime restart failed" });
+      return res.status(500).json({ error: formatCodexError(err, "Runtime restart failed", "Runtime restart") });
     }
   });
 
@@ -654,7 +760,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
         : codexRuntimeManager.getStatus(projectId);
       return res.json({ success: true, framework: runtime?.framework || framework, runtime });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || "Failed to switch framework" });
+      return res.status(500).json({ error: formatCodexError(err, "Failed to switch framework", "Framework switch") });
     }
   });
 
@@ -702,7 +808,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
       const written = codexSandboxManager.writeFile(projectId, ownerId, String(relPath), String(content));
       return res.json({ success: true, ...written });
     } catch (err: any) {
-      return res.status(400).json({ error: err?.message || "File operation failed" });
+      return res.status(400).json({ error: formatCodexError(err, "File operation failed", "Sandbox file operation") });
     }
   });
 
@@ -739,7 +845,9 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
       );
       return res.json({ framework: resolvedFw, ...result, apkAvailable: Boolean(result.apkPath) });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || "Sandbox operation failed" });
+      const msg = formatCodexError(err, "Sandbox operation failed", `Sandbox ${req.params.action}`);
+      console.warn(`[CodexRoutes] /sandbox/${req.params.projectId}/${req.params.action} failed:`, msg);
+      return res.status(500).json({ error: msg });
     }
   });
 
@@ -761,7 +869,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
       const result = await codexSandboxManager.execCommand(projectId, ownerId, command, { timeoutMs: resolvedTimeout });
       return res.json(result);
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || "Command execution failed" });
+      return res.status(500).json({ error: formatCodexError(err, "Command execution failed", "Sandbox exec") });
     }
   });
 
@@ -817,7 +925,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
       });
       emitChunk({ type: "done", result });
     } catch (err: any) {
-      emitChunk({ type: "error", error: err?.message || "Command stream failed" });
+      emitChunk({ type: "error", error: formatCodexError(err, "Command stream failed", "Sandbox command stream") });
     } finally {
       if (!res.writableEnded) {
         res.write("data: [DONE]\n\n");
@@ -857,7 +965,7 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
         index,
       });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || "Indexing failed" });
+      return res.status(500).json({ error: formatCodexError(err, "Indexing failed", "Project indexing") });
     }
   });
 
@@ -1156,11 +1264,68 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
     }
   });
 
-  const codexPreviewMemoryCache = new Map<string, string>();
-  router.get("/api/codex/preview/:id", (req, res) => {
+  const codexPreviewMemoryCache = new Map<string, { html: string; updatedAt: number }>();
+  let lastKvPreviewPruneAt = 0;
+
+  const pruneExpiredPreviews = () => {
+    const now = Date.now();
+    const cutoff = now - CODEX_PREVIEW_CACHE_TTL_MS;
+    for (const [k, entry] of codexPreviewMemoryCache.entries()) {
+      if (entry.updatedAt < cutoff) {
+        codexPreviewMemoryCache.delete(k);
+      }
+    }
+    if (now - lastKvPreviewPruneAt > 60_000) {
+      lastKvPreviewPruneAt = now;
+      void (async () => {
+        try {
+          const items = await kvListByPrefix<{ html: string; updatedAt: number }>(
+            CODEX_PREVIEW_KV_NAMESPACE
+          );
+          for (const item of items) {
+            if (!item.value || item.value.updatedAt < cutoff) {
+              await kvDelete(CODEX_PREVIEW_KV_NAMESPACE, item.key).catch(() => {});
+            }
+          }
+        } catch {}
+      })();
+    }
+  };
+
+  const getCodexPreviewCached = async (id: string): Promise<string | null> => {
+    pruneExpiredPreviews();
+    const now = Date.now();
+    const l1 = codexPreviewMemoryCache.get(id);
+    if (l1) {
+      if (now - l1.updatedAt <= CODEX_PREVIEW_CACHE_TTL_MS) {
+        return l1.html;
+      }
+      codexPreviewMemoryCache.delete(id);
+    }
+    try {
+      const persisted = await kvGet<{ html: string; updatedAt: number }>(
+        CODEX_PREVIEW_KV_NAMESPACE,
+        id
+      );
+      if (
+        persisted &&
+        typeof persisted.html === "string" &&
+        now - Number(persisted.updatedAt || 0) <= CODEX_PREVIEW_CACHE_TTL_MS
+      ) {
+        codexPreviewMemoryCache.set(id, persisted);
+        return persisted.html;
+      }
+      if (persisted) {
+        void kvDelete(CODEX_PREVIEW_KV_NAMESPACE, id).catch(() => {});
+      }
+    } catch {}
+    return null;
+  };
+
+  router.get("/api/codex/preview/:id", async (req, res) => {
     try {
       const id = req.params.id;
-      const cached = codexPreviewMemoryCache.get(id);
+      const cached = await getCodexPreviewCached(id);
       if (cached) {
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         return res.send(cached);
@@ -1169,8 +1334,10 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
       return res.send(
         "<!DOCTYPE html><html><body style='background:#090d1a;color:#94a3b8;font-family:sans-serif;padding:32px;text-align:center;'><h2>Preview not found or expired</h2><p>Please open or refresh the project in Adi Codex.</p></body></html>"
       );
-    } catch {
-      res.status(500).send("Error rendering preview");
+    } catch (err: any) {
+      const detail = formatCodexError(err, "Error rendering preview", "Error rendering preview");
+      console.warn(`[CodexRoutes] /api/codex/preview/${req.params.id} failed:`, detail);
+      res.status(500).send(escapeHtml(detail));
     }
   });
 

@@ -8,6 +8,7 @@ import {
   kvSet,
   withStoreMutex,
 } from "../storage/persistentStore.js";
+import { OAUTH_STATE_TTL_MS as STATE_TTL_MS } from "../config/limits.js";
 
 export interface PersistentOAuthStateRecord {
   nonce: string;
@@ -23,7 +24,6 @@ export interface PersistentOAuthStateRecord {
 
 const LOCAL_DEV_STATE_FALLBACK = crypto.randomBytes(32).toString("hex");
 const OAUTH_STATE_NS = "oauth_states";
-const STATE_TTL_MS = 10 * 60 * 1000;
 
 export function getOAuthStateSigningSecret(): string {
   const configured = (process.env.OAUTH_STATE_SECRET || "").trim();

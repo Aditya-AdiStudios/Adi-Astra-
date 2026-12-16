@@ -389,6 +389,7 @@ export async function runCodexAgent({
       dispatchChunk(chunk, true);
     };
 
+    let streamErrMsg = "";
     try {
       while (true) {
         if (signal?.aborted) {
@@ -417,6 +418,7 @@ export async function runCodexAgent({
       if (signal?.aborted || streamErr?.name === "AbortError" || streamErr?.message === "Agent cancelled by user") {
         throw new Error("Agent cancelled by user");
       }
+      streamErrMsg = streamErr?.message ? String(streamErr.message) : "";
       // Transient SSE read interruption — fall through to pollRunUntilDone below
     }
 
@@ -429,7 +431,12 @@ export async function runCodexAgent({
     callbacks.onStatusChange?.(null);
 
     if (!finalResult) {
-      throw new Error(lastError || "Codex agent stream terminated before completion");
+      throw new Error(
+        lastError ||
+          (streamErrMsg
+            ? `Codex agent stream terminated before completion (${streamErrMsg})`
+            : "Codex agent stream terminated before completion")
+      );
     }
 
     return finalResult;

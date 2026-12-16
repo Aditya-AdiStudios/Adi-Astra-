@@ -42,6 +42,8 @@ import {
   ThreeDGenerationError,
   applyAi3DEdit,
   buildModelDownloadUrl,
+  cancelThreeDJob,
+  clearActive3DJobRef,
   create3DProject,
   delete3DProject,
   deleteSavedThreeDModel,
@@ -50,13 +52,18 @@ import {
   enhance3DPrompt,
   fetchThreeDCapabilities,
   generateProceduralTextureMaps,
-  generateThreeDModelWithPolling,
   list3DProjects,
   listSavedThreeDModels,
+  loadActive3DJobRef,
   renameSavedThreeDModel,
   resolveSharedThreeDModel,
+  retryThreeDJob,
+  saveActive3DJobRef,
   saveEditedThreeDModelBinary,
   shareSavedThreeDModel,
+  startThreeDJob,
+  streamThreeDJob,
+  subscribeExistingThreeDJob,
   update3DProject,
   uploadThreeDReferenceImage,
   uploadThreeDSourceMesh,
@@ -84,6 +91,7 @@ import { AiGenerationDock, type StudioPromptMode } from "./threeD/AiGenerationDo
 import { AstraCopilotDrawer } from "./threeD/AstraCopilotDrawer";
 import { ExportStudioModal } from "./threeD/ExportStudioModal";
 import { StudioWorkspaceViews } from "./threeD/StudioWorkspaceViews";
+import { GenerationActivityCard } from "./threeD/GenerationActivityCard";
 
 export interface ThreeDStudioLaunchContext {
   prompt?: string;
@@ -246,6 +254,9 @@ export function ThreeDStudioModal({
   const [liveProgress, setLiveProgress] = useState<ThreeDJobProgress | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activityDismissed, setActivityDismissed] = useState(false);
+  const lastAppliedPreviewUrlRef = useRef<string | null>(null);
+  const activeJobRef = useRef<{ jobId: string; jobToken: string } | null>(null);
 
   // Sync initial app dark mode when modal opens
   useEffect(() => {
@@ -352,7 +363,86 @@ export function ThreeDStudioModal({
     [pushHistoryEntry]
   );
 
-  // Bootstrap capabilities, projects, saved models, and any launch context / share link
+  const applyLiveProgressUpdate = useCallback((p: ThreeDJobProgress) => {
+    setLiveProgress(p);
+    if (p.jobId) {
+      activeJobRef.current = { jobId: p.jobId, jobToken: p.jobToken || "" };
+      if (p.status === "cancelled" || p.status === "failed" || p.status === "timed_out") {
+        clearActive3DJobRef();
+      } else if (p.status !== "completed" && p.jobToken) {
+        const currentStored = loadActive3DJobRef();
+        if (!currentStored || currentStored.jobId !== p.jobId || currentStored.jobToken !== p.jobToken) {
+          saveActive3DJobRef({
+            jobId: p.jobId,
+            jobToken: p.jobToken,
+            prompt: p.geminiSpec?.canonicalPrompt || p.geminiSpec?.title || prompt.trim() || "3D Asset",
+            provider,
+            quality,
+            mode: p.mode || (promptMode === "ai-edit" ? "text-to-3d" : promptMode),
+            allowPaid3D: provider === "auto" ? allowPaidInAuto : provider !== "gemini-procedural" && provider !== "gemini-blender",
+            startedAt: currentStored?.jobId === p.jobId ? currentStored.startedAt : Date.now(),
+          });
+        }
+      }
+    }
+    if (p.geminiSpec) setActiveGeminiSpec(p.geminiSpec);
+    if (p.inspectionReport) setActiveInspection(p.inspectionReport);
+    if (p.semanticValidation) setActiveSemantic(p.semanticValidation);
+    if (p.blenderScript) setActiveBlenderScript(p.blenderScript);
+
+    const latestPreview = p.previews?.[p.previews.length - 1];
+    if (latestPreview?.url && latestPreview.url !== lastAppliedPreviewUrlRef.current) {
+      lastAppliedPreviewUrlRef.current = latestPreview.url;
+      suppressNextMutationSnapshotRef.current = true;
+      setActiveSection("viewport");
+      setActiveModelUrl(latestPreview.url);
+      setActiveDownloadUrl(latestPreview.url);
+      setActiveFormat("glb");
+      if (p.geminiSpec?.title) setActiveTitle(p.geminiSpec.title);
+      window.setTimeout(() => {
+        suppressNextMutationSnapshotRef.current = false;
+      }, 300);
+    }
+  }, [allowPaidInAuto, prompt, promptMode, provider, quality]);
+
+  const finalizeCompletedJob = useCallback(
+    (result: ThreeDJobProgress) => {
+      clearActive3DJobRef();
+      applyLiveProgressUpdate(result);
+      if (result.modelRecord) {
+        loadModelIntoWorkspace(result.modelRecord, true);
+        setSavedModels((prev) => [result.modelRecord!, ...prev.filter((m) => m.id !== result.modelRecord!.id)]);
+        setSessionHistory((prev) => [result.modelRecord!, ...prev.filter((m) => m.id !== result.modelRecord!.id)]);
+      } else if (result.modelUrl) {
+        setActiveModelUrl(result.modelUrl);
+        setActiveDownloadUrl(result.downloadUrl || result.modelUrl);
+        setActiveFormat(result.format || "glb");
+        setActiveGeminiSpec(result.geminiSpec || null);
+        setActiveInspection(result.inspectionReport || null);
+        setActiveSemantic(result.semanticValidation || null);
+        setActiveBlenderScript(result.blenderScript);
+      }
+
+      if (activeProject && result.modelRecord) {
+        const nextIds = Array.from(new Set([result.modelRecord.id, ...activeProject.modelIds]));
+        void update3DProject(activeProject.id, {
+          activeModelId: result.modelRecord.id,
+          modelIds: nextIds,
+          sceneSettings,
+        })
+          .then((updated) => {
+            setActiveProject(updated);
+            setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+          })
+          .catch(() => {});
+      }
+
+      setMobileTab("none");
+    },
+    [activeProject, applyLiveProgressUpdate, loadModelIntoWorkspace, sceneSettings]
+  );
+
+  // Bootstrap capabilities, projects, saved models, share links, and active job recovery
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
@@ -425,6 +515,56 @@ export function ThreeDStudioModal({
             inspectionReport: null,
             semanticValidation: null,
           });
+          return;
+        }
+      }
+
+      // Recover interrupted 3D generation job from localStorage after page reload
+      const savedJob = loadActive3DJobRef();
+      if (savedJob && !cancelled) {
+        if (savedJob.prompt) setPrompt(savedJob.prompt);
+        if (savedJob.provider) setProvider(savedJob.provider);
+        if (savedJob.quality) setQuality(savedJob.quality);
+        if (savedJob.mode) setPromptMode(savedJob.mode);
+        setActiveSection("viewport");
+        setActivityDismissed(false);
+        setErrorMsg(null);
+        setIsGenerating(true);
+
+        abortRef.current?.abort();
+        const recoveryController = new AbortController();
+        abortRef.current = recoveryController;
+
+        try {
+          const recovered = await subscribeExistingThreeDJob(savedJob.jobId, savedJob.jobToken, {
+            signal: recoveryController.signal,
+            onProgress: (p) => {
+              if (!cancelled) applyLiveProgressUpdate(p);
+            },
+          });
+          if (!cancelled) {
+            finalizeCompletedJob(recovered);
+          }
+        } catch (err: any) {
+          if (cancelled || recoveryController.signal.aborted) return;
+          clearActive3DJobRef();
+          if (err instanceof ThreeDGenerationError) {
+            if (err.cancelled) {
+              setErrorMsg("3D generation was cancelled.");
+            } else {
+              setErrorMsg(err.message);
+            }
+          } else {
+            // Job expired or unavailable on server; clean recovery silently if 404
+            const status = (err as any)?.status;
+            if (status !== 404 && status !== 403) {
+              setErrorMsg(err?.message || "3D generation failed.");
+            }
+          }
+        } finally {
+          if (!cancelled) {
+            setIsGenerating(false);
+          }
         }
       }
     };
@@ -798,12 +938,17 @@ export function ThreeDStudioModal({
   };
 
   // Primary Generation & AI Model Edit Runner
-  const handleSubmitGenerate = async (overridePrompt?: string, overrideMode?: StudioPromptMode, overrideProvider?: ThreeDProviderId) => {
+  const handleSubmitGenerate = async (
+    overridePrompt?: string,
+    overrideMode?: StudioPromptMode,
+    overrideProvider?: ThreeDProviderId
+  ) => {
     const effectiveMode = overrideMode || promptMode;
     const effectivePrompt = (overridePrompt ?? prompt).trim();
     const effectiveProvider = overrideProvider || provider;
 
     setErrorMsg(null);
+    setActivityDismissed(false);
 
     if (effectiveMode === "ai-edit") {
       if (!effectivePrompt) {
@@ -816,8 +961,11 @@ export function ThreeDStudioModal({
         jobId: `edit_${Date.now()}`,
         jobToken: "",
         status: "generating",
-        progress: 35,
+        progress: 0,
+        indeterminateProgress: true,
         statusMessage: "Applying Gemini AI 3D Edit…",
+        currentTool: "astra_model_editor",
+        currentProvider: "astra-procedural",
         providerUsed: "astra-procedural",
         modelId: activeModelRecord?.id || "",
         mode: "text-to-3d",
@@ -857,6 +1005,8 @@ export function ThreeDStudioModal({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    lastAppliedPreviewUrlRef.current = null;
+    activeJobRef.current = null;
 
     setActiveSection("viewport");
     setIsGenerating(true);
@@ -864,9 +1014,15 @@ export function ThreeDStudioModal({
       engineId: "adi-astra-3d-ultra",
       jobId: "",
       jobToken: "",
-      status: "analyzing",
-      progress: 8,
-      statusMessage: "Starting Adi Astra 3D Ultra multi-tool pipeline…",
+      status: "queued",
+      progress: 0,
+      indeterminateProgress: true,
+      statusMessage: "Submitting job to Adi Astra 3D Ultra…",
+      currentTool: "astra_3d_planner",
+      currentProvider: effectiveProvider,
+      stages: [],
+      executionLogs: [],
+      previews: [],
       providerUsed: "astra-procedural",
       modelId: "",
       mode: effectiveMode,
@@ -877,8 +1033,16 @@ export function ThreeDStudioModal({
       ? `${effectivePrompt} (Avoid: ${negativePrompt.trim()})`
       : effectivePrompt;
 
+    const allowPaid3D =
+      effectiveProvider === "auto"
+        ? allowPaidInAuto
+        : effectiveProvider === "gemini-fal" ||
+          effectiveProvider === "gemini-tripo" ||
+          effectiveProvider === "fal" ||
+          effectiveProvider === "tripo";
+
     try {
-      const result = await generateThreeDModelWithPolling({
+      const started = await startThreeDJob({
         mode: effectiveMode,
         prompt: combinedPrompt,
         referenceImageData: referenceDataUri || undefined,
@@ -888,61 +1052,128 @@ export function ThreeDStudioModal({
         sourceMeshFormat: effectiveMode === "enhance-3d" ? sourceMeshFormat || activeFormat : undefined,
         provider: effectiveProvider,
         quality,
-        allowPaid3D:
-          effectiveProvider === "auto"
-            ? allowPaidInAuto
-            : effectiveProvider === "gemini-fal" ||
-              effectiveProvider === "gemini-tripo" ||
-              effectiveProvider === "fal" ||
-              effectiveProvider === "tripo",
-        signal: controller.signal,
-        onProgress: (p) => {
-          setLiveProgress(p);
-        },
+        allowPaid3D,
       });
 
-      if (result.modelRecord) {
-        loadModelIntoWorkspace(result.modelRecord, true);
-        setSavedModels((prev) => [result.modelRecord!, ...prev.filter((m) => m.id !== result.modelRecord!.id)]);
-        setSessionHistory((prev) => [result.modelRecord!, ...prev]);
-      } else if (result.modelUrl) {
-        setActiveModelUrl(result.modelUrl);
-        setActiveDownloadUrl(result.downloadUrl || result.modelUrl);
-        setActiveFormat(result.format || "glb");
-        setActiveGeminiSpec(result.geminiSpec || null);
-        setActiveInspection(result.inspectionReport || null);
-        setActiveSemantic(result.semanticValidation || null);
-        setActiveBlenderScript(result.blenderScript);
+      if (controller.signal.aborted) return;
+
+      applyLiveProgressUpdate(started);
+      if (started.jobId && started.status !== "completed") {
+        saveActive3DJobRef({
+          jobId: started.jobId,
+          jobToken: started.jobToken,
+          prompt: combinedPrompt,
+          provider: effectiveProvider,
+          quality,
+          mode: effectiveMode,
+          allowPaid3D,
+          startedAt: Date.now(),
+        });
       }
 
-      if (activeProject && result.modelRecord) {
-        const nextIds = Array.from(new Set([result.modelRecord.id, ...activeProject.modelIds]));
-        void update3DProject(activeProject.id, {
-          activeModelId: result.modelRecord.id,
-          modelIds: nextIds,
-          sceneSettings,
-        })
-          .then((updated) => {
-            setActiveProject(updated);
-            setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-          })
-          .catch(() => {});
-      }
+      const result =
+        started.status === "completed"
+          ? started
+          : await streamThreeDJob(started.jobId, started.jobToken, {
+              initialJob: started,
+              signal: controller.signal,
+              onProgress: applyLiveProgressUpdate,
+            });
 
-      setMobileTab("none");
+      finalizeCompletedJob(result);
     } catch (err: any) {
-      if (err?.message === "3D generation was cancelled.") return;
+      clearActive3DJobRef();
       if (err instanceof ThreeDGenerationError) {
-        setErrorMsg(err.message);
+        if (err.cancelled) {
+          setErrorMsg("3D generation was cancelled.");
+        } else {
+          setErrorMsg(err.message);
+        }
         if (err.inspectionReport) setActiveInspection(err.inspectionReport);
         if (err.semanticValidation) setActiveSemantic(err.semanticValidation);
-      } else {
+      } else if (err?.name !== "AbortError") {
         setErrorMsg(err?.message || "3D generation failed.");
       }
     } finally {
       setIsGenerating(false);
     }
   };
+
+  const handleCancelGenerate = useCallback(() => {
+    abortRef.current?.abort();
+    clearActive3DJobRef();
+    setIsGenerating(false);
+    const target = activeJobRef.current || (liveProgress?.jobId ? { jobId: liveProgress.jobId, jobToken: liveProgress.jobToken } : null);
+    if (target?.jobId) {
+      void cancelThreeDJob(target.jobId, target.jobToken)
+        .then((cancelledJob) => {
+          applyLiveProgressUpdate(cancelledJob);
+          setErrorMsg("3D generation was cancelled.");
+        })
+        .catch(() => {
+          setErrorMsg("3D generation was cancelled.");
+        });
+    } else {
+      setErrorMsg("3D generation was cancelled.");
+    }
+  }, [applyLiveProgressUpdate, liveProgress?.jobId, liveProgress?.jobToken]);
+
+  const handleRetryGenerate = useCallback(async () => {
+    const jobId = activeJobRef.current?.jobId || liveProgress?.jobId;
+    const jobToken = activeJobRef.current?.jobToken || liveProgress?.jobToken;
+    if (!jobId) {
+      void handleSubmitGenerate();
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    lastAppliedPreviewUrlRef.current = null;
+    setErrorMsg(null);
+    setActivityDismissed(false);
+    setIsGenerating(true);
+
+    const allowPaid3D =
+      provider === "auto"
+        ? allowPaidInAuto
+        : provider === "gemini-fal" ||
+          provider === "gemini-tripo" ||
+          provider === "fal" ||
+          provider === "tripo";
+
+    clearActive3DJobRef();
+
+    try {
+      const result = await retryThreeDJob(jobId, jobToken, {
+        allowPaid3D,
+        signal: controller.signal,
+        onProgress: applyLiveProgressUpdate,
+      });
+      finalizeCompletedJob(result);
+    } catch (err: any) {
+      clearActive3DJobRef();
+      if (err instanceof ThreeDGenerationError) {
+        setErrorMsg(err.cancelled ? "3D generation was cancelled." : err.message);
+        if (err.inspectionReport) setActiveInspection(err.inspectionReport);
+        if (err.semanticValidation) setActiveSemantic(err.semanticValidation);
+      } else if (err?.name !== "AbortError") {
+        setErrorMsg(err?.message || "3D generation retry failed.");
+      }
+    } finally {
+      setIsGenerating(false);
+    }
+  }, [
+    allowPaidInAuto,
+    applyLiveProgressUpdate,
+    finalizeCompletedJob,
+    liveProgress?.jobId,
+    liveProgress?.jobToken,
+    prompt,
+    promptMode,
+    provider,
+    quality,
+  ]);
 
   // Apply Material Library preset (plus real procedural texture maps)
   const handleApplyMaterialPreset = async (preset: MaterialPresetDefinition) => {
@@ -1235,6 +1466,30 @@ export function ThreeDStudioModal({
         </div>
       )}
 
+      {/* Floating Non-Blocking Live Activity Card (keeps WebGL interactive) */}
+      {!activityDismissed && (isGenerating || liveProgress || errorMsg) && (
+        <GenerationActivityCard
+          isMobile={isMobile}
+          isGenerating={isGenerating}
+          progress={liveProgress}
+          errorMsg={errorMsg}
+          elapsedSeconds={elapsedSeconds}
+          activePreviewUrl={activeModelUrl}
+          onSelectPreviewUrl={(url) => {
+            suppressNextMutationSnapshotRef.current = true;
+            setActiveModelUrl(url);
+            setActiveDownloadUrl(url);
+            setActiveFormat("glb");
+            window.setTimeout(() => {
+              suppressNextMutationSnapshotRef.current = false;
+            }, 300);
+          }}
+          onCancel={handleCancelGenerate}
+          onRetry={() => void handleRetryGenerate()}
+          onDismiss={() => setActivityDismissed(true)}
+        />
+      )}
+
       {/* Desktop Dock Collapse Button */}
       {!isMobile && (
         <button
@@ -1319,6 +1574,7 @@ export function ThreeDStudioModal({
                     externalProgress={liveProgress}
                     isGeneratingExternal={isGenerating}
                     externalError={errorMsg}
+                    progressiveJobKey={liveProgress?.jobId || activeModelRecord?.id || null}
                     activeTool={activeTool}
                     renderMode={sceneSettings.renderMode || "material"}
                     onRenderModeChange={handleRenderModeChange}
@@ -1374,15 +1630,14 @@ export function ThreeDStudioModal({
                   isEnhancingPrompt={isEnhancingPrompt}
                   onEnhancePrompt={() => void handleEnhancePrompt()}
                   onSubmitGenerate={() => void handleSubmitGenerate()}
-                  onCancelGenerate={() => {
-                    abortRef.current?.abort();
-                    setIsGenerating(false);
-                  }}
+                  onCancelGenerate={handleCancelGenerate}
                   liveProgress={liveProgress}
                   elapsedSeconds={elapsedSeconds}
                   errorMsg={errorMsg}
                   allowPaidInAuto={allowPaidInAuto}
                   onAllowPaidInAutoChange={setAllowPaidInAuto}
+                  activityDismissed={activityDismissed}
+                  onReopenActivity={() => setActivityDismissed(false)}
                 />
               )}
             </>
@@ -1519,6 +1774,7 @@ export function ThreeDStudioModal({
                   externalProgress={liveProgress}
                   isGeneratingExternal={isGenerating}
                   externalError={errorMsg}
+                  progressiveJobKey={liveProgress?.jobId || activeModelRecord?.id || null}
                   activeTool={activeTool}
                   renderMode={sceneSettings.renderMode || "material"}
                   onRenderModeChange={handleRenderModeChange}
@@ -1630,15 +1886,14 @@ export function ThreeDStudioModal({
                   isEnhancingPrompt={isEnhancingPrompt}
                   onEnhancePrompt={() => void handleEnhancePrompt()}
                   onSubmitGenerate={() => void handleSubmitGenerate()}
-                  onCancelGenerate={() => {
-                    abortRef.current?.abort();
-                    setIsGenerating(false);
-                  }}
+                  onCancelGenerate={handleCancelGenerate}
                   liveProgress={liveProgress}
                   elapsedSeconds={elapsedSeconds}
                   errorMsg={errorMsg}
                   allowPaidInAuto={allowPaidInAuto}
                   onAllowPaidInAutoChange={setAllowPaidInAuto}
+                  activityDismissed={activityDismissed}
+                  onReopenActivity={() => setActivityDismissed(false)}
                 />
               )}
 

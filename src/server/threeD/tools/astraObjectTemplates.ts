@@ -505,6 +505,7 @@ function comp(
     semanticRole?: string;
     symmetry?: ProceduralComponentSpec["symmetry"];
     scale?: [number, number, number];
+    groundContact?: boolean;
   }
 ): ProceduralComponentSpec {
   return {
@@ -519,6 +520,7 @@ function comp(
     rotationDeg,
     scale: opts?.scale || [1, 1, 1],
     symmetry: opts?.symmetry || "none",
+    groundContact: opts?.groundContact,
     dimensions,
   };
 }
@@ -811,8 +813,8 @@ function buildQuadcopterDroneTemplate(
     );
 
     if (arm.hasFrontLandingStrut) {
-      // Front landing leg extending downward from front motor pod to ground plane y = 0
-      const legHeight = bodyY + arm.rootPos[1] + arm.tipLocal[1] - 0.004;
+      // Front landing leg extending downward from front motor pod to match rear skid ground contact y = 0
+      const legHeight = bodyY + arm.rootPos[1] + arm.tipLocal[1] - 0.008;
       components.push(
         comp(
           `landing_strut_${arm.key}`,
@@ -1514,43 +1516,393 @@ function buildHumanCharacterTemplate(prompt: string, pipeline: AstraPipelineMeth
 }
 
 function buildFixedWingAircraftTemplate(prompt: string, pipeline: AstraPipelineMethod): ProceduralAssemblyBlueprint {
-  const hullHex = inferColorFromPrompt(prompt, "#cfd6de");
+  const isStealth = /stealth|f-22|f-35|f22|f35|su-57|b-2|j-20/i.test(prompt);
+  const hullHex = inferColorFromPrompt(prompt, isStealth ? "#5b6472" : "#94a3b8");
+  const fuselageY = 0.56;
+  const mainTireR = 0.11;
+  const noseTireR = 0.085;
+
   const materials: ProceduralMaterialSpec[] = [
-    makeMat("airframe", "Aerospace Alloy", hullHex, 0.22, 0.78, "painted_metal", { clearcoat: 0.75 }),
-    makeMat("trim", "Carbon Trim", "#272d36", 0.35, 0.35, "carbon_weave"),
-    makeMat("canopy", "Tinted Cockpit Canopy", "#1d4ed8", 0.05, 0.15, "glass_optic", { opacity: 0.42 }),
+    makeMat("airframe_paint", "Tactical Aerospace Composite", hullHex, 0.34, 0.42, "painted_metal", { clearcoat: 0.35 }),
+    makeMat("titanium_panel", "Titanium Structural Alloy", "#47515e", 0.26, 0.85, "brushed_metal"),
+    makeMat("canopy_glass", "Tinted Fighter Canopy", isStealth ? "#d97706" : "#2563eb", 0.05, 0.15, "glass_optic", { opacity: 0.46, clearcoat: 1.0 }),
+    makeMat("cockpit_interior", "Cockpit Matte Carbon", "#1c2128", 0.65, 0.2, "carbon_weave"),
+    makeMat("exhaust_heat", "Inconel Afterburner Nozzle", "#333944", 0.28, 0.92, "brushed_metal", { emissiveHex: "#ea580c", emissiveIntensity: 0.14 }),
+    makeMat("strut_alloy", "Oleo Chrome Steel", "#cbd5e1", 0.2, 0.94, "brushed_metal"),
+    makeMat("tire_rubber", "Aircraft Tire Rubber", "#181b20", 0.86, 0.04, "rubber_tread"),
   ];
+
   const components: ProceduralComponentSpec[] = [
-    comp("fuselage", "Aircraft_Fuselage", "loft", "airframe", [0, 0.42, 0], [0, 0, 0], {
-      segments: 28,
-      loftSections: [
-        { z: -1.35, y: 0.04, width: 0.14, height: 0.14, bevelRatio: 0.45 },
-        { z: -0.5, y: 0.02, width: 0.32, height: 0.3, bevelRatio: 0.45 },
-        { z: 0.35, y: 0.0, width: 0.36, height: 0.32, bevelRatio: 0.45 },
-        { z: 1.05, y: -0.02, width: 0.24, height: 0.22, bevelRatio: 0.45 },
-        { z: 1.45, y: -0.04, width: 0.06, height: 0.06, bevelRatio: 0.48 },
-      ],
-    }, { role: "primary", semanticRole: "fuselage" }),
-    comp("cockpit_canopy", "Cockpit_Canopy_Glass", "subdivided_hull", "canopy", [0, 0.18, 0.48], [0, 0, 0], { width: 0.2, height: 0.14, depth: 0.56, bevel: 0.05 }, { parentId: "fuselage", role: "secondary", semanticRole: "cockpit" }),
-    comp("wing_R", "Main_Wing_Right", "extrude", "airframe", [0.85, -0.02, -0.05], [90, 0, 0], { depth: 0.045, bevel: 0.012, profilePoints: [[-0.68, 0.35], [0.68, -0.05], [0.68, -0.35], [-0.68, -0.32]] }, { parentId: "fuselage", role: "secondary", semanticRole: "wing" }),
-    comp("wing_L", "Main_Wing_Left", "extrude", "airframe", [-0.85, -0.02, -0.05], [90, 180, 0], { depth: 0.045, bevel: 0.012, profilePoints: [[-0.68, 0.35], [0.68, -0.05], [0.68, -0.35], [-0.68, -0.32]] }, { parentId: "fuselage", role: "secondary", semanticRole: "wing" }),
-    comp("tail_v", "Vertical_Tail_Fin", "extrude", "airframe", [0, 0.26, -1.12], [0, 90, 0], { depth: 0.035, bevel: 0.008, profilePoints: [[-0.22, -0.18], [0.16, -0.18], [0.24, 0.22], [0.02, 0.22]] }, { parentId: "fuselage", role: "secondary", semanticRole: "tail" }),
-    comp("tail_h", "Horizontal_Stabilizers", "beveled_panel", "airframe", [0, 0.04, -1.16], [0, 0, 0], { width: 0.88, height: 0.035, depth: 0.24, bevel: 0.01 }, { parentId: "fuselage", role: "secondary", semanticRole: "tail" }),
-    comp("jet_nozzle", "Jet_Exhaust_Nozzle", "hollow_cylinder", "trim", [0, 0.04, -1.38], [90, 0, 0], { radius: 0.11, innerRadius: 0.08, height: 0.18, segments: 24 }, { parentId: "fuselage", role: "secondary", semanticRole: "propulsion" }),
-    comp("landing_strut_front", "Nose_Landing_Gear", "cylinder", "trim", [0, -0.24, 0.85], [0, 0, 0], { radius: 0.025, height: 0.32 }, { parentId: "fuselage", role: "accent", semanticRole: "gear" }),
-    comp("landing_strut_rear_R", "Main_Landing_Gear_Right", "cylinder", "trim", [0.28, -0.24, -0.25], [0, 0, 0], { radius: 0.025, height: 0.32 }, { parentId: "fuselage", role: "accent", semanticRole: "gear" }),
-    comp("landing_strut_rear_L", "Main_Landing_Gear_Left", "cylinder", "trim", [-0.28, -0.24, -0.25], [0, 0, 0], { radius: 0.025, height: 0.32 }, { parentId: "fuselage", role: "accent", semanticRole: "gear" }),
+    // 1. Blended Twin-Engine Supersonic Fuselage
+    comp(
+      "fuselage",
+      "Blended_Fighter_Fuselage",
+      "loft",
+      "airframe_paint",
+      [0, fuselageY, 0],
+      [0, 0, 0],
+      {
+        segments: 32,
+        loftSections: [
+          { z: -1.65, y: 0.0, width: 0.52, height: 0.22, bevelRatio: 0.42 },
+          { z: -0.95, y: 0.01, width: 0.6, height: 0.28, bevelRatio: 0.42 },
+          { z: -0.15, y: 0.02, width: 0.68, height: 0.32, bevelRatio: 0.4 },
+          { z: 0.72, y: 0.01, width: 0.46, height: 0.28, bevelRatio: 0.45 },
+          { z: 1.38, y: -0.02, width: 0.28, height: 0.22, bevelRatio: 0.48 },
+          { z: 1.88, y: -0.04, width: 0.09, height: 0.09, bevelRatio: 0.48 },
+        ],
+      },
+      { role: "primary", semanticRole: "fuselage" }
+    ),
+    // 2. Pointed Radar Nose Cone & Pitot Probe
+    comp(
+      "nose_radome",
+      "Radar_Nose_Radome",
+      "cone",
+      "titanium_panel",
+      [0, -0.04, 2.04],
+      [90, 0, 0],
+      { radius: 0.055, height: 0.36, segments: 24 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "nose" }
+    ),
+    comp(
+      "pitot_probe",
+      "Nose_Pitot_Probe",
+      "cylinder",
+      "strut_alloy",
+      [0, -0.04, 2.25],
+      [90, 0, 0],
+      { radiusTop: 0.004, radiusBottom: 0.008, height: 0.14, segments: 12 },
+      { parentId: "fuselage", role: "fastener", semanticRole: "nose" }
+    ),
+    // 3. Dorsal Avionics Spine fairing
+    comp(
+      "dorsal_spine",
+      "Dorsal_Avionics_Spine",
+      "loft",
+      "titanium_panel",
+      [0, 0.125, -0.45],
+      [0, 0, 0],
+      {
+        segments: 20,
+        loftSections: [
+          { z: -1.05, y: -0.02, width: 0.16, height: 0.08, bevelRatio: 0.45 },
+          { z: -0.25, y: 0.01, width: 0.22, height: 0.11, bevelRatio: 0.45 },
+          { z: 0.72, y: 0.02, width: 0.24, height: 0.11, bevelRatio: 0.45 },
+        ],
+      },
+      { parentId: "fuselage", role: "secondary", semanticRole: "fuselage" }
+    ),
+    // 4. Cockpit Ejection Seat, HUD & Sculpted Teardrop Canopy Bubble + Frame
+    comp(
+      "cockpit_seat",
+      "Cockpit_Ejection_Seat",
+      "beveled_panel",
+      "cockpit_interior",
+      [0, 0.15, 0.88],
+      [-14, 0, 0],
+      { width: 0.13, height: 0.16, depth: 0.18, bevel: 0.015 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "cockpit" }
+    ),
+    comp(
+      "cockpit_hud",
+      "Cockpit_HUD_Combiner",
+      "beveled_panel",
+      "canopy_glass",
+      [0, 0.19, 1.07],
+      [-28, 0, 0],
+      { width: 0.08, height: 0.06, depth: 0.02, bevel: 0.004 },
+      { parentId: "fuselage", role: "accent", semanticRole: "cockpit" }
+    ),
+    comp(
+      "cockpit_canopy",
+      "Teardrop_Cockpit_Canopy",
+      "canopy_bubble",
+      "canopy_glass",
+      [0, 0.125, 0.9],
+      [0, 0, 0],
+      { width: 0.27, height: 0.19, depth: 0.78, segments: 24 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "cockpit" }
+    ),
+    comp(
+      "canopy_frame_bow",
+      "Canopy_Frame_Arch",
+      "torus",
+      "titanium_panel",
+      [0, 0.13, 1.02],
+      [0, 0, 0],
+      { radius: 0.122, tubeRadius: 0.012, segments: 20 },
+      { parentId: "fuselage", role: "fastener", semanticRole: "cockpit", scale: [1.0, 1.15, 1.0] }
+    ),
+    // 5. Leading-Edge Root Extensions (LERX Strakes)
+    comp(
+      "lerx_strake_R",
+      "LERX_Wing_Root_Right",
+      "extrude",
+      "airframe_paint",
+      [0.24, 0.01, 0.56],
+      [90, 0, 0],
+      { depth: 0.035, bevel: 0.008, profilePoints: [[-0.08, -0.42], [0.14, -0.42], [0.06, 0.12], [-0.08, 0.44]] },
+      { parentId: "fuselage", role: "secondary", semanticRole: "wing" }
+    ),
+    comp(
+      "lerx_strake_L",
+      "LERX_Wing_Root_Left",
+      "extrude",
+      "airframe_paint",
+      [-0.24, 0.01, 0.56],
+      [90, 180, 0],
+      { depth: 0.035, bevel: 0.008, profilePoints: [[-0.08, -0.42], [0.14, -0.42], [0.06, 0.12], [-0.08, 0.44]] },
+      { parentId: "fuselage", role: "secondary", semanticRole: "wing" }
+    ),
+    // 6. Cambered Swept Main Wings (Left & Right) + Flaps + Wingtip Pylons
+    comp(
+      "wing_R",
+      "Swept_Main_Wing_Right",
+      "swept_wing",
+      "airframe_paint",
+      [0.28, 0.01, -0.1],
+      [0, 0, 0],
+      { width: 1.24, depth: 1.16, innerRadius: 0.3, height: 0.072, trackLength: 0.74, dishDepth: -0.02, pitchSign: 1, segments: 18 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "wing" }
+    ),
+    comp(
+      "wing_L",
+      "Swept_Main_Wing_Left",
+      "swept_wing",
+      "airframe_paint",
+      [-0.28, 0.01, -0.1],
+      [0, 0, 0],
+      { width: 1.24, depth: 1.16, innerRadius: 0.3, height: 0.072, trackLength: 0.74, dishDepth: -0.02, pitchSign: -1, segments: 18 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "wing" }
+    ),
+    comp(
+      "wing_flap_R",
+      "Trailing_Edge_Flap_Right",
+      "beveled_panel",
+      "titanium_panel",
+      [0.72, -0.01, -0.78],
+      [-5, -16, 0],
+      { width: 0.58, height: 0.024, depth: 0.14, bevel: 0.006 },
+      { parentId: "fuselage", role: "accent", semanticRole: "wing" }
+    ),
+    comp(
+      "wing_flap_L",
+      "Trailing_Edge_Flap_Left",
+      "beveled_panel",
+      "titanium_panel",
+      [-0.72, -0.01, -0.78],
+      [-5, 16, 0],
+      { width: 0.58, height: 0.024, depth: 0.14, bevel: 0.006 },
+      { parentId: "fuselage", role: "accent", semanticRole: "wing" }
+    ),
+    comp(
+      "wingtip_rail_R",
+      "Wingtip_Missile_Rail_Right",
+      "beveled_panel",
+      "titanium_panel",
+      [1.51, -0.01, -0.84],
+      [0, 0, 0],
+      { width: 0.042, height: 0.048, depth: 0.5, bevel: 0.01 },
+      { parentId: "fuselage", role: "accent", semanticRole: "wing" }
+    ),
+    comp(
+      "wingtip_rail_L",
+      "Wingtip_Missile_Rail_Left",
+      "beveled_panel",
+      "titanium_panel",
+      [-1.51, -0.01, -0.84],
+      [0, 0, 0],
+      { width: 0.042, height: 0.048, depth: 0.5, bevel: 0.01 },
+      { parentId: "fuselage", role: "accent", semanticRole: "wing" }
+    ),
+    // 7. Twin Side Supersonic Jet Intakes
+    comp(
+      "intake_R",
+      "Side_Jet_Intake_Right",
+      "jet_intake",
+      "airframe_paint",
+      [0.27, -0.05, 0.42],
+      [0, 0, 0],
+      { width: 0.22, height: 0.22, depth: 0.86, segments: 20 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "intake" }
+    ),
+    comp(
+      "intake_L",
+      "Side_Jet_Intake_Left",
+      "jet_intake",
+      "airframe_paint",
+      [-0.27, -0.05, 0.42],
+      [0, 0, 0],
+      { width: 0.22, height: 0.22, depth: 0.86, segments: 20 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "intake" }
+    ),
+    // 8. Twin Canted Vertical Stabilizers & Swept Horizontal Stabilators
+    comp(
+      "tail_fin_R",
+      "Canted_Vertical_Stabilizer_Right",
+      "swept_wing",
+      "airframe_paint",
+      [0.24, 0.06, -1.28],
+      [0, 0, 74],
+      { width: 0.56, depth: 0.52, innerRadius: 0.18, height: 0.038, trackLength: 0.34, dishDepth: 0.0, pitchSign: 1, segments: 14 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "tail" }
+    ),
+    comp(
+      "tail_fin_L",
+      "Canted_Vertical_Stabilizer_Left",
+      "swept_wing",
+      "airframe_paint",
+      [-0.24, 0.06, -1.28],
+      [0, 0, -74],
+      { width: 0.56, depth: 0.52, innerRadius: 0.18, height: 0.038, trackLength: 0.34, dishDepth: 0.0, pitchSign: -1, segments: 14 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "tail" }
+    ),
+    comp(
+      "stabilator_R",
+      "Horizontal_Stabilator_Right",
+      "swept_wing",
+      "airframe_paint",
+      [0.24, 0.0, -1.42],
+      [0, 0, 0],
+      { width: 0.56, depth: 0.44, innerRadius: 0.14, height: 0.032, trackLength: 0.34, dishDepth: -0.02, pitchSign: 1, segments: 14 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "tail" }
+    ),
+    comp(
+      "stabilator_L",
+      "Horizontal_Stabilator_Left",
+      "swept_wing",
+      "airframe_paint",
+      [-0.24, 0.0, -1.42],
+      [0, 0, 0],
+      { width: 0.56, depth: 0.44, innerRadius: 0.14, height: 0.032, trackLength: 0.34, dishDepth: -0.02, pitchSign: -1, segments: 14 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "tail" }
+    ),
+    // 9. Twin Variable-Geometry Afterburner Exhaust Nozzles
+    comp(
+      "nozzle_R",
+      "Afterburner_Nozzle_Right",
+      "afterburner_nozzle",
+      "exhaust_heat",
+      [0.16, 0.0, -1.72],
+      [0, 0, 0],
+      { radiusTop: 0.135, radiusBottom: 0.105, height: 0.28, teeth: 16, segments: 32 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "propulsion" }
+    ),
+    comp(
+      "nozzle_L",
+      "Afterburner_Nozzle_Left",
+      "afterburner_nozzle",
+      "exhaust_heat",
+      [-0.16, 0.0, -1.72],
+      [0, 0, 0],
+      { radiusTop: 0.135, radiusBottom: 0.105, height: 0.28, teeth: 16, segments: 32 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "propulsion" }
+    ),
+    // 10. Tricycle Oleo Landing Gear + Treaded Rubber Wheels & Alloy Rims (flush at y = 0)
+    comp(
+      "nose_strut",
+      "Nose_Oleo_Landing_Strut",
+      "hydraulic_cylinder",
+      "strut_alloy",
+      [0, -0.26, 1.12],
+      [0, 0, 0],
+      { radius: 0.022, height: 0.44, segments: 16 },
+      { parentId: "fuselage", role: "accent", semanticRole: "gear" }
+    ),
+    comp(
+      "nose_tire",
+      "Nose_Landing_Wheel_Tire",
+      "treaded_tire",
+      "tire_rubber",
+      [0, -(fuselageY - noseTireR), 1.12],
+      [0, 0, 90],
+      { radius: noseTireR, innerRadius: noseTireR * 0.56, width: 0.055, lugCount: 12, lugHeight: 0.004, segments: 24 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "wheel", groundContact: true }
+    ),
+    comp(
+      "nose_rim",
+      "Nose_Wheel_Alloy_Rim",
+      "wheel_rim",
+      "strut_alloy",
+      [0, 0, 0],
+      [0, 0, 0],
+      { radius: noseTireR * 0.58, width: 0.048, spokeCount: 6, dishDepth: 0.012, segments: 18 },
+      { parentId: "nose_tire", role: "fastener", semanticRole: "wheel" }
+    ),
+    comp(
+      "main_strut_R",
+      "Main_Oleo_Strut_Right",
+      "hydraulic_cylinder",
+      "strut_alloy",
+      [0.32, -0.24, -0.22],
+      [0, 0, -6],
+      { radius: 0.025, height: 0.42, segments: 16 },
+      { parentId: "fuselage", role: "accent", semanticRole: "gear" }
+    ),
+    comp(
+      "main_tire_R",
+      "Main_Landing_Tire_Right",
+      "treaded_tire",
+      "tire_rubber",
+      [0.35, -(fuselageY - mainTireR), -0.22],
+      [0, 0, -90],
+      { radius: mainTireR, innerRadius: mainTireR * 0.55, width: 0.078, lugCount: 14, lugHeight: 0.005, segments: 24 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "wheel", groundContact: true }
+    ),
+    comp(
+      "main_rim_R",
+      "Main_Wheel_Rim_Right",
+      "wheel_rim",
+      "strut_alloy",
+      [0, 0, 0],
+      [0, 0, 0],
+      { radius: mainTireR * 0.57, width: 0.066, spokeCount: 6, dishDepth: 0.016, segments: 18 },
+      { parentId: "main_tire_R", role: "fastener", semanticRole: "wheel" }
+    ),
+    comp(
+      "main_strut_L",
+      "Main_Oleo_Strut_Left",
+      "hydraulic_cylinder",
+      "strut_alloy",
+      [-0.32, -0.24, -0.22],
+      [0, 0, 6],
+      { radius: 0.025, height: 0.42, segments: 16 },
+      { parentId: "fuselage", role: "accent", semanticRole: "gear" }
+    ),
+    comp(
+      "main_tire_L",
+      "Main_Landing_Tire_Left",
+      "treaded_tire",
+      "tire_rubber",
+      [-0.35, -(fuselageY - mainTireR), -0.22],
+      [0, 0, 90],
+      { radius: mainTireR, innerRadius: mainTireR * 0.55, width: 0.078, lugCount: 14, lugHeight: 0.005, segments: 24 },
+      { parentId: "fuselage", role: "secondary", semanticRole: "wheel", groundContact: true }
+    ),
+    comp(
+      "main_rim_L",
+      "Main_Wheel_Rim_Left",
+      "wheel_rim",
+      "strut_alloy",
+      [0, 0, 0],
+      [0, 0, 0],
+      { radius: mainTireR * 0.57, width: 0.066, spokeCount: 6, dishDepth: 0.016, segments: 18 },
+      { parentId: "main_tire_L", role: "fastener", semanticRole: "wheel" }
+    ),
   ];
+
   return {
-    title: "Fixed-Wing Jet Aircraft",
+    title: isStealth ? "Twin-Engine Stealth Fighter Jet" : "Supersonic Twin-Engine Fighter Jet",
     category: "aircraft",
     objectCategory: "fixed_wing_aircraft",
-    summary: "Swept-wing aircraft with lofted fuselage, symmetrical airfoil wings, tail stabilizers, glass cockpit canopy, jet nozzle, and tricycle landing gear.",
-    overallDimensions: { width: 2.9, height: 0.9, depth: 2.85 },
+    summary:
+      "Multi-part supersonic twin-engine fighter jet with blended fuselage, nose radome, sculpted teardrop cockpit canopy, LERX strakes, cambered swept airfoil wings, side intakes, canted twin tail fins, horizontal stabilators, variable afterburner nozzles, and tricycle oleo landing gear with rubber tires.",
+    overallDimensions: { width: 3.12, height: 1.24, depth: 3.98 },
     materials,
     components,
     preferredPipeline: pipeline,
-    routingRationale: "Constructed via fixed-wing aircraft template.",
+    routingRationale: "Constructed via high-detail twin-engine fighter jet aerospace template.",
   };
 }
 

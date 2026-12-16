@@ -228,6 +228,7 @@ export interface ThreeDViewerProps {
   externalProgress?: ThreeDJobProgress | null;
   isGeneratingExternal?: boolean;
   externalError?: string | null;
+  progressiveJobKey?: string | null;
   onRegenerate?: () => void;
   onModelGenerated?: (result: ThreeDJobProgress) => void;
   onOpenStudio?: (ctx: {
@@ -299,6 +300,7 @@ function StudioEnvironmentRig({
 
 interface AssetStageProps {
   asset: LoadedThreeDAsset;
+  progressiveJobKey?: string | null;
   studioMode: boolean;
   activeTool: StudioViewportTool;
   renderMode: ThreeDRenderMode;
@@ -318,6 +320,7 @@ interface AssetStageProps {
 
 function AssetStage({
   asset,
+  progressiveJobKey,
   studioMode,
   activeTool,
   renderMode,
@@ -338,6 +341,9 @@ function AssetStage({
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const rotGroupRef = useRef<THREE.Group | null>(null);
   const [gizmoDragging, setGizmoDragging] = useState(false);
+  const lastFramedKeyRef = useRef<string | null>(null);
+  const lastResetNonceRef = useRef<number>(resetNonce);
+  const lastProjectionRef = useRef<CameraProjectionMode>(cameraProjection);
 
   const axesHelper = useMemo(() => {
     const helper = new THREE.AxesHelper(1.85);
@@ -386,8 +392,21 @@ function AssetStage({
     [camera]
   );
 
-  // Initial framing & Reset camera
+  // Initial framing & Reset camera (preserves camera pose across progressive stage swaps for the same job)
   useEffect(() => {
+    const framingKey = progressiveJobKey ? `job:${progressiveJobKey}` : `asset:${asset.root.uuid}`;
+    const jobChanged = lastFramedKeyRef.current !== framingKey;
+    const resetTriggered = lastResetNonceRef.current !== resetNonce;
+    const projectionChanged = lastProjectionRef.current !== cameraProjection;
+
+    if (!jobChanged && !resetTriggered && !projectionChanged) {
+      return;
+    }
+
+    lastFramedKeyRef.current = framingKey;
+    lastResetNonceRef.current = resetNonce;
+    lastProjectionRef.current = cameraProjection;
+
     const dist = asset.stats.cameraDistance;
     const targetY = asset.stats.centerY;
     applyCameraPose(
@@ -398,7 +417,7 @@ function AssetStage({
     if (rotGroupRef.current) {
       rotGroupRef.current.rotation.set(0, 0, 0);
     }
-  }, [asset, resetNonce, cameraProjection, applyCameraPose]);
+  }, [asset, progressiveJobKey, resetNonce, cameraProjection, applyCameraPose]);
 
   // Standard Orthogonal / Isometric camera views
   useEffect(() => {
@@ -625,6 +644,7 @@ export const ThreeDViewer = forwardRef<ThreeDViewerHandle, ThreeDViewerProps>(fu
     externalProgress,
     isGeneratingExternal,
     externalError,
+    progressiveJobKey = null,
     onRegenerate,
     onModelGenerated,
     onOpenStudio,
@@ -1205,6 +1225,12 @@ export const ThreeDViewer = forwardRef<ThreeDViewerHandle, ThreeDViewerProps>(fu
         signal: controller.signal,
         onProgress: (p) => {
           setInternalProgress(p);
+          const latestPreview = p.previews?.[p.previews.length - 1];
+          if (latestPreview?.url) {
+            setInternalModelUrl(latestPreview.url);
+            setInternalDownloadUrl(latestPreview.url);
+            setInternalFormat("glb");
+          }
         },
       });
       setInternalModelUrl(result.modelUrl || null);
@@ -1444,9 +1470,10 @@ export const ThreeDViewer = forwardRef<ThreeDViewerHandle, ThreeDViewerProps>(fu
     }
   };
 
-  const showGeneratingState = activeGenerating || meshLoading;
-  const showErrorState = !showGeneratingState && Boolean(activeError) && !loadedAsset;
-  const showIdleState = !showGeneratingState && !showErrorState && !loadedAsset;
+  const showGeneratingPlaceholder = (activeGenerating || meshLoading) && !loadedAsset;
+  const showErrorState = !activeGenerating && !meshLoading && Boolean(activeError) && !loadedAsset;
+  const showIdleState = !activeGenerating && !meshLoading && !showErrorState && !loadedAsset;
+  const activeProgressiveJobKey = progressiveJobKey || activeProgress?.jobId || null;
 
   const selectedInfo = componentList.find((c) => c.uuid === selectedComponentUuid) || null;
   const hideChrome = studioMode;
@@ -1519,23 +1546,27 @@ export const ThreeDViewer = forwardRef<ThreeDViewerHandle, ThreeDViewerProps>(fu
 
       {/* Main WebGL Viewport or State Overlays */}
       <div className="relative flex-1 w-full h-full">
-        {showGeneratingState && (
+        {showGeneratingPlaceholder && (
           <div
             className={`absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center ${
               themeMode === "light" ? "bg-[#e9eff6]/95 text-slate-900" : "bg-[#090d16]/95 text-slate-100"
             }`}
           >
-            <div className="w-11 h-11 border-2 border-cyan-500 border-t-transparent rounded-full animate-spin mb-4" />
+            <div className="w-10 h-10 border-2 border-cyan-500 border-t-transparent rounded-full animate-spin mb-4" />
             <p className="text-sm font-semibold max-w-md">
               {meshLoading
-                ? `Loading ${activeFormat.toUpperCase()} geometry...`
-                : activeProgress?.statusMessage || "Generating 3D model with Adi Astra 3D Ultra..."}
+                ? `Loading ${activeFormat.toUpperCase()} preview...`
+                : activeProgress?.statusMessage || "Initializing Adi Astra 3D Ultra..."}
             </p>
             <div className="w-56 h-1.5 bg-slate-800/40 dark:bg-slate-800 rounded-full overflow-hidden mt-3">
-              <div
-                className="h-full bg-gradient-to-r from-cyan-400 via-blue-500 to-pink-500 transition-all duration-300"
-                style={{ width: `${Math.max(8, Math.min(100, activeProgress?.progress || (meshLoading ? 92 : 18)))}%` }}
-              />
+              {activeProgress?.indeterminateProgress || typeof activeProgress?.progress !== "number" ? (
+                <div className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-blue-500 to-sky-400 astra-indeterminate-bar" />
+              ) : (
+                <div
+                  className="h-full bg-gradient-to-r from-cyan-400 via-blue-500 to-sky-400 transition-all duration-300"
+                  style={{ width: `${Math.max(4, Math.min(100, activeProgress.progress))}%` }}
+                />
+              )}
             </div>
             {activeProgress?.geminiSpec?.summary && (
               <p className="text-xs opacity-75 mt-3 max-w-md leading-relaxed">
@@ -1599,7 +1630,7 @@ export const ThreeDViewer = forwardRef<ThreeDViewerHandle, ThreeDViewerProps>(fu
           </div>
         )}
 
-        {loadedAsset && !showGeneratingState && !showErrorState && (
+        {loadedAsset && (
           <>
             <Canvas
               shadows={!softwareGl}
@@ -1663,6 +1694,7 @@ export const ThreeDViewer = forwardRef<ThreeDViewerHandle, ThreeDViewerProps>(fu
 
               <AssetStage
                 asset={loadedAsset}
+                progressiveJobKey={activeProgressiveJobKey}
                 studioMode={studioMode}
                 activeTool={activeTool}
                 renderMode={renderMode}
@@ -2058,7 +2090,7 @@ export const ThreeDViewer = forwardRef<ThreeDViewerHandle, ThreeDViewerProps>(fu
       </div>
 
       {/* Inline Chat Mode Bottom Studio Controls Bar */}
-      {!hideChrome && loadedAsset && !showGeneratingState && !showErrorState && (
+      {!hideChrome && loadedAsset && !showGeneratingPlaceholder && !showErrorState && (
         <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#0d1322] border-t border-slate-800/90 text-xs">
           <div className="flex items-center gap-1 bg-slate-900/90 p-0.5 rounded-lg border border-slate-800">
             <button

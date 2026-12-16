@@ -87,8 +87,9 @@ function sampleHeightPattern(pattern: ProceduralTexturePattern, u: number, v: nu
 
   switch (pattern) {
     case "brushed_metal": {
-      const streak = hash2D(Math.floor(x * 0.2), Math.floor(y)) * 0.5 + Math.sin(y * 0.9) * 0.25;
-      return 0.5 + streak * 0.25;
+      const streak = hash2D(Math.floor(x * 0.16), Math.floor(y)) * 0.45 + Math.sin(y * 1.1) * 0.25;
+      const seam = u < 0.018 || u > 0.982 || Math.abs(v - 0.5) < 0.01 ? -0.14 : 0;
+      return Math.max(0.15, Math.min(0.95, 0.52 + streak * 0.25 + seam));
     }
     case "anodized": {
       const micro = hash2D(Math.floor(x * 1.5), Math.floor(y * 1.5));
@@ -131,18 +132,29 @@ function sampleHeightPattern(pattern: ProceduralTexturePattern, u: number, v: nu
     case "rubber_tread": {
       const halfMod = Math.abs(u - 0.5);
       const chevronPhase = (v * 10 + halfMod * 3.8) % 1;
-      const lug = chevronPhase > 0.32 && chevronPhase < 0.72 && halfMod > 0.06;
+      const lug = chevronPhase > 0.3 && chevronPhase < 0.72 && halfMod > 0.055;
       const micro = hash2D(Math.floor(x * 1.4), Math.floor(y * 1.4)) * 0.14;
-      return lug ? 0.78 + micro : 0.2 + micro * 0.6;
+      return lug ? 0.84 + micro : 0.16 + micro * 0.5;
     }
     case "car_paint_clearcoat": {
       const flake = hash2D(Math.floor(x * 2.0), Math.floor(y * 2.0)) * 0.09;
       return 0.58 + flake;
     }
     case "painted_metal": {
-      const border = u < 0.025 || u > 0.975 || v < 0.025 || v > 0.975;
-      const orangePeel = Math.sin(u * 42) * Math.cos(v * 42) * 0.03 + hash2D(Math.floor(x), Math.floor(y)) * 0.06;
-      return border ? 0.24 : 0.72 + orangePeel;
+      const panelEdge = u < 0.02 || u > 0.98 || v < 0.02 || v > 0.98;
+      const crossSeam = Math.abs(u - 0.5) < 0.012 || Math.abs(v - 0.5) < 0.012;
+      const rivetCellU = Math.abs(((u * 12) % 1) - 0.5);
+      const rivetCellV = Math.abs(((v * 12) % 1) - 0.5);
+      const nearSeamEdge =
+        (u > 0.035 && u < 0.065) ||
+        (u > 0.935 && u < 0.965) ||
+        (v > 0.035 && v < 0.065) ||
+        (v > 0.935 && v < 0.965);
+      const isRivet = nearSeamEdge && rivetCellU * rivetCellU + rivetCellV * rivetCellV < 0.04;
+      const grain = Math.sin(u * 40) * Math.cos(v * 40) * 0.025 + hash2D(Math.floor(x), Math.floor(y)) * 0.06;
+      if (panelEdge || crossSeam) return 0.22;
+      if (isRivet) return 0.36;
+      return 0.7 + grain;
     }
     case "glass_optic":
       return 0.5;

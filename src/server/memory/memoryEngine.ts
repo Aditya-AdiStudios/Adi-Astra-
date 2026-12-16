@@ -1,3 +1,11 @@
+/**
+ * Tiered Context Memory Engine V2.
+ *
+ * Intentionally kept separate from `src/server/aute/memoryEngine.ts` (AUTE V1 memory store):
+ * - Schema & scoring: stores `tier` (`preference | long_term | project | conversation_summary`), `title`, `importance` (1..10),
+ *   `source`, `userApproved`, and `MemoryControls`, with weighted search and `<user_memory_context>` prompt assembly.
+ * - Storage: stores `__v2:`-prefixed rows in `adi_user_memories`, KV namespace `"memories_v2"`, and per-user `.adi_memory/<uid>.json` files.
+ */
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";

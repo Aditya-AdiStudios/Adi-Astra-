@@ -358,6 +358,112 @@ def build_cab_frame_bmesh(bm, w, h, d, t):
             bmesh.ops.scale(bm, vec=(t, t, d), verts=zb["verts"])
             bmesh.ops.translate(bm, vec=(cx, cy, 0.0), verts=zb["verts"])
 
+def build_swept_wing_bmesh(bm, span, root_chord, tip_chord, thickness, sweep_z, dihedral_y, side_sign, segs):
+    s = max(0.15, float(span))
+    rc = max(0.1, float(root_chord))
+    tc = max(0.04, float(tip_chord))
+    thick_ratio = max(0.03, min(0.24, float(thickness) / rc))
+    span_steps = 6
+    samples = max(10, min(20, int(segs)))
+    rings = []
+    for si in range(span_steps + 1):
+        ts = si / span_steps
+        x = (1.0 if side_sign >= 0 else -1.0) * s * ts
+        chord = rc + (tc - rc) * ts
+        thick = max(0.012, chord * thick_ratio * (1.0 - 0.28 * ts))
+        camber = chord * 0.025 * (1.0 - 0.35 * ts)
+        zc = -float(sweep_z) * ts
+        yb = float(dihedral_y) * ts
+        ring = []
+        for i in range(samples + 1):
+            beta = (i / samples) * math.pi
+            u = 0.5 * (1.0 - math.cos(beta))
+            yt = 5.0 * thick * (0.2969 * math.sqrt(u) - 0.126 * u - 0.3516 * u * u + 0.2843 * u * u * u - 0.1015 * (u ** 4))
+            yc = camber * 4.0 * u * (1.0 - u)
+            z = zc + (0.5 - u) * chord
+            y = yb + yc + max(0.0025, yt * 0.52)
+            ring.append(bm.verts.new((x, y, z)))
+        for i in range(samples - 1, 0, -1):
+            beta = (i / samples) * math.pi
+            u = 0.5 * (1.0 - math.cos(beta))
+            yt = 5.0 * thick * (0.2969 * math.sqrt(u) - 0.126 * u - 0.3516 * u * u + 0.2843 * u * u * u - 0.1015 * (u ** 4))
+            yc = camber * 4.0 * u * (1.0 - u)
+            z = zc + (0.5 - u) * chord
+            y = yb + yc - max(0.0025, yt * 0.34)
+            ring.append(bm.verts.new((x, y, z)))
+        rings.append(ring)
+    rlen = len(rings[0])
+    for si in range(span_steps):
+        for j in range(rlen):
+            jn = (j + 1) % rlen
+            bm.faces.new((rings[si][j], rings[si + 1][j], rings[si + 1][jn], rings[si][jn]))
+    bm.faces.new(list(reversed(rings[0])))
+    bm.faces.new(rings[-1])
+
+def build_canopy_bubble_bmesh(bm, w, h, length, segs):
+    z_steps = 10
+    arc_steps = max(8, min(18, int(segs)))
+    rings = []
+    for zi in range(z_steps + 1):
+        u = zi / z_steps
+        z = -length * 0.5 + u * length
+        env_w = math.sin((u ** 0.72) * math.pi)
+        env_h = math.sin((u ** 0.65) * math.pi)
+        rx = max(0.008, w * 0.5 * (max(0.02, env_w) ** 0.78))
+        ry = max(0.006, h * (max(0.02, env_h) ** 0.72))
+        ring = []
+        for ai in range(arc_steps + 1):
+            th = (ai / arc_steps) * math.pi
+            ring.append(bm.verts.new((math.cos(th) * rx, math.sin(th) * ry, z)))
+        rings.append(ring)
+    rlen = len(rings[0])
+    for zi in range(z_steps):
+        for ai in range(rlen):
+            ain = (ai + 1) % rlen
+            bm.faces.new((rings[zi][ai], rings[zi + 1][ai], rings[zi + 1][ain], rings[zi][ain]))
+    bm.faces.new(rings[0])
+    bm.faces.new(list(reversed(rings[-1])))
+
+def build_jet_intake_bmesh(bm, w, h, d):
+    wall = min(w, h) * 0.16
+    def rect_ring(cz, rw, rh, slant_z):
+        hw = rw * 0.5
+        hh = rh * 0.5
+        b = min(hw, hh) * 0.28
+        pts = [(-hw + b, -hh, 0.0), (hw - b, -hh, 0.0), (hw, -hh + b, 0.0), (hw, hh - b, slant_z * 0.6), (hw - b, hh, slant_z), (-hw + b, hh, slant_z), (-hw, hh - b, slant_z * 0.6), (-hw, -hh + b, 0.0)]
+        return [bm.verts.new((x, y, cz + dz)) for (x, y, dz) in pts]
+    seq = [
+        rect_ring(d * 0.16, w - wall * 2.2, h - wall * 2.2, d * 0.03),
+        rect_ring(d * 0.5, w - wall * 1.4, h - wall * 1.4, d * 0.06),
+        rect_ring(d * 0.5, w, h, d * 0.075),
+        rect_ring(d * 0.08, w * 1.04, h * 1.02, 0.0),
+        rect_ring(-d * 0.5, w * 0.82, h * 0.84, 0.0),
+    ]
+    for si in range(len(seq) - 1):
+        for j in range(8):
+            jn = (j + 1) % 8
+            bm.faces.new((seq[si][j], seq[si + 1][j], seq[si + 1][jn], seq[si][jn]))
+    bm.faces.new(list(reversed(seq[0])))
+    bm.faces.new(seq[-1])
+
+def build_afterburner_nozzle_bmesh(bm, r_out, r_exit, length, petals, segs):
+    rad_segs = max(20, min(40, int(segs)))
+    stations = [(length * 0.5, r_out * 0.96, 0.0), (0.0, r_out * 0.97, 0.005), (-length * 0.5, r_exit, 0.007), (-length * 0.5, r_exit * 0.84, 0.003), (length * 0.3, r_out * 0.68, 0.0)]
+    rings = []
+    for z, r, fl in stations:
+        ring = []
+        for i in range(rad_segs):
+            th = (i / rad_segs) * math.tau
+            rad = max(0.01, r + math.cos(th * petals) * fl)
+            ring.append(bm.verts.new((math.cos(th) * rad, math.sin(th) * rad, z)))
+        rings.append(ring)
+    for si in range(len(rings) - 1):
+        for i in range(rad_segs):
+            inx = (i + 1) % rad_segs
+            bm.faces.new((rings[si][i], rings[si + 1][i], rings[si + 1][inx], rings[si][inx]))
+    bm.faces.new(rings[0])
+    bm.faces.new(list(reversed(rings[-1])))
+
 def create_part_object(comp, mat_map, suffix, loc, rot_rad):
     dims = comp.get("dimensions", {})
     gtype = comp.get("geometryType", "beveled_panel")
@@ -422,6 +528,28 @@ def create_part_object(comp, mat_map, suffix, loc, rot_rad):
         obj = create_bmesh_object(name, lambda bm: build_tracked_tread_bmesh(bm, float(dims.get("trackLength") or dims.get("depth") or 2.4), float(dims.get("trackHeight") or dims.get("height") or 0.62), float(dims.get("width", 0.44))))
     elif gtype == "cab_frame":
         obj = create_bmesh_object(name, lambda bm: build_cab_frame_bmesh(bm, float(dims.get("width", 1.25)), float(dims.get("height", 1.15)), float(dims.get("depth", 1.35)), float(dims.get("bevel", 0.065))))
+    elif gtype == "swept_wing":
+        rc = float(dims.get("depth", 1.05))
+        obj = create_bmesh_object(
+            name,
+            lambda bm: build_swept_wing_bmesh(
+                bm,
+                float(dims.get("width", 1.15)),
+                rc,
+                float(dims.get("innerRadius", rc * 0.28)),
+                float(dims.get("height", 0.065)),
+                float(dims.get("trackLength", rc * 0.62)),
+                float(dims.get("dishDepth", 0.025)),
+                int(dims.get("pitchSign", 1)),
+                segs,
+            ),
+        )
+    elif gtype == "canopy_bubble":
+        obj = create_bmesh_object(name, lambda bm: build_canopy_bubble_bmesh(bm, float(dims.get("width", 0.24)), float(dims.get("height", 0.16)), float(dims.get("depth", 0.68)), segs))
+    elif gtype == "jet_intake":
+        obj = create_bmesh_object(name, lambda bm: build_jet_intake_bmesh(bm, float(dims.get("width", 0.19)), float(dims.get("height", 0.2)), float(dims.get("depth", 0.72))))
+    elif gtype == "afterburner_nozzle":
+        obj = create_bmesh_object(name, lambda bm: build_afterburner_nozzle_bmesh(bm, float(dims.get("radiusTop") or dims.get("radius") or 0.13), float(dims.get("radiusBottom") or dims.get("innerRadius") or 0.1), float(dims.get("height") or dims.get("depth") or 0.24), int(dims.get("teeth", 14)), segs))
     elif gtype in ("cylinder", "thread"):
         r1 = float(dims.get("radiusTop") or dims.get("radius") or 0.15)
         r2 = float(dims.get("radiusBottom") or r1)

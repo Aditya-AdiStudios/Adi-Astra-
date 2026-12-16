@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Box,
 } from "lucide-react";
+import { RELEASE_METADATA } from "../shared/releaseInfo";
 import {
   getPublicAdiAstraModels,
   getPublicApiAvailableModels,
@@ -611,8 +612,8 @@ export const ModelsCatalogSection: React.FC<ModelsCatalogSectionProps> = ({
             </div>
             <div className={`space-y-3 text-sm leading-relaxed ${dimText}`}>
               <p>
-                <strong className={titleText}>Adi AI</strong> (<em>Advanced Digital Intelligence</em>) is built by{" "}
-                <strong className={titleText}>Adi Studios</strong> (<em>Advanced Digital Innovation Studios</em>), founded by Aditya Kushwaha.
+                <strong className={titleText}>{RELEASE_METADATA.appName} v{RELEASE_METADATA.version}</strong> (<em>Advanced Digital Intelligence</em>) is built by{" "}
+                <strong className={titleText}>{RELEASE_METADATA.publisher}</strong> (<em>{RELEASE_METADATA.company} • Advanced Digital Innovation Studios</em>), founded by Aditya Kushwaha.
               </p>
               <p>
                 Our <strong className={titleText}>Adi Astra</strong> model system combines Adi Studios&apos; orchestration engine, adaptive safety &amp; reasoning directives, strict intra-family failover, multimodal document/vision tools, Canvas &amp; Codex engineering workflows, and voice personalities with underlying foundation model infrastructure and APIs.

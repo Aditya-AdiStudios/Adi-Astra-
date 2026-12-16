@@ -8,6 +8,7 @@ import type {
 } from "../../../types/aute.js";
 import { saveUserFileBuffer } from "../../files/fileIntelligenceEngine.js";
 import { assertSafePublicUrl, safeFetch } from "../../security/ssrfGuard.js";
+import { BROWSER_SESSION_IDLE_TTL_MS as SESSION_IDLE_TTL_MS } from "../../config/limits.js";
 
 interface BrowserSessionMeta {
   sessionId: string;
@@ -22,7 +23,6 @@ interface BrowserSessionMeta {
   cdpMsgId?: number;
 }
 
-const SESSION_IDLE_TTL_MS = 15 * 60 * 1000;
 const activeSessions = new Map<string, BrowserSessionMeta>();
 
 function hasLocalBrowserBinary(): boolean {

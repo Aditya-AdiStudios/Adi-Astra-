@@ -4,10 +4,10 @@ import { classifyObjectCategory, getCategoryTemplateDefinition } from "./tools/a
 import type { Gemini3DSpec, ThreeDGenerationMode, ThreeDQualityLevel } from "./types.js";
 
 const ANALYZER_CANDIDATE_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3-flash-preview",
   "gemini-3.1-flash-lite",
-  "gemini-3.8-flash",
   "gemini-4-hydrogen",
-  "gemini-3.5-flash",
 ];
 
 const SPEC_RESPONSE_SCHEMA = {
@@ -158,8 +158,10 @@ ${isHighDetail ? "- Emphasize fine mechanical bevels, panel seams, surface grain
   });
 
   let lastFailureMsg = "";
+  const tStart = Date.now();
   for (const modelName of ANALYZER_CANDIDATE_MODELS) {
     if (isModelExhausted(modelName)) continue;
+    if (Date.now() - tStart > 20000) break;
 
     try {
       const isGemini4 = modelName.startsWith("gemini-4-");
@@ -171,16 +173,16 @@ ${isHighDetail ? "- Emphasize fine mechanical bevels, panel seams, surface grain
           config: {
             systemInstruction,
             ...(isGemini4
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.XHIGH } }
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
               : isFlashLite31
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH }, temperature: 0.35 }
-              : { temperature: 0.35 }),
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }, temperature: 0.3 }
+              : { temperature: 0.3 }),
             responseMimeType: "application/json",
             responseSchema: SPEC_RESPONSE_SCHEMA,
           },
         }),
         new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Gemini 3D analysis timeout (${modelName})`)), isGemini4 ? 32000 : 22000)
+          setTimeout(() => reject(new Error(`Gemini 3D analysis timeout (${modelName})`)), 14000)
         ),
       ]);
 

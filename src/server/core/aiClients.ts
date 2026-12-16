@@ -1,11 +1,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
-// puter.js is not loaded server-side: its init.cjs does require('open') and
-// open@10 is ESM-only, which throws ERR_REQUIRE_ESM on Vercel and kills the
-// whole serverless function before any Gemini code runs.
-// @ts-ignore
-const initPuter: any = () => {
+// Lazy-loaded & memoised server-side puter.js loader: never statically imported at module top-level
+// so runtimes where puter.js's transitive dependencies (e.g. open@10) cannot load under CJS
+// degrade to null/error without crashing server startup.
+let memoizedInitPuter: ((token?: string) => any) | null | undefined;
+let memoizedLoadPuterPromise: Promise<((token?: string) => any) | null> | null = null;
+
+const initPuter: any = (token?: string) => {
+  if (typeof memoizedInitPuter === "function") {
+    return memoizedInitPuter(token);
+  }
+  if (memoizedInitPuter === undefined && !memoizedLoadPuterPromise) {
+    void loadInitPuter();
+  }
   throw new Error("puter.js is unavailable on this server runtime; puter features run in the browser.");
 };
 
@@ -376,7 +384,9 @@ export async function tryServerPuterFallback(options: {
   }
   let puter: any = null;
   try {
-    puter = initPuter(String(token).trim());
+    const initFn = await loadInitPuter();
+    if (!initFn) return null;
+    puter = initFn(String(token).trim());
   } catch {
     return null;
   }
@@ -453,12 +463,39 @@ export function sanitizePromptForImage(raw: string, maxLen = 1400): string {
     .slice(0, maxLen);
 }
 
-export async function loadInitPuter() {
-  return initPuter;
+export async function loadInitPuter(): Promise<((token?: string) => any) | null> {
+  if (memoizedInitPuter !== undefined) {
+    return memoizedInitPuter;
+  }
+  if (!memoizedLoadPuterPromise) {
+    memoizedLoadPuterPromise = (async () => {
+      try {
+        const mod: any = await import("@heyputer/puter.js/src/init.cjs");
+        const resolved =
+          typeof mod?.init === "function"
+            ? mod.init
+            : typeof mod?.default?.init === "function"
+            ? mod.default.init
+            : typeof mod?.default === "function"
+            ? mod.default
+            : null;
+        memoizedInitPuter = resolved;
+        return resolved;
+      } catch {
+        memoizedInitPuter = null;
+        return null;
+      }
+    })();
+  }
+  return memoizedLoadPuterPromise;
 }
 
 export async function createPuterClient(token?: string) {
-  return initPuter(typeof token === "string" ? token : "");
+  const initFn = await loadInitPuter();
+  if (!initFn) {
+    throw new Error("puter.js is unavailable on this server runtime; puter features run in the browser.");
+  }
+  return initFn(typeof token === "string" ? token : "");
 }
 
 export { initPuter };

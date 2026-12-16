@@ -11,11 +11,21 @@ import { isWorkflowSchedulerRunning } from "../automation/automationEngine.js";
 import { getActiveSandboxProviderStatus } from "../codexSandboxManager.js";
 import { hasGeminiApiKey } from "../core/aiClients.js";
 import { getAllOAuthConfigurationReport } from "../plugins/oauthConfig.js";
+import { getPublicReleasePayload } from "../../shared/releaseInfo.js";
 import { getPersistenceStatus } from "../storage/persistentStore.js";
 import { runFullHealthCheck } from "./healthService.js";
 
 export function createHealthRoutes(): Router {
   const router = Router();
+
+  router.get("/api/version", (_req, res) => {
+    const isProd =
+      process.env.NODE_ENV === "production" ||
+      process.env.VERCEL === "1" ||
+      process.env.VERCEL_ENV === "production";
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    return res.status(200).json(getPublicReleasePayload(isProd ? "production" : "development"));
+  });
 
   router.get("/api/health", async (_req, res) => {
     try {
@@ -48,6 +58,7 @@ export function createHealthRoutes(): Router {
         ok: backendChecks.ok,
         timestamp: backendChecks.timestamp,
         uptimeSec: backendChecks.uptimeSec,
+        release: backendChecks.release,
         checks: backendChecks.checks,
         persistence,
         aute: {

@@ -17,6 +17,7 @@ import {
   type AdapterCommandResult,
   type SandboxContext,
 } from "./codexAdapters.js";
+import { CODEX_RUNTIME_DEFAULT_TTL_MS } from "./config/limits.js";
 
 export function getRuntimeEngineLabel(framework: CodexFramework): string {
   switch (framework) {
@@ -129,7 +130,7 @@ class CodexRuntimeManager {
 
   private startCleanupDaemon() {
     if (this.reaperInterval) return;
-    const ttlMs = Math.max(60_000, Number(process.env.CODEX_RUNTIME_TTL_MS || 15 * 60 * 1000));
+    const ttlMs = Math.max(60_000, Number(process.env.CODEX_RUNTIME_TTL_MS || CODEX_RUNTIME_DEFAULT_TTL_MS));
     this.reaperInterval = setInterval(async () => {
       try {
         const stoppedIds = await codexSandboxManager.cleanupIdleProcesses(ttlMs);

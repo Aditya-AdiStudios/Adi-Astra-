@@ -1163,6 +1163,8 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
         let base64Audio = "";
         let mimeType = "audio/wav";
         const ttsModels = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
+        let lastTtsErr: any = null;
+        let lastTtsModel = "";
 
         for (const mId of ttsModels) {
           try {
@@ -1185,11 +1187,15 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
               mimeType = audioPart.inlineData.mimeType || "audio/wav";
               break;
             }
-          } catch {}
+          } catch (ttsErr: any) {
+            lastTtsErr = ttsErr;
+            lastTtsModel = mId;
+          }
         }
 
         if (!base64Audio) {
-          throw new Error("TTS synthesis returned no audio data.");
+          const detail = lastTtsErr?.message || "TTS synthesis returned no audio data.";
+          throw new Error(lastTtsModel ? `[${lastTtsModel}] ${detail}` : detail);
         }
 
         const estInputTokens = Math.max(1, Math.ceil(cleanText.length / 4));
@@ -1236,7 +1242,7 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
         return sendGatewayError(
           res,
           503,
-          "Audio synthesis is temporarily unavailable.",
+          `Audio synthesis failed (${spec.publicId}): ${err?.message || "temporarily unavailable"}`,
           "audio_generation_failed",
           "server_error"
         );
@@ -1350,6 +1356,8 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
             : `Transcribe the spoken audio accurately in its spoken language. Return only the verbatim transcript without commentary.`;
 
         let response: any = null;
+        let lastSttErr: any = null;
+        let lastSttModel = "";
         for (const candidateModel of ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]) {
           try {
             response = await ai.models.generateContent({
@@ -1365,11 +1373,15 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
               ],
             });
             if (response?.text !== undefined) break;
-          } catch {}
+          } catch (sttErr: any) {
+            lastSttErr = sttErr;
+            lastSttModel = candidateModel;
+          }
         }
 
         if (!response) {
-          throw new Error("Transcription service unavailable");
+          const detail = lastSttErr?.message || "Transcription service unavailable";
+          throw new Error(lastSttModel ? `[${lastSttModel}] ${detail}` : detail);
         }
 
         const transcriptText = String(response.text || "").trim();
@@ -1419,7 +1431,7 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
         return sendGatewayError(
           res,
           503,
-          "Speech transcription failed temporarily.",
+          `Speech transcription failed (${spec.publicId}): ${err?.message || "temporarily unavailable"}`,
           "transcription_failed",
           "server_error"
         );

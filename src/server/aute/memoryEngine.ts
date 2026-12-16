@@ -1,3 +1,12 @@
+/**
+ * AUTE Memory Engine (V1 / AUTE tool-facing memory store).
+ *
+ * Intentionally kept separate from `src/server/memory/memoryEngine.ts` (V2 tiered context memory):
+ * - Schema: stores `category` (`preference | context | long_term | project`), optional `key`, and `explicitlyApproved`,
+ *   alongside per-user `memoryEnabled` toggle (`aute_memory_settings`).
+ * - Storage: reads/writes unprefixed rows in `adi_user_memories`, KV namespace `"aute_memories"`, and `.adi_memories_store.json`.
+ * - Exports `createMemoryAuteTools()` (`memory_retrieve`, `memory_save`) consumed by AUTE routes and tool registries.
+ */
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";

@@ -17,6 +17,8 @@ import {
 import { motion, AnimatePresence } from "motion/react";
 import { auth, db } from "../services/firebase";
 import { collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc } from "firebase/firestore";
+import { APP_FULL_VERSION } from "../utils/versionCheck";
+import { RELEASE_METADATA } from "../shared/releaseInfo";
 
 interface BugReportsScreenProps {
   isOpen: boolean;
@@ -126,7 +128,8 @@ export default function BugReportsScreen({ isOpen, onClose }: BugReportsScreenPr
       screenshot: screenshot,
       date: now.toLocaleDateString(),
       time: now.toLocaleTimeString(),
-      appVersion: "1.1.5",
+      appVersion: APP_FULL_VERSION || RELEASE_METADATA.fullVersion,
+      releaseId: RELEASE_METADATA.releaseId,
       platform: navigator.platform,
       device: "Web",
       androidVersion: "N/A",

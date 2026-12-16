@@ -101,6 +101,21 @@
   animation-play-state: paused !important;
 }
 
+@keyframes astraIndeterminateSlide {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.astra-indeterminate-bar {
+  width: 42%;
+  will-change: transform;
+  animation: astraIndeterminateSlide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 /* GPU Compositor-Only Home Ambient Orbs (0% main-thread repaint cost) */
 @keyframes homeOrbDrift1 {
   0%, 100% { transform: translate3d(-3%, 2%, 0); }

@@ -1,3 +1,12 @@
+/**
+ * Developer Custom Tools Engine (`meta.kind: "developer"`).
+ *
+ * Intentionally kept separate from `src/server/aute/customTools.ts` (`meta.kind: "aute"`):
+ * - Tool & auth schema: defines `DeveloperCustomToolSpec` (`endpoint`, `GET|POST|PUT|PATCH|DELETE` with `isDestructive` on DELETE,
+ *   explicit `authMethod: "none" | "bearer" | "api_key_header" | "basic"`, `encryptedAuthSecret` with AAD `custom_tool:${userId}:${name}`,
+ *   and `sourceType: "plugin"`), whereas `aute/customTools.ts` uses `StoredCustomTool` (`endpointUrl`, AAD `${userId}:${id}`, `sourceType: "builtin"`).
+ * - Storage: uses `adi_custom_tools` rows with `meta.kind: "developer"`, KV namespace `"dev_custom_tools"`, and array `.adi_dev_custom_tools.json`.
+ */
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";

@@ -399,3 +399,19 @@ Internally use a function like `generateSmartChatTitle(conversationContext)` to 
 - Relevant conversation context
 Output a short meaningful title that describes WHAT THE CONVERSATION IS ABOUT.
 
+---
+
+# SERVER MODULES & LIMITS REFERENCE
+
+- **Automation Engines** (distinct schemas & behavior; kept separate):
+  - `src/server/aute/automationEngine.ts`: `engine: "aute"` (`AutePlanStep[]`, `one_time|interval|daily|webhook`, `PlanExecutorFn`).
+  - `src/server/automation/automationEngine.ts`: `engine: "workflows"` (`AutomationStep[]` with `{{...}}` templating, `cron-parser`, `ToolExecutionEngine`).
+- **Memory Engines** (distinct schemas & storage; kept separate):
+  - `src/server/aute/memoryEngine.ts`: V1/AUTE memories (`category`, `aute_memories` / unprefixed `adi_user_memories`, AUTE tools).
+  - `src/server/memory/memoryEngine.ts`: V2 tiered memories (`tier`, `title`, `importance`, `memories_v2` / `__v2:` prefix, prompt context builder).
+- **Custom Tools Engines** (distinct auth & schemas; kept separate):
+  - `src/server/aute/customTools.ts`: `StoredCustomTool` (`meta.kind: "aute"`, `aute_custom_tools`, `sourceType: "builtin"`).
+  - `src/server/developer/customToolsEngine.ts`: `DeveloperCustomToolSpec` (`meta.kind: "developer"`, `dev_custom_tools`, `DELETE`, `authMethod`, `sourceType: "plugin"`).
+- **Codex Adapters**: `src/server/codexAdapters.ts` is the canonical re-export facade for modular adapters in `src/server/codex/adapters/`.
+- **Centralized Server Limits (`src/server/config/limits.ts`)**: `CODEX_AGENT_STREAM_TURN_TIMEOUT_MS`, `CODEX_CHUNK_INACTIVITY_MS`, `CODEX_SSE_KEEPALIVE_INTERVAL_MS`, `CODEX_RUN_BUDGET_*`, `CODEX_RUN_EVENT_BUFFER_CAP`, `CODEX_RUN_STORE_TTL_MS`, `CODEX_PREVIEW_CACHE_TTL_MS`, `CODEX_RUNTIME_DEFAULT_TTL_MS`, `MODEL_NOT_FOUND_COOLDOWN_MS`, `SEARCH_QUOTA_EXHAUSTED_DURATION_MS`, `CODEX_*_COOLDOWN_MS`, `CODEX_DEFAULT_RETRY_DELAY_MS`, `THREE_D_*`, `BROWSER_SESSION_IDLE_TTL_MS`, `OAUTH_STATE_TTL_MS`.
+

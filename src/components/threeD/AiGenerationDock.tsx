@@ -55,6 +55,8 @@ interface AiGenerationDockProps {
   errorMsg: string | null;
   allowPaidInAuto?: boolean;
   onAllowPaidInAutoChange?: (allow: boolean) => void;
+  activityDismissed?: boolean;
+  onReopenActivity?: () => void;
 }
 
 export function AiGenerationDock({
@@ -89,9 +91,10 @@ export function AiGenerationDock({
   errorMsg,
   allowPaidInAuto = false,
   onAllowPaidInAutoChange,
+  activityDismissed = false,
+  onReopenActivity,
 }: AiGenerationDockProps) {
   const [showNegative, setShowNegative] = useState(false);
-  const [activityExpanded, setActivityExpanded] = useState(false);
 
   // Build truthful list of configured & available providers only
   const providerOptions: Array<{
@@ -151,9 +154,9 @@ export function AiGenerationDock({
 
   return (
     <div className="border-t border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0b101d] text-slate-900 dark:text-slate-100 px-3 py-2.5 space-y-2 shrink-0">
-      {/* Live Generation Activity Strip (visible while generating, or when steps/errors exist) */}
+      {/* Compact Generation Status Bar (full details live in floating Activity Card) */}
       {(isGenerating || liveProgress || errorMsg) && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/90 px-3 py-2 text-xs">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/90 px-3 py-1.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               {isGenerating ? (
@@ -164,26 +167,13 @@ export function AiGenerationDock({
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
               )}
               <span className="font-medium truncate">
-                {errorMsg
+                {errorMsg && !isGenerating
                   ? errorMsg
-                  : liveProgress?.statusMessage || "Preparing 3D pipeline…"}
+                  : liveProgress?.statusMessage || "Initializing Adi Astra 3D pipeline…"}
               </span>
-              {liveProgress?.pipelineTelemetry?.qaStageStatus && (
-                <span
-                  className={`hidden sm:inline text-[10px] font-semibold whitespace-nowrap shrink-0 ${
-                    liveProgress.pipelineTelemetry.qaStageStatus === "semantic_qa_passed"
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : liveProgress.pipelineTelemetry.qaStageStatus === "semantic_qa_failed"
-                      ? "text-rose-500"
-                      : "text-cyan-600 dark:text-cyan-400"
-                  }`}
-                >
-                  · {liveProgress.pipelineTelemetry.qaStageStatus.replace(/_/g, " ")}
-                </span>
-              )}
-              {liveProgress?.pipelineTelemetry?.costEstimateLabel && (
-                <span className="hidden md:inline text-[10px] text-slate-400 whitespace-nowrap shrink-0">
-                  · {liveProgress.pipelineTelemetry.costEstimateLabel}
+              {liveProgress?.currentTool && isGenerating && (
+                <span className="hidden md:inline text-[10px] font-mono text-slate-400 whitespace-nowrap shrink-0">
+                  · {liveProgress.currentTool}
                 </span>
               )}
             </div>
@@ -191,17 +181,18 @@ export function AiGenerationDock({
             <div className="flex items-center gap-2 shrink-0">
               {isGenerating && (
                 <span className="text-[11px] font-semibold tabular-nums text-cyan-600 dark:text-cyan-400">
-                  {liveProgress?.progress ?? 10}% · {elapsedSeconds}s
+                  {liveProgress?.indeterminateProgress
+                    ? `${elapsedSeconds}s`
+                    : `${Math.round(liveProgress?.progress ?? 0)}% · ${elapsedSeconds}s`}
                 </span>
               )}
-              {steps.length > 0 && (
+              {activityDismissed && onReopenActivity && (
                 <button
                   type="button"
-                  onClick={() => setActivityExpanded((v) => !v)}
-                  className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center gap-0.5 cursor-pointer"
+                  onClick={onReopenActivity}
+                  className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer whitespace-nowrap"
                 >
-                  <span>Steps ({steps.length})</span>
-                  {activityExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+                  Show Activity
                 </button>
               )}
             </div>
@@ -209,34 +200,14 @@ export function AiGenerationDock({
 
           {isGenerating && (
             <div className="w-full h-1 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden mt-1.5">
-              <div
-                className="h-full bg-gradient-to-r from-blue-600 via-cyan-400 to-pink-500 transition-all duration-300"
-                style={{ width: `${Math.max(8, Math.min(100, liveProgress?.progress ?? 12))}%` }}
-              />
-            </div>
-          )}
-
-          {activityExpanded && steps.length > 0 && (
-            <div className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
-              {steps.map((st, idx) => (
+              {liveProgress?.indeterminateProgress ? (
+                <div className="h-full rounded-full bg-gradient-to-r from-blue-600 via-cyan-400 to-sky-400 astra-indeterminate-bar" />
+              ) : (
                 <div
-                  key={`${st.tool}-${idx}`}
-                  className="px-2 py-1 rounded-md bg-white dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 text-[11px] flex items-center justify-between gap-2"
-                >
-                  <span className="truncate font-medium">{st.label}</span>
-                  <span
-                    className={`text-[10px] shrink-0 capitalize ${
-                      st.status === "failed"
-                        ? "text-rose-500"
-                        : st.status === "repaired"
-                        ? "text-amber-500"
-                        : "text-emerald-500"
-                    }`}
-                  >
-                    {st.status} · {st.durationMs}ms
-                  </span>
-                </div>
-              ))}
+                  className="h-full bg-gradient-to-r from-blue-600 via-cyan-400 to-sky-400 transition-all duration-300"
+                  style={{ width: `${Math.max(0, Math.min(100, liveProgress?.progress ?? 0))}%` }}
+                />
+              )}
             </div>
           )}
         </div>

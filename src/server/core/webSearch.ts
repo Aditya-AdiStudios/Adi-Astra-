@@ -1,5 +1,6 @@
 import { advancedWebSearch } from "../aute/tools/webSearchTools.js";
 import { getAI } from "./aiClients.js";
+import { SEARCH_QUOTA_EXHAUSTED_DURATION_MS } from "../config/limits.js";
 
 let searchGroundingQuotaExhaustedUntil = 0;
 
@@ -7,7 +8,7 @@ export function isSearchQuotaExhausted(): boolean {
   return Date.now() < searchGroundingQuotaExhaustedUntil;
 }
 
-export function markSearchQuotaExhausted(durationMs = 600000) {
+export function markSearchQuotaExhausted(durationMs = SEARCH_QUOTA_EXHAUSTED_DURATION_MS) {
   searchGroundingQuotaExhaustedUntil = Date.now() + durationMs;
 }
 

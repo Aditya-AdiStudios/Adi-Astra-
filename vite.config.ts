@@ -5,25 +5,66 @@ import path from 'path';
 import {defineConfig, loadEnv, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-function createBuildVersion(): {version: string; builtAt: string} {
-  let pkgVersion = '1.0.0';
+function loadBuildReleaseInfo(): {
+  appName: string;
+  publisher: string;
+  company: string;
+  version: string;
+  fullVersion: string;
+  buildNumber: number;
+  releaseId: string;
+  releaseChannel: string;
+  releaseDate: string;
+  builtAt: string;
+} {
+  let manifest: any = {
+    appName: 'Astra • Adi AI',
+    publisher: 'Adi Studios',
+    company: 'Universal Intelligence',
+    version: '1.2.0',
+    buildNumber: 1020001,
+    fullVersion: '1.2.0+1020001',
+    releaseId: '9f4e2c7a-6b81-4d3e-9a15-2c7b4f8e1020',
+    releaseChannel: 'Stable',
+    releaseDate: '2026-12-16',
+  };
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8'));
-    if (pkg?.version) pkgVersion = String(pkg.version);
+    manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'release-manifest.json'), 'utf8'));
   } catch {}
-  const stamp = Date.now().toString(36);
-  const rand = Math.random().toString(36).slice(2, 6);
+
+  let generated: any = null;
+  try {
+    const genRaw = fs.readFileSync(path.resolve(__dirname, 'src/shared/generatedBuildInfo.ts'), 'utf8');
+    const match = genRaw.match(/GENERATED_BUILD_INFO\s*=\s*(\{[\s\S]*?\})\s*as const;/);
+    if (match) {
+      generated = JSON.parse(match[1]);
+    }
+  } catch {}
+
+  const source = generated || manifest;
+  const version = String(source.version || manifest.version || '1.2.0');
+  const buildNumber = Number(source.buildNumber || manifest.buildNumber || 1020001);
+  const fullVersion = String(source.fullVersion || `${version}+${buildNumber}`);
+
   return {
-    version: process.env.ADI_BUILD_VERSION || `${pkgVersion}-${stamp}-${rand}`,
-    builtAt: new Date().toISOString(),
+    appName: String(source.appName || manifest.appName || 'Astra • Adi AI'),
+    publisher: String(source.publisher || manifest.publisher || 'Adi Studios'),
+    company: String(source.company || manifest.company || 'Universal Intelligence'),
+    version,
+    fullVersion,
+    buildNumber,
+    releaseId: String(source.releaseId || manifest.releaseId),
+    releaseChannel: String(source.releaseChannel || manifest.releaseChannel || 'Stable'),
+    releaseDate: String(source.releaseDate || manifest.releaseDate),
+    builtAt: String(source.generatedAt || new Date().toISOString()),
   };
 }
 
-function adiVersionManifestPlugin(buildInfo: {version: string; builtAt: string}): Plugin {
+function adiVersionManifestPlugin(buildInfo: ReturnType<typeof loadBuildReleaseInfo>): Plugin {
   return {
     name: 'adi-version-manifest',
     transformIndexHtml(html) {
-      const metaTag = `<meta name="adi-app-version" content="${buildInfo.version}" />\n    <script>window.__ADI_BUILD_VERSION__ = ${JSON.stringify(buildInfo.version)};</script>`;
+      const metaTag = `<meta name="adi-app-version" content="${buildInfo.fullVersion}" />\n    <script>window.__ADI_BUILD_VERSION__ = ${JSON.stringify(buildInfo.fullVersion)}; window.__ADI_RELEASE_ID__ = ${JSON.stringify(buildInfo.releaseId)};</script>`;
       if (html.includes('</head>')) {
         return html.replace('</head>', `    ${metaTag}\n  </head>`);
       }
@@ -35,7 +76,15 @@ function adiVersionManifestPlugin(buildInfo: {version: string; builtAt: string})
         fileName: 'version.json',
         source: JSON.stringify(
           {
+            appName: buildInfo.appName,
+            publisher: buildInfo.publisher,
+            company: buildInfo.company,
             version: buildInfo.version,
+            fullVersion: buildInfo.fullVersion,
+            buildNumber: buildInfo.buildNumber,
+            releaseId: buildInfo.releaseId,
+            releaseChannel: buildInfo.releaseChannel,
+            releaseDate: buildInfo.releaseDate,
             builtAt: buildInfo.builtAt,
           },
           null,
@@ -48,7 +97,7 @@ function adiVersionManifestPlugin(buildInfo: {version: string; builtAt: string})
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, '.', '');
-  const buildInfo = createBuildVersion();
+  const buildInfo = loadBuildReleaseInfo();
   return {
     plugins: [
       react(),
@@ -60,7 +109,8 @@ export default defineConfig(({mode}) => {
           'logo.svg',
           'spark-logo.svg',
           'Codex.svg',
-          'Astra icon.png',
+          'astra-icon-192.png',
+          'astra-icon-512.png',
         ],
         manifest: {
           id: '/',
@@ -75,16 +125,16 @@ export default defineConfig(({mode}) => {
           scope: '/',
           icons: [
             {
-              src: '/Astra%20icon.png',
-              sizes: '1254x1254',
+              src: '/astra-icon-512.png',
+              sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/Astra%20icon.png',
-              sizes: '1254x1254',
+              src: '/astra-icon-192.png',
+              sizes: '192x192',
               type: 'image/png',
-              purpose: 'maskable',
+              purpose: 'any',
             },
             {
               src: '/logo.svg',
@@ -184,6 +234,11 @@ export default defineConfig(({mode}) => {
     ],
     define: {
       __ADI_APP_VERSION__: JSON.stringify(buildInfo.version),
+      __ADI_FULL_VERSION__: JSON.stringify(buildInfo.fullVersion),
+      __ADI_BUILD_NUMBER__: JSON.stringify(buildInfo.buildNumber),
+      __ADI_RELEASE_ID__: JSON.stringify(buildInfo.releaseId),
+      __ADI_RELEASE_CHANNEL__: JSON.stringify(buildInfo.releaseChannel),
+      __ADI_RELEASE_DATE__: JSON.stringify(buildInfo.releaseDate),
       __ADI_BUILD_TIME__: JSON.stringify(buildInfo.builtAt),
       'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(env.VITE_SUPABASE_URL || process.env.VITE_SUPABASE_URL || ''),
       'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || ''),

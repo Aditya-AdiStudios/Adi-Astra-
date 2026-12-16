@@ -1,7 +1,38 @@
-export const APP_BUILD_VERSION: string =
+import { RELEASE_METADATA } from "../shared/releaseInfo";
+
+export const APP_VERSION: string =
   typeof __ADI_APP_VERSION__ !== "undefined"
     ? __ADI_APP_VERSION__
-    : (typeof window !== "undefined" && window.__ADI_BUILD_VERSION__) || "dev";
+    : RELEASE_METADATA.version;
+
+export const APP_BUILD_NUMBER: number =
+  typeof __ADI_BUILD_NUMBER__ !== "undefined"
+    ? __ADI_BUILD_NUMBER__
+    : RELEASE_METADATA.buildNumber;
+
+export const APP_FULL_VERSION: string =
+  typeof __ADI_FULL_VERSION__ !== "undefined"
+    ? __ADI_FULL_VERSION__
+    : (typeof window !== "undefined" && window.__ADI_BUILD_VERSION__) ||
+      RELEASE_METADATA.fullVersion;
+
+export const APP_RELEASE_ID: string =
+  typeof __ADI_RELEASE_ID__ !== "undefined"
+    ? __ADI_RELEASE_ID__
+    : (typeof window !== "undefined" && window.__ADI_RELEASE_ID__) ||
+      RELEASE_METADATA.releaseId;
+
+export const APP_RELEASE_CHANNEL: string =
+  typeof __ADI_RELEASE_CHANNEL__ !== "undefined"
+    ? __ADI_RELEASE_CHANNEL__
+    : RELEASE_METADATA.releaseChannel;
+
+export const APP_RELEASE_DATE: string =
+  typeof __ADI_RELEASE_DATE__ !== "undefined"
+    ? __ADI_RELEASE_DATE__
+    : RELEASE_METADATA.releaseDate;
+
+export const APP_BUILD_VERSION: string = APP_FULL_VERSION || RELEASE_METADATA.fullVersion;
 
 export const APP_BUILD_TIME: string =
   typeof __ADI_BUILD_TIME__ !== "undefined" ? __ADI_BUILD_TIME__ : "";
@@ -26,7 +57,12 @@ export async function clearBrowserCachesOnly(): Promise<void> {
       const names = await caches.keys();
       await Promise.all(
         names
-          .filter((n) => !n.startsWith("workbox-precache") && !n.startsWith("adi-") && !n.startsWith("google-fonts"))
+          .filter(
+            (n) =>
+              !n.startsWith("workbox-precache") &&
+              !n.startsWith("adi-") &&
+              !n.startsWith("google-fonts")
+          )
           .map((n) => caches.delete(n).catch(() => false))
       );
     }
@@ -81,14 +117,32 @@ export async function checkForLatestBuildVersion(): Promise<boolean> {
       });
       if (!res.ok) return false;
       const data = await res.json();
-      const serverVersion = typeof data?.version === "string" ? data.version.trim() : "";
-      if (
-        serverVersion &&
-        APP_BUILD_VERSION &&
-        APP_BUILD_VERSION !== "dev" &&
-        serverVersion !== APP_BUILD_VERSION
-      ) {
-        await reloadWithLatestVersion(serverVersion);
+      const serverFullVersion =
+        typeof data?.fullVersion === "string" ? data.fullVersion.trim() : "";
+      const serverVersion =
+        typeof data?.version === "string" ? data.version.trim() : "";
+      const serverReleaseId =
+        typeof data?.releaseId === "string" ? data.releaseId.trim() : "";
+
+      const serverBuildSig = serverFullVersion || serverVersion;
+      const clientBuildSig = APP_FULL_VERSION || APP_VERSION;
+
+      const versionChanged =
+        Boolean(serverBuildSig) &&
+        Boolean(clientBuildSig) &&
+        clientBuildSig !== "dev" &&
+        serverBuildSig !== clientBuildSig;
+
+      const releaseIdChanged =
+        Boolean(serverReleaseId) &&
+        Boolean(APP_RELEASE_ID) &&
+        serverReleaseId !== APP_RELEASE_ID;
+
+      if (versionChanged || releaseIdChanged) {
+        const reloadTarget = serverReleaseId
+          ? `${serverBuildSig}_${serverReleaseId.slice(0, 8)}`
+          : serverBuildSig;
+        await reloadWithLatestVersion(reloadTarget);
         return true;
       }
       return false;
@@ -136,7 +190,8 @@ export function installVersionAndChunkRecovery(): void {
 
   window.addEventListener("unhandledrejection", (event: PromiseRejectionEvent) => {
     const reason = event?.reason;
-    const msg = (reason && typeof reason === "object" ? reason.message : String(reason || "")) || "";
+    const msg =
+      (reason && typeof reason === "object" ? reason.message : String(reason || "")) || "";
     if (isStaleChunkErrorMessage(msg)) {
       reloadWithLatestVersion().catch(() => {});
     }

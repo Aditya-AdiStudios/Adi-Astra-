@@ -3,8 +3,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, LogOut, Settings, Shield, Bug, Info, Mail, Gift, ArrowUpCircle, 
   UserCircle, Grid, Play, ShieldAlert, Cpu, ArrowLeft, Sparkles, Check,
-  ExternalLink, Layers, Database, ChevronRight, User, Brain, Plus, Trash2,
-  Camera, AlertCircle, RefreshCw
+  ExternalLink, Layers, Database, ChevronRight, ChevronDown, User, Brain, Plus, Trash2,
+  Camera, AlertCircle, RefreshCw, Copy, History
 } from 'lucide-react';
 import { 
   UserMemoryData, 
@@ -16,6 +16,7 @@ import {
 import { validateFile, compressAndOptimizeImage } from '../utils/fileValidation';
 import { uploadMediaFile } from '../services/mediaStorage';
 import { ModelsCatalogSection } from './ModelsCatalogSection';
+import { RELEASE_METADATA, RELEASE_CHANGELOG, type ReleaseChangelogEntry } from '../shared/releaseInfo';
 
 interface ProfileMenuProps {
   isOpen: boolean;
@@ -44,6 +45,18 @@ export default function ProfileMenu({
 }: ProfileMenuProps) {
   const [activeScreen, setActiveScreen] = useState<'main' | 'personalization' | 'memories' | 'apps' | 'models' | 'about'>('main');
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
+  const [showTechnicalInfo, setShowTechnicalInfo] = useState<boolean>(false);
+  const [copiedReleaseField, setCopiedReleaseField] = useState<string | null>(null);
+
+  const handleCopyReleaseField = (field: string, value: string) => {
+    try {
+      navigator.clipboard?.writeText(value);
+      setCopiedReleaseField(field);
+      window.setTimeout(() => {
+        setCopiedReleaseField((prev) => (prev === field ? null : prev));
+      }, 2000);
+    } catch {}
+  };
   const [referenceMemories, setReferenceMemories] = useState<boolean>(() => {
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("adi_reference_memories");
@@ -751,7 +764,7 @@ export default function ProfileMenu({
                         </div>
                         <div className="flex flex-col">
                           <span className={`text-sm font-semibold ${titleText}`}>About Adi AI</span>
-                          <span className={`text-xs ${dimText}`}>Version 1.1.5 • Adi Studios</span>
+                          <span className={`text-xs ${dimText}`}>Version {RELEASE_METADATA.version} • {RELEASE_METADATA.publisher}</span>
                         </div>
                       </div>
                       <ChevronRight className={`w-4 h-4 transition-transform group-hover:translate-x-1 ${dimText}`} />
@@ -1230,13 +1243,13 @@ export default function ProfileMenu({
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2.5 mb-1">
-                        <h3 className={`text-2xl font-bold tracking-tight ${titleText}`}>Astra • Adi AI</h3>
+                        <h3 className={`text-2xl font-bold tracking-tight ${titleText}`}>{RELEASE_METADATA.appName}</h3>
                         <span className="text-xs font-mono font-medium px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-500">
-                          v1.1.5
+                          v{RELEASE_METADATA.version}
                         </span>
                       </div>
                       <p className={`text-sm font-medium mb-2 ${isDarkMode ? 'text-blue-400' : 'text-blue-600'}`}>
-                        Advanced Digital Intelligence by Adi Studios
+                        Advanced Digital Intelligence by {RELEASE_METADATA.publisher}
                       </p>
                       <p className={`text-sm leading-relaxed ${dimText}`}>
                         Built by Adi Studios through a combined multi-LLM architecture of custom engineering, dedicated system instructions, and foundational model technologies — powering the 16-model Adi Astra family for deep reasoning, software engineering, cited research, and live multimodal voice conversation powered by Adi Astra 1.0 Voice.
@@ -1306,12 +1319,12 @@ export default function ProfileMenu({
                       <div className="flex items-center gap-3.5">
                         <img
                           src="/Adi Studios logo.png"
-                          alt="Adi Studios"
+                          alt={RELEASE_METADATA.publisher}
                           className="w-11 h-11 object-cover rounded-xl border border-premium-border shrink-0"
                         />
                         <div>
-                          <p className={`text-sm font-semibold ${titleText}`}>Adi Studios</p>
-                          <p className={`text-xs ${dimText}`}>Advanced Digital Innovation Studios</p>
+                          <p className={`text-sm font-semibold ${titleText}`}>{RELEASE_METADATA.publisher}</p>
+                          <p className={`text-xs ${dimText}`}>{RELEASE_METADATA.company} • Advanced Digital Innovation Studios</p>
                         </div>
                       </div>
                       <span className={`text-xs font-medium ${dimText}`}>Imagine • Innovate • Inspire</span>
@@ -1319,12 +1332,91 @@ export default function ProfileMenu({
 
                     <div className="px-5 py-3.5 sm:px-7 flex items-center justify-between gap-4 text-xs">
                       <span className={dimText}>Release Version</span>
-                      <span className={`font-mono font-medium ${titleText}`}>1.1.5</span>
+                      <span className={`font-mono font-medium ${titleText}`}>{RELEASE_METADATA.version}</span>
+                    </div>
+
+                    <div className="px-5 py-3.5 sm:px-7 flex items-center justify-between gap-4 text-xs">
+                      <span className={dimText}>Company</span>
+                      <span className={`font-medium ${titleText}`}>{RELEASE_METADATA.company}</span>
                     </div>
 
                     <div className="px-5 py-3.5 sm:px-7 flex items-center justify-between gap-4 text-xs">
                       <span className={dimText}>Support &amp; Inquiries</span>
                       <span className={`font-medium ${titleText}`}>adistudios.ai.1010@gmail.com</span>
+                    </div>
+
+                    {/* Expandable Technical Information (collapsed by default) */}
+                    <div>
+                      <button
+                        type="button"
+                        aria-expanded={showTechnicalInfo}
+                        onClick={() => setShowTechnicalInfo((prev) => !prev)}
+                        className={`w-full px-5 py-3.5 sm:px-7 flex items-center justify-between gap-4 text-xs font-semibold transition-colors cursor-pointer ${cardItemHover} ${titleText}`}
+                      >
+                        <span>Technical Information</span>
+                        <ChevronDown
+                          className={`w-4 h-4 transition-transform duration-200 ${dimText} ${
+                            showTechnicalInfo ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {showTechnicalInfo && (
+                        <div className="px-5 pb-4 sm:px-7 pt-1 space-y-2.5 text-xs border-t border-premium-border/40">
+                          <div className="flex items-center justify-between gap-4 pt-2">
+                            <span className={dimText}>Application Version</span>
+                            <span className={`font-mono font-medium ${titleText}`}>{RELEASE_METADATA.version}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-4">
+                            <span className={dimText}>Full Version</span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className={`font-mono font-medium truncate ${titleText}`}>{RELEASE_METADATA.fullVersion}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyReleaseField('fullVersion', RELEASE_METADATA.fullVersion)}
+                                className={`p-1 rounded hover:bg-premium-border/40 transition-colors ${dimText}`}
+                                title="Copy Full Version"
+                              >
+                                {copiedReleaseField === 'fullVersion' ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-4">
+                            <span className={dimText}>Build Number</span>
+                            <span className={`font-mono font-medium ${titleText}`}>{RELEASE_METADATA.buildNumber}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-4">
+                            <span className={dimText}>Release ID</span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className={`font-mono text-[11px] truncate ${titleText}`}>{RELEASE_METADATA.releaseId}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyReleaseField('releaseId', RELEASE_METADATA.releaseId)}
+                                className={`p-1 rounded hover:bg-premium-border/40 transition-colors shrink-0 ${dimText}`}
+                                title="Copy Release ID"
+                              >
+                                {copiedReleaseField === 'releaseId' ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-4">
+                            <span className={dimText}>Release Channel</span>
+                            <span className={`font-medium ${titleText}`}>{RELEASE_METADATA.releaseChannel}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-4">
+                            <span className={dimText}>Release Date</span>
+                            <span className={`font-mono font-medium ${titleText}`}>{RELEASE_METADATA.releaseDate}</span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1347,6 +1439,64 @@ export default function ProfileMenu({
                         <span>Open App Settings</span>
                       </button>
                     )}
+                  </div>
+                </div>
+
+                {/* Release History & Changelog */}
+                <div className={`rounded-3xl border p-6 sm:p-8 ${cardBg}`}>
+                  <div className="flex items-center gap-2.5 mb-4">
+                    <History className="w-4 h-4 text-blue-500 shrink-0" />
+                    <h4 className={`text-sm font-semibold uppercase tracking-wider ${dimText}`}>
+                      Release History &amp; Changelog
+                    </h4>
+                  </div>
+
+                  <div className="divide-y divide-premium-border/50">
+                    {RELEASE_CHANGELOG.map((entry: ReleaseChangelogEntry) => {
+                      const cat = entry.categories;
+                      const categoryRows = [
+                        { title: 'New features', items: cat?.features },
+                        { title: 'Improvements', items: cat?.improvements },
+                        { title: 'Bug fixes', items: cat?.bugFixes },
+                        { title: 'Security updates', items: cat?.securityUpdates },
+                        { title: 'Performance improvements', items: cat?.performanceImprovements },
+                      ].filter((group) => group.items && group.items.length > 0);
+
+                      return (
+                        <div key={entry.version} className="py-3 first:pt-0 last:pb-0">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className={`font-mono text-xs font-semibold ${entry.isCurrent ? 'text-blue-500' : titleText}`}>
+                                v{entry.version}
+                              </span>
+                              <span className={`text-xs ${entry.isCurrent ? titleText + ' font-medium' : dimText}`}>
+                                — {entry.label}
+                              </span>
+                            </div>
+                            {entry.releaseDate && (
+                              <span className={`text-[11px] font-mono ${dimText}`}>
+                                {entry.releaseDate}
+                              </span>
+                            )}
+                          </div>
+
+                          {categoryRows.length > 0 && (
+                            <div className="mt-2 pl-3 border-l border-premium-border/60 space-y-2">
+                              {categoryRows.map((group) => (
+                                <div key={group.title}>
+                                  <p className={`text-[11px] font-semibold ${titleText}`}>{group.title}</p>
+                                  <ul className={`mt-0.5 space-y-0.5 text-xs ${dimText}`}>
+                                    {group.items!.map((item, i) => (
+                                      <li key={i}>• {item}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </motion.div>

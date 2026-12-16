@@ -29,6 +29,19 @@ import {
 import { resolveAdiAstraPublicByProviderModel } from "../config/adiAstraRegistry.js";
 import { getContextUserGeminiKeys, resolveGeminiKeyPool } from "./core/aiClients.js";
 import { extractVideoFramesFfmpeg } from "./multimodal/multimodalEngine.js";
+import {
+  CODEX_AGENT_STREAM_TURN_TIMEOUT_MS,
+  CODEX_CHUNK_INACTIVITY_MS,
+  CODEX_DEFAULT_RETRY_DELAY_MS,
+  CODEX_HARD_QUOTA_COOLDOWN_MS,
+  CODEX_RUN_BUDGET_ADVANCED_MS,
+  CODEX_RUN_BUDGET_DEFAULT_MS,
+  CODEX_RUN_BUDGET_MAX_MS,
+  CODEX_RUN_BUDGET_PLAN_MS,
+  CODEX_TIMEOUT_COOLDOWN_MS,
+  CODEX_TRANSIENT_COOLDOWN_MS,
+  MODEL_NOT_FOUND_COOLDOWN_MS,
+} from "./config/limits.js";
 
 // Per-(model, keyLabel) cooldown map so 429 quota/overload failures skip straight to healthy models
 interface CodexCooldownEntry {
@@ -777,6 +790,7 @@ async function generateTurnWithFallback({
   onFallback?: (fromModel: string, toModel: string, reason: string) => void;
 }): Promise<{ response: any; modelUsed: string; targetIndex: number; thoughtSummary: string }> {
   let lastErr: any = null;
+  let lastFailedTarget = "";
 
   const attemptTargetModel = async (
     target: ModelAttemptTarget,
@@ -868,8 +882,8 @@ async function generateTurnWithFallback({
         : isLiteModel
         ? 45000
         : 48000;
-      const chunkInactivityMs = 45000;
-      const maxStreamTurnMs = 140000;
+      const chunkInactivityMs = CODEX_CHUNK_INACTIVITY_MS;
+      const maxStreamTurnMs = CODEX_AGENT_STREAM_TURN_TIMEOUT_MS;
 
       const attemptController = new AbortController();
       const onParentAbort = () => attemptController.abort();
@@ -1046,6 +1060,7 @@ async function generateTurnWithFallback({
       } catch (err: any) {
         const synthesizedErr = timeoutReason ? new Error(timeoutReason) : err;
         lastErr = synthesizedErr;
+        lastFailedTarget = `${target.model} (${activeKey.label})`;
         if (signal?.aborted) throw new Error("Agent cancelled by user");
         const errMsg = synthesizedErr?.message || String(synthesizedErr);
         console.log(
@@ -1055,9 +1070,9 @@ async function generateTurnWithFallback({
         if (isQuotaOrAuthError(errMsg)) {
           if (/limit:\s*0\b/i.test(errMsg)) {
             // Free-tier limit: 0 is hard disabled on this specific key; cool down ONLY activeKey and rotate to fallback key
-            markCodexTargetCooldown(target.model, activeKey.label, 43200000, true);
+            markCodexTargetCooldown(target.model, activeKey.label, CODEX_HARD_QUOTA_COOLDOWN_MS, true);
           } else {
-            const cooldownMs = parseRetryDelayMs(errMsg, 55000);
+            const cooldownMs = parseRetryDelayMs(errMsg, CODEX_DEFAULT_RETRY_DELAY_MS);
             markCodexTargetCooldown(target.model, activeKey.label, cooldownMs, false);
           }
           if (keyOffset + 1 < healthyKeys.length) {
@@ -1083,7 +1098,7 @@ async function generateTurnWithFallback({
 
         if (isModelNotFoundError(errMsg)) {
           for (const k of keyPool) {
-            markCodexTargetCooldown(target.model, k.label, 600000, true);
+            markCodexTargetCooldown(target.model, k.label, MODEL_NOT_FOUND_COOLDOWN_MS, true);
           }
           break;
         }
@@ -1102,13 +1117,13 @@ async function generateTurnWithFallback({
             continue;
           }
           // Cool down slow/stalling target so healthy fast model runs immediately
-          markCodexTargetCooldown(target.model, activeKey.label, 45000, false);
+          markCodexTargetCooldown(target.model, activeKey.label, CODEX_TIMEOUT_COOLDOWN_MS, false);
           break;
         }
 
         if (isTransientUpstreamError(errMsg)) {
           // Cool down ONLY activeKey for 35s on 503/high-demand and immediately rotate to Fallback 1 / Fallback 2
-          markCodexTargetCooldown(target.model, activeKey.label, 35000, false);
+          markCodexTargetCooldown(target.model, activeKey.label, CODEX_TRANSIENT_COOLDOWN_MS, false);
           if (keyOffset + 1 < healthyKeys.length) {
             keyOffset++;
             continue;
@@ -1199,8 +1214,15 @@ async function generateTurnWithFallback({
   }
 
   const finalErrSummary = summarizeCodexUpstreamError(lastErrMsg || "All configured Gemini coding models failed.");
-  console.error(`[CodexAgent] All model attempts exhausted: ${finalErrSummary}`);
-  throw new Error(lastErr?.message || "All configured Gemini coding models failed.");
+  const statusOrCode = lastErr?.status || lastErr?.statusCode || lastErr?.code;
+  const targetSuffix = lastFailedTarget ? ` [last model: ${lastFailedTarget}]` : "";
+  const codeSuffix = statusOrCode ? ` (${statusOrCode})` : "";
+  console.error(`[CodexAgent] All model attempts exhausted${targetSuffix}${codeSuffix}: ${finalErrSummary}`);
+  throw new Error(
+    lastErr?.message
+      ? `Codex model failure${targetSuffix}${codeSuffix}: ${lastErr.message}`
+      : `All configured Gemini coding models failed${targetSuffix}${codeSuffix}.`
+  );
 }
 
 export async function runCodexAgentEngine(params: {
@@ -1251,7 +1273,13 @@ export async function runCodexAgentEngine(params: {
       ? 4
       : 3;
   const maxTurns = isPlanProposalPhase ? 12 : mode === "max" ? 36 : mode === "advanced" ? 30 : 24;
-  const maxDurationMs = isPlanProposalPhase ? 150000 : mode === "max" ? 600000 : mode === "advanced" ? 510000 : 420000;
+  const maxDurationMs = isPlanProposalPhase
+    ? CODEX_RUN_BUDGET_PLAN_MS
+    : mode === "max"
+    ? CODEX_RUN_BUDGET_MAX_MS
+    : mode === "advanced"
+    ? CODEX_RUN_BUDGET_ADVANCED_MS
+    : CODEX_RUN_BUDGET_DEFAULT_MS;
   const maxContextChars = mode === "max" ? 110000 : mode === "advanced" ? 95000 : 78000;
 
   const providerStatus = getActiveSandboxProviderStatus();

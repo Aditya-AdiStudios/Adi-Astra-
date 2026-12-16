@@ -427,17 +427,84 @@ export interface StudioTemplateDefinition {
   accentHex: string;
 }
 
+export type ThreeDJobStatus =
+  | "queued"
+  | "analyzing"
+  | "generating"
+  | "repairing"
+  | "texturing"
+  | "validating"
+  | "uploading"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
+
+export type ThreeDProgressStageId =
+  | "prompt_analysis"
+  | "routing"
+  | "blueprint"
+  | "clay_base"
+  | "clay_assembly"
+  | "validation_repair"
+  | "pbr_texturing"
+  | "final_export";
+
+export type ThreeDProgressivePreviewStage =
+  | "clay_base"
+  | "clay_assembly"
+  | "clay_refined"
+  | "pbr_materials"
+  | "final_export";
+
+export interface ThreeDStageState {
+  id: ThreeDProgressStageId;
+  label: string;
+  tool: string;
+  provider?: string;
+  status: "waiting" | "running" | "completed" | "failed" | "cancelled" | "skipped";
+  detail?: string;
+  startedAt?: number;
+  completedAt?: number;
+}
+
+export interface ThreeDExecutionLogItem {
+  id: string;
+  timestamp: number;
+  stage: string;
+  tool: string;
+  provider: string;
+  status: "started" | "completed" | "failed" | "cancelled" | "repaired" | "info";
+  message: string;
+  error?: string;
+}
+
+export interface ThreeDPreviewStageRef {
+  stage: ThreeDProgressivePreviewStage;
+  label: string;
+  url: string;
+  createdAt: number;
+  byteLength: number;
+}
+
 export interface ThreeDJobProgress {
   engineId?: string;
   jobId: string;
   jobToken: string;
-  status: "queued" | "analyzing" | "generating" | "validating" | "uploading" | "completed" | "failed";
+  status: ThreeDJobStatus;
   progress: number;
+  indeterminateProgress?: boolean;
   statusMessage: string;
+  currentTool?: string;
+  currentProvider?: string;
+  stages?: ThreeDStageState[];
+  executionLogs?: ThreeDExecutionLogItem[];
+  previews?: ThreeDPreviewStageRef[];
   providerUsed: "fal" | "tripo" | "astra-procedural" | "astra-blender";
   modelId: string;
   mode: ThreeDGenerationMode;
   quality: ThreeDQualityLevel;
+  prompt?: string;
   enhancedPrompt?: string;
   geminiSpec?: Gemini3DSpec | null;
   pipelineTelemetry?: AstraPipelineTelemetry | null;
@@ -454,12 +521,20 @@ export interface ThreeDJobProgress {
   fileSize?: number;
   modelRecord?: StoredThreeDModel;
   error?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  cancelledAt?: number;
+  timedOutAt?: number;
 }
 
 export class ThreeDGenerationError extends Error {
   status?: number;
   validationFailed?: boolean;
   paymentRequired?: boolean;
+  cancelled?: boolean;
+  timedOut?: boolean;
+  jobId?: string;
+  jobToken?: string;
   semanticValidation?: SemanticValidationReport | null;
   inspectionReport?: MeshInspectionReport | null;
   pipelineTelemetry?: AstraPipelineTelemetry | null;
@@ -471,6 +546,10 @@ export class ThreeDGenerationError extends Error {
       status?: number;
       validationFailed?: boolean;
       paymentRequired?: boolean;
+      cancelled?: boolean;
+      timedOut?: boolean;
+      jobId?: string;
+      jobToken?: string;
       semanticValidation?: SemanticValidationReport | null;
       inspectionReport?: MeshInspectionReport | null;
       pipelineTelemetry?: AstraPipelineTelemetry | null;
@@ -482,6 +561,10 @@ export class ThreeDGenerationError extends Error {
     this.status = extra?.status;
     this.validationFailed = extra?.validationFailed;
     this.paymentRequired = extra?.paymentRequired;
+    this.cancelled = extra?.cancelled;
+    this.timedOut = extra?.timedOut;
+    this.jobId = extra?.jobId;
+    this.jobToken = extra?.jobToken;
     this.semanticValidation = extra?.semanticValidation;
     this.inspectionReport = extra?.inspectionReport;
     this.pipelineTelemetry = extra?.pipelineTelemetry;
@@ -626,6 +709,166 @@ export interface StartThreeDJobOptions {
   allowPaid3D?: boolean;
 }
 
+export const ACTIVE_3D_JOB_STORAGE_KEY = "adi_astra_active_3d_job_v1";
+
+export interface Active3DJobRef {
+  jobId: string;
+  jobToken: string;
+  prompt?: string;
+  provider?: ThreeDProviderId;
+  quality?: ThreeDQualityLevel;
+  mode?: ThreeDGenerationMode;
+  allowPaid3D?: boolean;
+  startedAt: number;
+}
+
+export function saveActive3DJobRef(ref: Active3DJobRef): void {
+  try {
+    if (typeof localStorage !== "undefined" && ref.jobId) {
+      localStorage.setItem(ACTIVE_3D_JOB_STORAGE_KEY, JSON.stringify(ref));
+    }
+  } catch {}
+}
+
+export function loadActive3DJobRef(): Active3DJobRef | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(ACTIVE_3D_JOB_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.jobId !== "string" || !parsed.jobId) return null;
+    // Expire local recovery pointer after 30 minutes
+    if (typeof parsed.startedAt === "number" && Date.now() - parsed.startedAt > 30 * 60 * 1000) {
+      localStorage.removeItem(ACTIVE_3D_JOB_STORAGE_KEY);
+      return null;
+    }
+    return parsed as Active3DJobRef;
+  } catch {
+    return null;
+  }
+}
+
+export function clearActive3DJobRef(): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(ACTIVE_3D_JOB_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+function appendJobTokenToUrl(url: string, jobToken?: string): string {
+  const resolved = resolveApiUrl(url);
+  if (!jobToken || resolved.includes("jobToken=")) return resolved;
+  const sep = resolved.includes("?") ? "&" : "?";
+  return `${resolved}${sep}jobToken=${encodeURIComponent(jobToken)}`;
+}
+
+function normalizePreviews(previews: unknown, jobToken?: string): ThreeDPreviewStageRef[] | undefined {
+  if (!Array.isArray(previews)) return undefined;
+  return previews.map((p: any) => ({
+    stage: p.stage,
+    label: String(p.label || p.stage || ""),
+    url: p.url ? appendJobTokenToUrl(String(p.url), jobToken) : "",
+    createdAt: Number(p.createdAt) || Date.now(),
+    byteLength: Number(p.byteLength) || 0,
+  }));
+}
+
+function normalizeJobProgressPayload(
+  data: any,
+  fallback?: Partial<ThreeDJobProgress>
+): ThreeDJobProgress {
+  const token = String(data?.jobToken || fallback?.jobToken || "");
+  return {
+    engineId: data?.engineId || fallback?.engineId || ADI_ASTRA_3D_ULTRA_IDENTITY.id,
+    jobId: String(data?.jobId || fallback?.jobId || ""),
+    jobToken: token,
+    status: data?.status || fallback?.status || "queued",
+    progress: typeof data?.progress === "number" ? Number(data.progress) : (fallback?.progress ?? 0),
+    indeterminateProgress: Boolean(data?.indeterminateProgress),
+    statusMessage: String(data?.statusMessage || fallback?.statusMessage || "Queued for 3D generation..."),
+    currentTool: data?.currentTool || fallback?.currentTool,
+    currentProvider: data?.currentProvider || fallback?.currentProvider,
+    stages: Array.isArray(data?.stages) ? data.stages : fallback?.stages,
+    executionLogs: Array.isArray(data?.executionLogs) ? data.executionLogs : fallback?.executionLogs,
+    previews: normalizePreviews(data?.previews, token) ?? fallback?.previews,
+    providerUsed: data?.providerUsed || fallback?.providerUsed || "astra-procedural",
+    modelId: String(data?.modelId || fallback?.modelId || ""),
+    mode: data?.mode || fallback?.mode || "text-to-3d",
+    quality: data?.quality || fallback?.quality || "high",
+    prompt: typeof data?.prompt === "string" ? data.prompt : fallback?.prompt,
+    enhancedPrompt: data?.enhancedPrompt ?? fallback?.enhancedPrompt,
+    geminiSpec: data?.geminiSpec !== undefined ? data.geminiSpec : (fallback?.geminiSpec ?? null),
+    pipelineTelemetry:
+      data?.pipelineTelemetry !== undefined ? data.pipelineTelemetry : (fallback?.pipelineTelemetry ?? null),
+    inspectionReport:
+      data?.inspectionReport !== undefined ? data.inspectionReport : (fallback?.inspectionReport ?? null),
+    semanticValidation:
+      data?.semanticValidation !== undefined ? data.semanticValidation : (fallback?.semanticValidation ?? null),
+    suggestedProviders: Array.isArray(data?.suggestedProviders)
+      ? data.suggestedProviders
+      : fallback?.suggestedProviders,
+    blenderScript: data?.blenderScript ?? fallback?.blenderScript,
+    queuePosition: data?.queuePosition ?? fallback?.queuePosition,
+    logs: Array.isArray(data?.logs) ? data.logs : fallback?.logs,
+    format: data?.format ?? fallback?.format,
+    modelUrl: data?.modelUrl ? resolveApiUrl(data.modelUrl) : fallback?.modelUrl,
+    downloadUrl: data?.downloadUrl ? resolveApiUrl(data.downloadUrl) : fallback?.downloadUrl,
+    thumbnailUrl: data?.thumbnailUrl ?? fallback?.thumbnailUrl,
+    fileSize: data?.fileSize ?? fallback?.fileSize,
+    modelRecord: data?.modelRecord
+      ? {
+          ...data.modelRecord,
+          modelUrl: resolveApiUrl(data.modelRecord.modelUrl),
+          downloadUrl: resolveApiUrl(data.modelRecord.downloadUrl),
+        }
+      : fallback?.modelRecord,
+    error: data?.error ?? fallback?.error,
+    createdAt: data?.createdAt ?? fallback?.createdAt,
+    updatedAt: data?.updatedAt ?? fallback?.updatedAt,
+    cancelledAt: data?.cancelledAt ?? fallback?.cancelledAt,
+    timedOutAt: data?.timedOutAt ?? fallback?.timedOutAt,
+  };
+}
+
+function isTerminalJobStatus(status?: string): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled" || status === "timed_out";
+}
+
+function throwForTerminalFailure(latest: ThreeDJobProgress): never {
+  if (latest.status === "cancelled") {
+    throw new ThreeDGenerationError(latest.error || latest.statusMessage || "3D generation was cancelled.", {
+      cancelled: true,
+      jobId: latest.jobId,
+      jobToken: latest.jobToken,
+      semanticValidation: latest.semanticValidation || null,
+      inspectionReport: latest.inspectionReport || null,
+      pipelineTelemetry: latest.pipelineTelemetry || null,
+      suggestedProviders: latest.suggestedProviders,
+    });
+  }
+  if (latest.status === "timed_out") {
+    throw new ThreeDGenerationError(latest.error || latest.statusMessage || "3D generation timed out.", {
+      timedOut: true,
+      jobId: latest.jobId,
+      jobToken: latest.jobToken,
+      semanticValidation: latest.semanticValidation || null,
+      inspectionReport: latest.inspectionReport || null,
+      pipelineTelemetry: latest.pipelineTelemetry || null,
+      suggestedProviders: latest.suggestedProviders,
+    });
+  }
+  throw new ThreeDGenerationError(latest.error || latest.statusMessage || "3D model generation failed.", {
+    validationFailed: Boolean(latest.pipelineTelemetry?.validationFailed),
+    jobId: latest.jobId,
+    jobToken: latest.jobToken,
+    semanticValidation: latest.semanticValidation || null,
+    inspectionReport: latest.inspectionReport || null,
+    pipelineTelemetry: latest.pipelineTelemetry || null,
+    suggestedProviders: latest.suggestedProviders,
+  });
+}
+
 export async function startThreeDJob(options: StartThreeDJobOptions): Promise<ThreeDJobProgress> {
   const headers = await getAuthHeaders();
   const res = await apiFetch("/api/3d/generate", {
@@ -663,40 +906,11 @@ export async function startThreeDJob(options: StartThreeDJobOptions): Promise<Th
     );
   }
 
-  return {
-    engineId: data.engineId || ADI_ASTRA_3D_ULTRA_IDENTITY.id,
-    jobId: String(data.jobId),
-    jobToken: String(data.jobToken || ""),
-    status: data.status || "queued",
-    progress: Number(data.progress) || 15,
-    statusMessage: String(data.statusMessage || "Queued for 3D generation..."),
-    providerUsed: data.providerUsed || "fal",
-    modelId: String(data.modelId || ""),
-    mode:
-      data.mode ||
-      options.mode ||
-      (options.referenceImageData ? "image-to-3d" : "text-to-3d"),
-    quality: data.quality || options.quality || "high",
-    enhancedPrompt: data.enhancedPrompt,
-    geminiSpec: data.geminiSpec || null,
-    pipelineTelemetry: data.pipelineTelemetry || null,
-    inspectionReport: data.inspectionReport || null,
-    semanticValidation: data.semanticValidation || null,
-    suggestedProviders: Array.isArray(data.suggestedProviders) ? data.suggestedProviders : undefined,
-    blenderScript: data.blenderScript,
-    format: data.format,
-    modelUrl: data.modelUrl ? resolveApiUrl(data.modelUrl) : undefined,
-    downloadUrl: data.downloadUrl ? resolveApiUrl(data.downloadUrl) : undefined,
-    thumbnailUrl: data.thumbnailUrl,
-    fileSize: data.fileSize,
-    modelRecord: data.modelRecord
-      ? {
-          ...data.modelRecord,
-          modelUrl: resolveApiUrl(data.modelRecord.modelUrl),
-          downloadUrl: resolveApiUrl(data.modelRecord.downloadUrl),
-        }
-      : undefined,
-  };
+  return normalizeJobProgressPayload(data, {
+    mode: options.mode || (options.referenceImageData ? "image-to-3d" : "text-to-3d"),
+    quality: options.quality || "high",
+    prompt: options.prompt || "",
+  });
 }
 
 export async function pollThreeDJobOnce(jobId: string, jobToken?: string): Promise<ThreeDJobProgress> {
@@ -710,20 +924,282 @@ export async function pollThreeDJobOnce(jobId: string, jobToken?: string): Promi
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error || `Failed to check 3D job status (${res.status}).`);
+    const err = new ThreeDGenerationError(
+      data?.error || `Failed to check 3D job status (${res.status}).`,
+      { status: res.status, jobId, jobToken }
+    );
+    throw err;
   }
-  return {
-    ...data,
-    modelUrl: data.modelUrl ? resolveApiUrl(data.modelUrl) : undefined,
-    downloadUrl: data.downloadUrl ? resolveApiUrl(data.downloadUrl) : undefined,
-    modelRecord: data.modelRecord
-      ? {
-          ...data.modelRecord,
-          modelUrl: resolveApiUrl(data.modelRecord.modelUrl),
-          downloadUrl: resolveApiUrl(data.modelRecord.downloadUrl),
-        }
-      : undefined,
+  return normalizeJobProgressPayload(data, { jobId, jobToken });
+}
+
+export async function cancelThreeDJob(jobId: string, jobToken?: string): Promise<ThreeDJobProgress> {
+  const headers = await getAuthHeaders();
+  if (jobToken) {
+    headers["x-adi-job-token"] = jobToken;
+  }
+  const res = await apiFetch(`/api/3d/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ jobToken }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ThreeDGenerationError(data?.error || `Failed to cancel 3D job (${res.status}).`, {
+      status: res.status,
+      jobId,
+      jobToken,
+    });
+  }
+  return normalizeJobProgressPayload(data, { jobId, jobToken });
+}
+
+export async function retryThreeDJob(
+  jobId: string,
+  jobToken?: string,
+  options?: {
+    allowPaid3D?: boolean;
+    signal?: AbortSignal;
+    onProgress?: (progress: ThreeDJobProgress) => void;
+  }
+): Promise<ThreeDJobProgress> {
+  const headers = await getAuthHeaders();
+  if (jobToken) {
+    headers["x-adi-job-token"] = jobToken;
+  }
+  const res = await apiFetch(`/api/3d/jobs/${encodeURIComponent(jobId)}/retry`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ jobToken, allowPaid3D: options?.allowPaid3D }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ThreeDGenerationError(data?.error || `Failed to retry 3D job (${res.status}).`, {
+      status: res.status,
+      jobId,
+      jobToken,
+    });
+  }
+  const restarted = normalizeJobProgressPayload(data, { jobId, jobToken });
+  options?.onProgress?.(restarted);
+  return await streamThreeDJob(restarted.jobId, restarted.jobToken || jobToken, {
+    initialJob: restarted,
+    signal: options?.signal,
+    onProgress: options?.onProgress,
+  });
+}
+
+export async function streamThreeDJob(
+  jobId: string,
+  jobToken: string | undefined,
+  options?: {
+    initialJob?: ThreeDJobProgress;
+    signal?: AbortSignal;
+    onProgress?: (progress: ThreeDJobProgress) => void;
+  }
+): Promise<ThreeDJobProgress> {
+  let currentJob: ThreeDJobProgress | null = options?.initialJob || null;
+  let currentToken = jobToken || currentJob?.jobToken || "";
+
+  if (currentJob?.status === "completed") {
+    if (!currentJob.modelUrl) {
+      throw new Error("3D generation completed without a valid downloadable mesh URL.");
+    }
+    return currentJob;
+  }
+  if (isTerminalJobStatus(currentJob?.status)) {
+    throwForTerminalFailure(currentJob!);
+  }
+
+  const applyAndNotify = (next: ThreeDJobProgress) => {
+    if (next.jobToken) currentToken = next.jobToken;
+    currentJob = next;
+    options?.onProgress?.(next);
   };
+
+  // Primary: real-time Server-Sent Events stream via fetch readable stream
+  try {
+    const headers = await getAuthHeaders();
+    headers.Accept = "text/event-stream";
+    if (currentToken) {
+      headers["x-adi-job-token"] = currentToken;
+    }
+    const streamRes = await apiFetch(`/api/3d/jobs/${encodeURIComponent(jobId)}/stream`, {
+      method: "GET",
+      headers,
+      signal: options?.signal,
+    });
+
+    if (streamRes.ok && streamRes.body) {
+      const reader = streamRes.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      const processEventBlock = (block: string) => {
+        const trimmed = block.trim();
+        if (!trimmed || trimmed.startsWith(":")) return;
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const rawLine of trimmed.split(/\r?\n/)) {
+          if (rawLine.startsWith(":")) continue;
+          if (rawLine.startsWith("event:")) {
+            eventName = rawLine.slice(6).trim();
+          } else if (rawLine.startsWith("data:")) {
+            dataLines.push(rawLine.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) return;
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(dataLines.join("\n"));
+        } catch {
+          return;
+        }
+
+        if (eventName === "log" && parsed?.entry && currentJob) {
+          const entry = parsed.entry as ThreeDExecutionLogItem;
+          const existing = currentJob.executionLogs || [];
+          if (!existing.some((item) => item.id === entry.id)) {
+            applyAndNotify({
+              ...currentJob,
+              executionLogs: [...existing, entry].slice(-60),
+            });
+          }
+          return;
+        }
+
+        if (eventName === "preview") {
+          const previewPayload = parsed?.preview;
+          const jobPayload = parsed?.job || parsed;
+          const base = normalizeJobProgressPayload(jobPayload, currentJob || { jobId, jobToken: currentToken });
+          if (previewPayload?.url) {
+            const normPreview: ThreeDPreviewStageRef = {
+              stage: previewPayload.stage,
+              label: String(previewPayload.label || previewPayload.stage || ""),
+              url: appendJobTokenToUrl(String(previewPayload.url), currentToken),
+              createdAt: Number(previewPayload.createdAt) || Date.now(),
+              byteLength: Number(previewPayload.byteLength) || 0,
+            };
+            const mergedPreviews = [...(base.previews || [])];
+            const existingIdx = mergedPreviews.findIndex((p) => p.stage === normPreview.stage);
+            if (existingIdx >= 0) mergedPreviews[existingIdx] = normPreview;
+            else mergedPreviews.push(normPreview);
+            base.previews = mergedPreviews;
+          }
+          applyAndNotify(base);
+          return;
+        }
+
+        const next = normalizeJobProgressPayload(parsed, currentJob || { jobId, jobToken: currentToken });
+        applyAndNotify(next);
+      };
+
+      while (true) {
+        if (options?.signal?.aborted) {
+          try {
+            await reader.cancel();
+          } catch {}
+          throw new ThreeDGenerationError("3D generation was cancelled.", { cancelled: true, jobId, jobToken: currentToken });
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const chunks = buffer.split(/\r?\n\r?\n/);
+        buffer = chunks.pop() || "";
+        for (const chunk of chunks) {
+          processEventBlock(chunk);
+          if (currentJob && isTerminalJobStatus(currentJob.status)) {
+            try {
+              await reader.cancel();
+            } catch {}
+            break;
+          }
+        }
+        if (currentJob && isTerminalJobStatus(currentJob.status)) {
+          break;
+        }
+      }
+      if (buffer.trim()) {
+        processEventBlock(buffer);
+      }
+
+      const latestAfterSse = currentJob as ThreeDJobProgress | null;
+      if (latestAfterSse?.status === "completed") {
+        if (!latestAfterSse.modelUrl) {
+          throw new Error("3D generation finished without a valid downloadable mesh URL.");
+        }
+        return latestAfterSse;
+      }
+      if (latestAfterSse && isTerminalJobStatus(latestAfterSse.status)) {
+        throwForTerminalFailure(latestAfterSse);
+      }
+    }
+  } catch (err: any) {
+    if (options?.signal?.aborted || err?.name === "AbortError" || err instanceof ThreeDGenerationError) {
+      throw err;
+    }
+    // Otherwise fall through cleanly to HTTP polling fallback
+  }
+
+  // Fallback: adaptive HTTP polling
+  const maxAttempts = 120;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (options?.signal?.aborted) {
+      throw new ThreeDGenerationError("3D generation was cancelled.", { cancelled: true, jobId, jobToken: currentToken });
+    }
+    const waitMs = attempt < 4 ? 1400 : attempt < 15 ? 2200 : 3200;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, waitMs);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new ThreeDGenerationError("3D generation was cancelled.", { cancelled: true, jobId, jobToken: currentToken }));
+      };
+      options?.signal?.addEventListener("abort", onAbort, { once: true });
+    });
+
+    const latest = await pollThreeDJobOnce(jobId, currentToken);
+    applyAndNotify(latest);
+
+    if (latest.status === "completed") {
+      if (!latest.modelUrl) {
+        throw new Error("3D generation finished without a valid downloadable mesh URL.");
+      }
+      return latest;
+    }
+
+    if (isTerminalJobStatus(latest.status)) {
+      throwForTerminalFailure(latest);
+    }
+  }
+
+  throw new ThreeDGenerationError("3D model generation timed out waiting for worker completion.", {
+    timedOut: true,
+    jobId,
+    jobToken: currentToken,
+  });
+}
+
+export async function subscribeExistingThreeDJob(
+  jobId: string,
+  jobToken?: string,
+  options?: {
+    signal?: AbortSignal;
+    onProgress?: (progress: ThreeDJobProgress) => void;
+  }
+): Promise<ThreeDJobProgress> {
+  const snapshot = await pollThreeDJobOnce(jobId, jobToken);
+  options?.onProgress?.(snapshot);
+  if (snapshot.status === "completed") {
+    return snapshot;
+  }
+  if (isTerminalJobStatus(snapshot.status)) {
+    throwForTerminalFailure(snapshot);
+  }
+  return await streamThreeDJob(jobId, snapshot.jobToken || jobToken, {
+    initialJob: snapshot,
+    signal: options?.signal,
+    onProgress: options?.onProgress,
+  });
 }
 
 export async function generateThreeDModelWithPolling(
@@ -742,48 +1218,11 @@ export async function generateThreeDModelWithPolling(
     return started;
   }
 
-  let currentToken = started.jobToken;
-  const maxAttempts = 120; // ~5 minutes max
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    if (options.signal?.aborted) {
-      throw new Error("3D generation was cancelled.");
-    }
-    const waitMs = attempt < 4 ? 1800 : attempt < 15 ? 2500 : 3500;
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, waitMs);
-      const onAbort = () => {
-        clearTimeout(timer);
-        reject(new Error("3D generation was cancelled."));
-      };
-      options.signal?.addEventListener("abort", onAbort, { once: true });
-    });
-
-    const latest = await pollThreeDJobOnce(started.jobId, currentToken);
-    if (latest.jobToken) currentToken = latest.jobToken;
-    options.onProgress?.(latest);
-
-    if (latest.status === "completed") {
-      if (!latest.modelUrl) {
-        throw new Error("3D generation finished without a valid downloadable mesh URL.");
-      }
-      return latest;
-    }
-
-    if (latest.status === "failed") {
-      throw new ThreeDGenerationError(
-        latest.error || latest.statusMessage || "3D model generation failed.",
-        {
-          validationFailed: Boolean(latest.pipelineTelemetry?.validationFailed),
-          semanticValidation: latest.semanticValidation || null,
-          inspectionReport: latest.inspectionReport || null,
-          pipelineTelemetry: latest.pipelineTelemetry || null,
-          suggestedProviders: latest.suggestedProviders,
-        }
-      );
-    }
-  }
-
-  throw new Error("3D model generation timed out waiting for worker completion.");
+  return await streamThreeDJob(started.jobId, started.jobToken, {
+    initialJob: started,
+    signal: options.signal,
+    onProgress: options.onProgress,
+  });
 }
 
 export async function listSavedThreeDModels(): Promise<StoredThreeDModel[]> {

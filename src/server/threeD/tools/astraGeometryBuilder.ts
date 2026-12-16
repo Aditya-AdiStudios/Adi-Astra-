@@ -1287,6 +1287,347 @@ export function createCabFrameGeometry(
   return mergeNonIndexedGeometries(parts);
 }
 
+function ensureOutwardWinding(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
+  const pos = nonIndexed.attributes.position;
+  if (!pos || pos.count < 12) {
+    nonIndexed.computeVertexNormals();
+    return ensureBoxProjectedUVs(nonIndexed);
+  }
+  let vol = 0;
+  for (let i = 0; i < pos.count; i += 3) {
+    const ax = pos.getX(i), ay = pos.getY(i), az = pos.getZ(i);
+    const bx = pos.getX(i + 1), by = pos.getY(i + 1), bz = pos.getZ(i + 1);
+    const cx = pos.getX(i + 2), cy = pos.getY(i + 2), cz = pos.getZ(i + 2);
+    vol +=
+      (ax * (by * cz - bz * cy) -
+        ay * (bx * cz - bz * cx) +
+        az * (bx * cy - by * cx)) /
+      6;
+  }
+  if (vol < -1e-6) {
+    const arr = pos.array as Float32Array;
+    for (let i = 0; i < pos.count; i += 3) {
+      const i1 = (i + 1) * 3;
+      const i2 = (i + 2) * 3;
+      for (let k = 0; k < 3; k++) {
+        const tmp = arr[i1 + k];
+        arr[i1 + k] = arr[i2 + k];
+        arr[i2 + k] = tmp;
+      }
+    }
+    pos.needsUpdate = true;
+  }
+  nonIndexed.computeVertexNormals();
+  return ensureBoxProjectedUVs(nonIndexed);
+}
+
+/**
+ * Cambered NACA-style swept & tapered wing extending along +X (sideSign=1) or -X (sideSign=-1)
+ * from local root x=0 to tip x=sideSign*span, swept backward along -Z.
+ */
+export function createSweptWingGeometry(
+  span = 1.15,
+  rootChord = 1.05,
+  tipChord = 0.28,
+  thickness = 0.065,
+  sweepZ = 0.68,
+  dihedralY = 0.025,
+  sideSign: 1 | -1 = 1,
+  segments = 16
+): THREE.BufferGeometry {
+  const s = Math.max(0.15, span);
+  const rc = Math.max(0.1, rootChord);
+  const tc = Math.max(0.04, tipChord);
+  const thickRatio = Math.max(0.03, Math.min(0.24, thickness / rc));
+  const spanSteps = 8;
+  const airfoilSamples = Math.max(12, Math.min(28, segments));
+
+  // Build closed airfoil cross-section around chord (u in [0..1] from LE to TE and back)
+  const buildStationRing = (tSpan: number): THREE.Vector3[] => {
+    const x = sideSign * s * tSpan;
+    const chord = rc + (tc - rc) * tSpan;
+    const thick = Math.max(0.012, chord * thickRatio * (1 - 0.28 * tSpan));
+    const camber = chord * 0.025 * (1 - 0.35 * tSpan);
+    const zCenter = -sweepZ * tSpan;
+    const yBase = dihedralY * tSpan;
+
+    const ring: THREE.Vector3[] = [];
+    // Upper surface from LE (u=0) -> TE (u=1)
+    for (let i = 0; i <= airfoilSamples; i++) {
+      const beta = (i / airfoilSamples) * Math.PI;
+      const u = 0.5 * (1 - Math.cos(beta)); // cosine spacing concentrates points at nose & trailing edge
+      const yt =
+        5 *
+        thick *
+        (0.2969 * Math.sqrt(u) - 0.126 * u - 0.3516 * u * u + 0.2843 * u * u * u - 0.1015 * Math.pow(u, 4));
+      const yc = camber * 4 * u * (1 - u);
+      const z = zCenter + (0.5 - u) * chord;
+      const y = yBase + yc + Math.max(0.0025, yt * 0.52);
+      ring.push(new THREE.Vector3(x, y, z));
+    }
+    // Lower surface from TE -> back near LE
+    for (let i = airfoilSamples - 1; i >= 1; i--) {
+      const beta = (i / airfoilSamples) * Math.PI;
+      const u = 0.5 * (1 - Math.cos(beta));
+      const yt =
+        5 *
+        thick *
+        (0.2969 * Math.sqrt(u) - 0.126 * u - 0.3516 * u * u + 0.2843 * u * u * u - 0.1015 * Math.pow(u, 4));
+      const yc = camber * 4 * u * (1 - u);
+      const z = zCenter + (0.5 - u) * chord;
+      const y = yBase + yc - Math.max(0.0025, yt * 0.34);
+      ring.push(new THREE.Vector3(x, y, z));
+    }
+    return ring;
+  };
+
+  const rings: THREE.Vector3[][] = [];
+  for (let sIdx = 0; sIdx <= spanSteps; sIdx++) {
+    rings.push(buildStationRing(sIdx / spanSteps));
+  }
+
+  const ringLen = rings[0].length;
+  const positions: number[] = [];
+  const pushTri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => {
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+  };
+
+  for (let sIdx = 0; sIdx < spanSteps; sIdx++) {
+    const rA = rings[sIdx];
+    const rB = rings[sIdx + 1];
+    for (let j = 0; j < ringLen; j++) {
+      const jn = (j + 1) % ringLen;
+      pushTri(rA[j], rB[j], rA[jn]);
+      pushTri(rA[jn], rB[j], rB[jn]);
+    }
+  }
+
+  // Root & tip end caps
+  const computeCenter = (ring: THREE.Vector3[]) => {
+    const c = new THREE.Vector3();
+    for (const p of ring) c.add(p);
+    return c.multiplyScalar(1 / ring.length);
+  };
+  const rootCenter = computeCenter(rings[0]);
+  const tipCenter = computeCenter(rings[spanSteps]);
+  for (let j = 0; j < ringLen; j++) {
+    const jn = (j + 1) % ringLen;
+    pushTri(rootCenter, rings[0][jn], rings[0][j]);
+    pushTri(tipCenter, rings[spanSteps][j], rings[spanSteps][jn]);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  return ensureOutwardWinding(geo);
+}
+
+/**
+ * Teardrop sculpted cockpit canopy dome along Z (+Z forward, -Z aft), bottom sill at y=0.
+ */
+export function createCanopyBubbleGeometry(
+  width = 0.24,
+  height = 0.16,
+  length = 0.68,
+  segments = 24
+): THREE.BufferGeometry {
+  const w = Math.max(0.08, width);
+  const h = Math.max(0.05, height);
+  const l = Math.max(0.2, length);
+  const zSteps = 12;
+  const arcSteps = Math.max(10, Math.min(24, Math.round(segments * 0.6)));
+
+  const rings: THREE.Vector3[][] = [];
+  for (let zi = 0; zi <= zSteps; zi++) {
+    const u = zi / zSteps; // 0 = rear (-l/2), 1 = front (+l/2)
+    const z = -l * 0.5 + u * l;
+    // Teardrop envelope: slender tail, bulbous forward-mid cockpit, streamlined windshield nose
+    const widthEnv = Math.sin(Math.pow(u, 0.72) * Math.PI);
+    const heightEnv = Math.sin(Math.pow(u, 0.65) * Math.PI);
+    const rx = Math.max(0.008, w * 0.5 * Math.pow(Math.max(0.02, widthEnv), 0.78));
+    const ry = Math.max(0.006, h * Math.pow(Math.max(0.02, heightEnv), 0.72));
+
+    const ring: THREE.Vector3[] = [];
+    // Dome arc from right sill (0) over top to left sill (PI)
+    for (let ai = 0; ai <= arcSteps; ai++) {
+      const theta = (ai / arcSteps) * Math.PI;
+      const x = Math.cos(theta) * rx;
+      const y = Math.sin(theta) * ry;
+      ring.push(new THREE.Vector3(x, y, z));
+    }
+    rings.push(ring);
+  }
+
+  const ringLen = rings[0].length;
+  const positions: number[] = [];
+  const pushTri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => {
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+  };
+
+  for (let zi = 0; zi < zSteps; zi++) {
+    const rA = rings[zi];
+    const rB = rings[zi + 1];
+    for (let ai = 0; ai < ringLen - 1; ai++) {
+      pushTri(rA[ai], rB[ai], rA[ai + 1]);
+      pushTri(rA[ai + 1], rB[ai], rB[ai + 1]);
+    }
+    // Flat bottom sill closure
+    pushTri(rA[ringLen - 1], rB[ringLen - 1], rA[0]);
+    pushTri(rA[0], rB[ringLen - 1], rB[0]);
+  }
+
+  // Front & rear caps
+  const rearC = new THREE.Vector3(0, 0.004, -l * 0.5);
+  const frontC = new THREE.Vector3(0, 0.004, l * 0.5);
+  for (let ai = 0; ai < ringLen - 1; ai++) {
+    pushTri(rearC, rings[0][ai], rings[0][ai + 1]);
+    pushTri(frontC, rings[zSteps][ai + 1], rings[zSteps][ai]);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  return ensureOutwardWinding(geo);
+}
+
+/**
+ * Supersonic side air intake duct with swept splitter lip (+Z) and recessed internal throat.
+ */
+export function createJetIntakeGeometry(
+  width = 0.19,
+  height = 0.2,
+  depth = 0.72,
+  segments = 20
+): THREE.BufferGeometry {
+  const w = Math.max(0.06, width);
+  const h = Math.max(0.06, height);
+  const d = Math.max(0.18, depth);
+  const wall = Math.min(w, h) * 0.16;
+
+  // Build swept outer intake nacelle + recessed inner duct using rounded D-rings
+  const buildRectRing = (cx: number, cy: number, cz: number, rw: number, rh: number, slantTopZ = 0) => {
+    const hw = rw * 0.5;
+    const hh = rh * 0.5;
+    const bevel = Math.min(hw, hh) * 0.28;
+    const pts: Array<[number, number, number]> = [
+      [-hw + bevel, -hh, 0],
+      [hw - bevel, -hh, 0],
+      [hw, -hh + bevel, 0],
+      [hw, hh - bevel, slantTopZ * 0.6],
+      [hw - bevel, hh, slantTopZ],
+      [-hw + bevel, hh, slantTopZ],
+      [-hw, hh - bevel, slantTopZ * 0.6],
+      [-hw, -hh + bevel, 0],
+    ];
+    return pts.map(([x, y, dz]) => new THREE.Vector3(cx + x, cy + y, cz + dz));
+  };
+
+  // Rings ordered continuously from recessed front throat -> front lip -> outer rear taper -> rear cap
+  const ringThroatBack = buildRectRing(0, 0, d * 0.16, w - wall * 2.2, h - wall * 2.2, d * 0.03);
+  const ringLipInner = buildRectRing(0, 0, d * 0.5, w - wall * 1.4, h - wall * 1.4, d * 0.06);
+  const ringLipOuter = buildRectRing(0, 0, d * 0.5, w, h, d * 0.075);
+  const ringMidOuter = buildRectRing(0, 0, d * 0.08, w * 1.04, h * 1.02, 0);
+  const ringRearOuter = buildRectRing(0, 0, -d * 0.5, w * 0.82, h * 0.84, 0);
+
+  const sequence = [ringThroatBack, ringLipInner, ringLipOuter, ringMidOuter, ringRearOuter];
+  const n = ringThroatBack.length;
+  const positions: number[] = [];
+  const pushTri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => {
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+  };
+
+  for (let sIdx = 0; sIdx < sequence.length - 1; sIdx++) {
+    const rA = sequence[sIdx];
+    const rB = sequence[sIdx + 1];
+    for (let j = 0; j < n; j++) {
+      const jn = (j + 1) % n;
+      pushTri(rA[j], rB[j], rA[jn]);
+      pushTri(rA[jn], rB[j], rB[jn]);
+    }
+  }
+
+  // Cap inner recessed throat & aft fuselage join
+  const throatCenter = new THREE.Vector3(0, 0, d * 0.16);
+  const rearCenter = new THREE.Vector3(0, 0, -d * 0.5);
+  for (let j = 0; j < n; j++) {
+    const jn = (j + 1) % n;
+    pushTri(throatCenter, ringThroatBack[jn], ringThroatBack[j]);
+    pushTri(rearCenter, ringRearOuter[j], ringRearOuter[jn]);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  void segments;
+  return ensureOutwardWinding(geo);
+}
+
+/**
+ * Multi-petal convergent-divergent afterburner nozzle aligned along Z (-Z exhaust exit).
+ */
+export function createAfterburnerNozzleGeometry(
+  radiusOuter = 0.13,
+  radiusExit = 0.1,
+  length = 0.24,
+  petalCount = 14,
+  segments = 28
+): THREE.BufferGeometry {
+  const rOut = Math.max(0.03, radiusOuter);
+  const rExit = Math.max(0.02, radiusExit);
+  const len = Math.max(0.06, length);
+  const petals = Math.max(8, Math.min(24, Math.round(petalCount)));
+  const radialSegs = Math.max(24, Math.min(48, Math.max(segments, petals * 2)));
+
+  // Continuous closed profile revolved with subtle petal fluting
+  const zStations: Array<{ z: number; r: number; flute: number }> = [
+    { z: len * 0.5, r: rOut * 0.96, flute: 0 },
+    { z: len * 0.25, r: rOut, flute: 0.002 },
+    { z: 0, r: rOut * 0.97, flute: 0.006 },
+    { z: -len * 0.5, r: rExit, flute: 0.008 },
+    { z: -len * 0.5, r: rExit * 0.84, flute: 0.004 },
+    { z: -len * 0.15, r: rExit * 0.72, flute: 0 },
+    { z: len * 0.3, r: rOut * 0.68, flute: 0 },
+  ];
+
+  const rings: THREE.Vector3[][] = zStations.map((st) => {
+    const ring: THREE.Vector3[] = [];
+    for (let i = 0; i < radialSegs; i++) {
+      const th = (i / radialSegs) * Math.PI * 2;
+      const r = Math.max(0.01, st.r + Math.cos(th * petals) * st.flute);
+      ring.push(new THREE.Vector3(Math.cos(th) * r, Math.sin(th) * r, st.z));
+    }
+    return ring;
+  });
+
+  const positions: number[] = [];
+  const pushTri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => {
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+  };
+
+  for (let sIdx = 0; sIdx < rings.length - 1; sIdx++) {
+    const rA = rings[sIdx];
+    const rB = rings[sIdx + 1];
+    for (let i = 0; i < radialSegs; i++) {
+      const inx = (i + 1) % radialSegs;
+      pushTri(rA[i], rB[i], rA[inx]);
+      pushTri(rA[inx], rB[i], rB[inx]);
+    }
+  }
+
+  // Cap front & inner flameholder end
+  const frontC = new THREE.Vector3(0, 0, len * 0.5);
+  const innerC = new THREE.Vector3(0, 0, len * 0.3);
+  const rFirst = rings[0];
+  const rLast = rings[rings.length - 1];
+  for (let i = 0; i < radialSegs; i++) {
+    const inx = (i + 1) % radialSegs;
+    pushTri(frontC, rFirst[i], rFirst[inx]);
+    pushTri(innerC, rLast[inx], rLast[i]);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  return ensureOutwardWinding(geo);
+}
+
 /**
  * Builds an actual Three.js BufferGeometry from any ProceduralComponentSpec.
  */
@@ -1486,6 +1827,45 @@ export function buildGeometryForComponent(comp: ProceduralComponentSpec): THREE.
         d.height ?? 1.15,
         d.depth ?? 1.35,
         d.bevel ?? 0.065
+      );
+      break;
+    }
+    case "swept_wing": {
+      const span = Math.max(0.18, d.width ?? 1.15);
+      const rootChord = Math.max(0.1, d.depth ?? 1.05);
+      const tipChord = Math.max(0.05, d.innerRadius ?? rootChord * 0.28);
+      const thick = Math.max(0.015, d.height ?? 0.065);
+      const sweepZ = d.trackLength ?? rootChord * 0.62;
+      const dihedralY = d.dishDepth ?? 0.025;
+      const sideSign: 1 | -1 = d.pitchSign === -1 ? -1 : 1;
+      geo = createSweptWingGeometry(span, rootChord, tipChord, thick, sweepZ, dihedralY, sideSign, segs);
+      break;
+    }
+    case "canopy_bubble": {
+      geo = createCanopyBubbleGeometry(
+        d.width ?? 0.24,
+        d.height ?? 0.16,
+        d.depth ?? 0.68,
+        segs
+      );
+      break;
+    }
+    case "jet_intake": {
+      geo = createJetIntakeGeometry(
+        d.width ?? 0.19,
+        d.height ?? 0.2,
+        d.depth ?? 0.72,
+        segs
+      );
+      break;
+    }
+    case "afterburner_nozzle": {
+      geo = createAfterburnerNozzleGeometry(
+        d.radiusTop ?? d.radius ?? 0.13,
+        d.radiusBottom ?? d.innerRadius ?? 0.1,
+        d.height ?? d.depth ?? 0.24,
+        d.teeth ?? 14,
+        segs
       );
       break;
     }

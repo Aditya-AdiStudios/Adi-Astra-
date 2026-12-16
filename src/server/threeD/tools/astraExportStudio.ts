@@ -169,6 +169,7 @@ function buildGltf2Document(
       if (texBuf.metallicRoughnessPng && texBuf.metallicRoughnessPng.length > 0) {
         const mrTexIdx = addPngTexture(texBuf.metallicRoughnessPng, `${gltfMat.name}_metallicRoughness`);
         pbr.metallicRoughnessTexture = { index: mrTexIdx };
+        gltfMat.occlusionTexture = { index: mrTexIdx, strength: 0.65 };
         pbr.roughnessFactor = 1.0;
         pbr.metallicFactor = 1.0;
       }

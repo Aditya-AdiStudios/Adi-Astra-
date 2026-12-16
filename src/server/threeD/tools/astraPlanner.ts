@@ -25,10 +25,10 @@ import type {
 import type { Gemini3DReferenceImageInput } from "../gemini3DOrchestrator.js";
 
 const PLANNER_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3-flash-preview",
   "gemini-3.1-flash-lite",
-  "gemini-3.8-flash",
   "gemini-4-hydrogen",
-  "gemini-3.5-flash",
 ];
 
 function isGemini4Model(modelName: string): boolean {
@@ -37,10 +37,10 @@ function isGemini4Model(modelName: string): boolean {
 
 function buildPlannerThinkingOrTemp(modelName: string, temperature: number) {
   if (isGemini4Model(modelName)) {
-    return { thinkingConfig: { thinkingLevel: ThinkingLevel.XHIGH } };
+    return { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } };
   }
   if (modelName === "gemini-3.1-flash-lite") {
-    return { thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH }, temperature };
+    return { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }, temperature };
   }
   return { temperature };
 }
@@ -140,7 +140,7 @@ const BLUEPRINT_RESPONSE_SCHEMA = {
           geometryType: {
             type: Type.STRING,
             description:
-              "One of: box, beveled_panel, cylinder, hollow_cylinder, cone, sphere, capsule, torus, ring, lathe, extrude, tube, loft, airfoil_blade, gimbal_yoke, aerodynamic_arm, gear, thread, subdivided_hull, boolean_cut, treaded_tire, wheel_rim, hydraulic_cylinder, tracked_tread, cab_frame",
+              "One of: box, beveled_panel, cylinder, hollow_cylinder, cone, sphere, capsule, torus, ring, lathe, extrude, tube, loft, airfoil_blade, gimbal_yoke, aerodynamic_arm, gear, thread, subdivided_hull, boolean_cut, treaded_tire, wheel_rim, hydraulic_cylinder, tracked_tread, cab_frame, swept_wing, canopy_bubble, jet_intake, afterburner_nozzle",
           },
           materialId: { type: Type.STRING },
           posX: { type: Type.NUMBER },
@@ -300,6 +300,10 @@ const VALID_GEOM_TYPES = new Set<ProceduralGeometryType>([
   "hydraulic_cylinder",
   "tracked_tread",
   "cab_frame",
+  "swept_wing",
+  "canopy_bubble",
+  "jet_intake",
+  "afterburner_nozzle",
 ]);
 
 const VALID_PATTERNS = new Set<ProceduralTexturePattern>([
@@ -570,8 +574,10 @@ Routing & Quality Policy:
   });
 
   let lastRoutingError = "";
+  const tRouteStart = Date.now();
   for (const modelName of PLANNER_MODELS) {
     if (isModelExhausted(modelName)) continue;
+    if (Date.now() - tRouteStart > 16000) break;
     try {
       const response: any = await Promise.race([
         ai.models.generateContent({
@@ -584,7 +590,7 @@ Routing & Quality Policy:
           },
         }),
         new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Planner routing timeout (${modelName})`)), isGemini4Model(modelName) ? 30000 : 18000)
+          setTimeout(() => reject(new Error(`Planner routing timeout (${modelName})`)), 12000)
         ),
       ]);
 
@@ -874,6 +880,15 @@ export async function generateComponentBlueprintWithGemini(options: {
   preferredPipeline: AstraPipelineMethod;
   spec?: Gemini3DSpec | null;
   images?: Gemini3DReferenceImageInput[];
+  abortSignal?: AbortSignal;
+  onLog?: (
+    stage: string,
+    tool: string,
+    status: "started" | "completed" | "info" | "repaired" | "failed",
+    message: string,
+    provider?: string,
+    error?: string
+  ) => void;
 }): Promise<{ blueprint: ProceduralAssemblyBlueprint; plannerModel: string }> {
   const ai = getAI();
   const minComponents = options.quality === "ultra" ? 12 : options.quality === "high" ? 10 : 8;
@@ -933,9 +948,28 @@ Target quality tier: ${options.quality} (include at least ${minComponents} prope
 ${specHint}`,
   });
 
+  const hasVerifiedTemplate = objectCategory !== "generic_prop";
+  const maxPlannerWaitMs = hasVerifiedTemplate ? 18000 : 30000;
+  const perModelTimeoutMs = 15000;
+  const tStart = Date.now();
   let lastError: any = null;
+
   for (const modelName of PLANNER_MODELS) {
+    if (options.abortSignal?.aborted) {
+      throw new Error("3D job cancelled");
+    }
     if (isModelExhausted(modelName)) continue;
+    if (Date.now() - tStart >= maxPlannerWaitMs) break;
+
+    options.onLog?.(
+      "blueprint",
+      "astra_3d_planner",
+      "info",
+      `Requesting structural 3D blueprint from ${modelName}...`,
+      modelName
+    );
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       const response: any = await Promise.race([
         ai.models.generateContent({
@@ -948,10 +982,21 @@ ${specHint}`,
             responseSchema: BLUEPRINT_RESPONSE_SCHEMA,
           },
         }),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Blueprint generation timeout (${modelName})`)), isGemini4Model(modelName) ? 40000 : 35000)
-        ),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Blueprint generation timeout (${modelName})`)),
+            perModelTimeoutMs
+          );
+          if (options.abortSignal) {
+            options.abortSignal.addEventListener(
+              "abort",
+              () => reject(new Error("3D job cancelled")),
+              { once: true }
+            );
+          }
+        }),
       ]);
+      if (timer) clearTimeout(timer);
 
       const rawText = typeof response?.text === "string" ? response.text.trim() : "";
       if (!rawText) continue;
@@ -967,8 +1012,19 @@ ${specHint}`,
         return { blueprint, plannerModel: modelName };
       }
     } catch (err: any) {
+      if (timer) clearTimeout(timer);
+      if (options.abortSignal?.aborted || /cancelled/i.test(String(err?.message || ""))) {
+        throw err;
+      }
       lastError = err;
       markModelCooldownFromError(modelName, err);
+      options.onLog?.(
+        "blueprint",
+        "astra_3d_planner",
+        "info",
+        `${modelName} unavailable/slow (${String(err?.message || "timeout").slice(0, 80)}); switching fallback...`,
+        modelName
+      );
     }
   }
 
@@ -979,7 +1035,14 @@ ${specHint}`,
     preferredPipeline: options.preferredPipeline,
   });
   if (templateFallback) {
-    console.warn(`[Astra 3D Planner] Using verified ${objectCategory} template due to Gemini unavailability.`);
+    console.warn(`[Astra 3D Planner] Using verified ${objectCategory} template due to Gemini latency/unavailability.`);
+    options.onLog?.(
+      "blueprint",
+      "astra_3d_planner",
+      "info",
+      `Engaged verified ${templateDef.displayName} aerospace/CAD blueprint template.`,
+      "verified-domain-template"
+    );
     return { blueprint: templateFallback, plannerModel: "verified-domain-template" };
   }
 
@@ -1053,8 +1116,10 @@ Available materialIds: ${materialList}
 
 Provide targeted corrections (deltaPosX/Y/Z, scaleMultiplier) to close gaps, fix wrong proportions/orientation, and add any missing structural or accent components.`;
 
+  const tCorrStart = Date.now();
   for (const modelName of PLANNER_MODELS) {
     if (isModelExhausted(modelName)) continue;
+    if (Date.now() - tCorrStart > 18000) break;
     try {
       const response: any = await Promise.race([
         ai.models.generateContent({
@@ -1069,7 +1134,7 @@ Provide targeted corrections (deltaPosX/Y/Z, scaleMultiplier) to close gaps, fix
           },
         }),
         new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Correction planner timeout (${modelName})`)), isGemini4Model(modelName) ? 30000 : 20000)
+          setTimeout(() => reject(new Error(`Correction planner timeout (${modelName})`)), 14000)
         ),
       ]);
 

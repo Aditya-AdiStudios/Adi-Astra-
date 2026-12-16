@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { getPublicReleasePayload, type PublicReleasePayload } from "../../shared/releaseInfo.js";
 import { hasGeminiApiKey } from "../core/aiClients.js";
 import {
   ensureFirebaseAdminInitialized,
@@ -49,6 +50,7 @@ export interface BackendHealthSummary {
   geminiConfigured: boolean;
   timestamp: string;
   uptimeSec: number;
+  release: PublicReleasePayload;
   runtime: {
     platform: "vercel" | "render" | "node";
     nodeEnv: string;
@@ -401,15 +403,22 @@ export async function runFullHealthCheck(): Promise<BackendHealthSummary> {
       ? "render"
       : "node";
 
+  const nodeEnv = process.env.NODE_ENV || "development";
+  const releaseEnvironment: "production" | "development" =
+    nodeEnv === "production" || Boolean(process.env.VERCEL === "1" || process.env.VERCEL_ENV === "production")
+      ? "production"
+      : "development";
+
   return {
     status,
     ok: allOk,
     geminiConfigured: hasGeminiApiKey(),
     timestamp: new Date().toISOString(),
     uptimeSec: Math.round(process.uptime()),
+    release: getPublicReleasePayload(releaseEnvironment),
     runtime: {
       platform,
-      nodeEnv: process.env.NODE_ENV || "development",
+      nodeEnv,
       ...(process.env.VERCEL_REGION ? { region: process.env.VERCEL_REGION } : {}),
     },
     checks: {

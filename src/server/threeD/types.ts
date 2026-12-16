@@ -110,7 +110,11 @@ export type ProceduralGeometryType =
   | "wheel_rim"
   | "hydraulic_cylinder"
   | "tracked_tread"
-  | "cab_frame";
+  | "cab_frame"
+  | "swept_wing"
+  | "canopy_bubble"
+  | "jet_intake"
+  | "afterburner_nozzle";
 
 export type ProceduralSymmetryMode =
   | "none"
@@ -401,10 +405,61 @@ export type ThreeDJobStatus =
   | "queued"
   | "analyzing"
   | "generating"
+  | "repairing"
+  | "texturing"
   | "validating"
   | "uploading"
   | "completed"
-  | "failed";
+  | "failed"
+  | "cancelled"
+  | "timed_out";
+
+export type ThreeDProgressStageId =
+  | "prompt_analysis"
+  | "routing"
+  | "blueprint"
+  | "clay_base"
+  | "clay_assembly"
+  | "validation_repair"
+  | "pbr_texturing"
+  | "final_export";
+
+export type ThreeDProgressivePreviewStage =
+  | "clay_base"
+  | "clay_assembly"
+  | "clay_refined"
+  | "pbr_materials"
+  | "final_export";
+
+export interface ThreeDStageState {
+  id: ThreeDProgressStageId;
+  label: string;
+  tool: string;
+  provider?: string;
+  status: "waiting" | "running" | "completed" | "failed" | "cancelled" | "skipped";
+  detail?: string;
+  startedAt?: number;
+  completedAt?: number;
+}
+
+export interface ThreeDExecutionLogItem {
+  id: string;
+  timestamp: number;
+  stage: string;
+  tool: string;
+  provider: string;
+  status: "started" | "completed" | "failed" | "cancelled" | "repaired" | "info";
+  message: string;
+  error?: string;
+}
+
+export interface ThreeDPreviewStageRef {
+  stage: ThreeDProgressivePreviewStage;
+  label: string;
+  url: string;
+  createdAt: number;
+  byteLength: number;
+}
 
 export interface ThreeDJobState {
   jobId: string;
@@ -412,7 +467,13 @@ export interface ThreeDJobState {
   engineId: string;
   status: ThreeDJobStatus;
   progress: number;
+  indeterminateProgress?: boolean;
   statusMessage: string;
+  currentTool?: string;
+  currentProvider?: string;
+  stages?: ThreeDStageState[];
+  executionLogs?: ThreeDExecutionLogItem[];
+  previews?: ThreeDPreviewStageRef[];
   providerRequested: ThreeDProviderId;
   providerUsed: "fal" | "tripo" | "astra-procedural" | "astra-blender";
   modelId: string;
@@ -443,6 +504,8 @@ export interface ThreeDJobState {
   error?: string;
   createdAt: number;
   updatedAt: number;
+  cancelledAt?: number;
+  timedOutAt?: number;
 }
 
 export interface ThreeDModeSupportInfo {

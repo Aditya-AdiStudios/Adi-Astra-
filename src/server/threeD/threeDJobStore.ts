@@ -4,9 +4,8 @@ import path from "path";
 import { getPersistentDataDir, getSupabaseAdminClient, kvGet, kvListByPrefix, kvSet, withStoreMutex } from "../storage/persistentStore.js";
 import { getThreeDSigningSecret } from "./threeDStorage.js";
 import { ADI_ASTRA_3D_ENGINE_IDENTITY, type ThreeDJobState } from "./types.js";
+import { THREE_D_DEDUP_WINDOW_MS as DEDUP_WINDOW_MS, THREE_D_JOB_TTL_MS as JOB_TTL_MS } from "../config/limits.js";
 
-const JOB_TTL_MS = 60 * 60 * 1000;
-const DEDUP_WINDOW_MS = 12 * 1000;
 const LOCAL_JOBS_FILENAME = "jobs_index.json";
 
 const inMemoryJobs = new Map<string, ThreeDJobState>();
@@ -49,9 +48,13 @@ async function writeLocalJobsIndex(items: ThreeDJobState[]): Promise<void> {
 }
 
 function toCompactPersistedJob(job: ThreeDJobState): ThreeDJobState {
-  // Keep job record self-contained without duplicating bulky blender scripts unnecessarily
+  // Keep persisted job record self-contained without duplicating bulky blender scripts or excessive logs
   const { blenderScript: _omitScript, ...rest } = job;
-  return rest;
+  return {
+    ...rest,
+    executionLogs: Array.isArray(rest.executionLogs) ? rest.executionLogs.slice(-45) : undefined,
+    previews: Array.isArray(rest.previews) ? rest.previews.slice(-6) : undefined,
+  };
 }
 
 export async function saveThreeDJob(job: ThreeDJobState): Promise<void> {
@@ -176,7 +179,12 @@ export async function getRecentDeduplicatedJob(
   const entry = recentDeduplication.get(dedupKey);
   if (!entry) return null;
   const existingJob = await getThreeDJob(entry.jobId);
-  if (existingJob && existingJob.status !== "failed") {
+  if (
+    existingJob &&
+    existingJob.status !== "failed" &&
+    existingJob.status !== "cancelled" &&
+    existingJob.status !== "timed_out"
+  ) {
     return { job: existingJob, jobToken: entry.jobToken };
   }
   return null;

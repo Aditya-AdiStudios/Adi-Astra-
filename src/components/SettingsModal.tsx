@@ -42,6 +42,7 @@ import { motion, AnimatePresence } from "motion/react";
 import { apiFetch } from "../config/api";
 import { puterProvider } from "../providers/puterProvider";
 import { AdiLogo } from "./AdiLogo";
+import { RELEASE_METADATA, RELEASE_CHANGELOG, type ReleaseChangelogEntry } from "../shared/releaseInfo";
 import {
   AUTO_LANGUAGE,
   ENGLISH_LANGUAGE,
@@ -834,6 +835,8 @@ export default function SettingsModal({
 }: SettingsModalProps) {
   const [expandedSection, setExpandedSection] = useState<string | null>(null);
   const [showNextGenInfo, setShowNextGenInfo] = useState(false);
+  const [showAboutTechnicalInfo, setShowAboutTechnicalInfo] = useState(false);
+  const [showAboutReleaseHistory, setShowAboutReleaseHistory] = useState(false);
   const [langSearch, setLangSearch] = useState("");
   const [inIndianSubmenu, setInIndianSubmenu] = useState(false);
   const [indianLangSearch, setIndianLangSearch] = useState("");
@@ -2242,10 +2245,10 @@ export default function SettingsModal({
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <h4 className="font-bold text-base text-premium-text">Adi AI</h4>
-                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-premium-blue/15 text-premium-blue border border-premium-blue/30">v1.1.5</span>
+                          <h4 className="font-bold text-base text-premium-text">{RELEASE_METADATA.appName}</h4>
+                          <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-premium-blue/15 text-premium-blue border border-premium-blue/30">v{RELEASE_METADATA.version}</span>
                         </div>
-                        <p className="text-xs text-premium-blue font-medium">Advanced Digital Intelligence, powered by Artificial Intelligence</p>
+                        <p className="text-xs text-premium-blue font-medium">Advanced Digital Intelligence by {RELEASE_METADATA.publisher}</p>
                       </div>
                     </div>
                     <p className="leading-relaxed">
@@ -2268,13 +2271,110 @@ export default function SettingsModal({
                           className="w-12 h-12 object-cover rounded-lg shadow-md border border-premium-border/50 flex-shrink-0" 
                         />
                         <div>
-                          <p className="text-sm font-semibold text-premium-blue">Adi Studios</p>
-                          <p className="text-xs text-premium-text-dim">Advanced Digital Innovation Studios</p>
+                          <p className="text-sm font-semibold text-premium-blue">{RELEASE_METADATA.publisher}</p>
+                          <p className="text-xs text-premium-text-dim">{RELEASE_METADATA.company} • Advanced Digital Innovation Studios</p>
                           <p className="text-[11px] font-medium text-pink-400">Imagine • Innovate • Inspire</p>
                         </div>
                       </div>
                       <p className="text-[11px] text-premium-text-dim">Contact: adistudios.ai.1010@gmail.com</p>
                     </div>
+
+                    {/* Collapsible Technical Information (hidden by default) */}
+                    <div className="rounded-xl border border-premium-border/50 bg-premium-background/40 overflow-hidden">
+                      <button
+                        type="button"
+                        aria-expanded={showAboutTechnicalInfo}
+                        onClick={() => setShowAboutTechnicalInfo((prev) => !prev)}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-premium-text hover:bg-premium-border/30 transition-colors cursor-pointer"
+                      >
+                        <span>Technical Information</span>
+                        <ChevronDown className={`w-4 h-4 transition-transform ${showAboutTechnicalInfo ? 'rotate-180' : ''}`} />
+                      </button>
+                      {showAboutTechnicalInfo && (
+                        <div className="px-3.5 pb-3 pt-2 border-t border-premium-border/40 space-y-1.5 text-xs">
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-premium-text-dim">Application Version</span>
+                            <span className="font-mono text-premium-text">{RELEASE_METADATA.version}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-premium-text-dim">Full Version</span>
+                            <span className="font-mono text-premium-text">{RELEASE_METADATA.fullVersion}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-premium-text-dim">Build Number</span>
+                            <span className="font-mono text-premium-text">{RELEASE_METADATA.buildNumber}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-premium-text-dim">Release ID</span>
+                            <span className="font-mono text-[11px] text-premium-text truncate">{RELEASE_METADATA.releaseId}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-premium-text-dim">Release Channel</span>
+                            <span className="text-premium-text">{RELEASE_METADATA.releaseChannel}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-premium-text-dim">Release Date</span>
+                            <span className="font-mono text-premium-text">{RELEASE_METADATA.releaseDate}</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Collapsible Release History & Changelog */}
+                    <div className="rounded-xl border border-premium-border/50 bg-premium-background/40 overflow-hidden">
+                      <button
+                        type="button"
+                        aria-expanded={showAboutReleaseHistory}
+                        onClick={() => setShowAboutReleaseHistory((prev) => !prev)}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-premium-text hover:bg-premium-border/30 transition-colors cursor-pointer"
+                      >
+                        <span>Release History &amp; Changelog</span>
+                        <ChevronDown className={`w-4 h-4 transition-transform ${showAboutReleaseHistory ? 'rotate-180' : ''}`} />
+                      </button>
+                      {showAboutReleaseHistory && (
+                        <div className="px-3.5 pb-3 pt-2 border-t border-premium-border/40 divide-y divide-premium-border/40 text-xs">
+                          {RELEASE_CHANGELOG.map((entry: ReleaseChangelogEntry) => {
+                            const cat = entry.categories;
+                            const categoryRows = [
+                              { title: 'New features', items: cat?.features },
+                              { title: 'Improvements', items: cat?.improvements },
+                              { title: 'Bug fixes', items: cat?.bugFixes },
+                              { title: 'Security updates', items: cat?.securityUpdates },
+                              { title: 'Performance improvements', items: cat?.performanceImprovements },
+                            ].filter((group) => group.items && group.items.length > 0);
+
+                            return (
+                              <div key={entry.version} className="py-1.5 first:pt-0 last:pb-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div>
+                                    <span className={`font-mono font-semibold ${entry.isCurrent ? 'text-premium-blue' : 'text-premium-text'}`}>v{entry.version}</span>
+                                    <span className="text-premium-text-dim"> — {entry.label}</span>
+                                  </div>
+                                  {entry.releaseDate && (
+                                    <span className="font-mono text-[11px] text-premium-text-dim">{entry.releaseDate}</span>
+                                  )}
+                                </div>
+                                {categoryRows.length > 0 && (
+                                  <div className="mt-1.5 pl-2.5 border-l border-premium-border/50 space-y-1">
+                                    {categoryRows.map((group) => (
+                                      <div key={group.title}>
+                                        <p className="text-[11px] font-semibold text-premium-text">{group.title}</p>
+                                        <ul className="space-y-0.5 text-[11px] text-premium-text-dim">
+                                          {group.items!.map((item, idx) => (
+                                            <li key={idx}>• {item}</li>
+                                          ))}
+                                        </ul>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
                     <a href="#" onClick={(e) => { e.preventDefault(); setShowNextGenInfo(true); }} className="text-premium-blue hover:underline text-xs mt-1">learn more about next Generations</a>
                   </div>
                 )}

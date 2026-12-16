@@ -20,6 +20,7 @@ import {
   markSearchQuotaExhausted,
   performLiveWebSearch,
 } from "../core/webSearch.js";
+import { MODEL_NOT_FOUND_COOLDOWN_MS } from "../config/limits.js";
 
 export function createGeminiRoutes(): Router {
   const router = Router();
@@ -318,7 +319,7 @@ export function createGeminiRoutes(): Router {
             } else if (isAuth) {
               markModelExhausted(m, 300000, keyEntry.tag);
             } else if (isNotFound) {
-              for (const k of keyPool) markModelExhausted(m, 600000, k.tag);
+              for (const k of keyPool) markModelExhausted(m, MODEL_NOT_FOUND_COOLDOWN_MS, k.tag);
             } else if (isTimeout) {
               markModelExhausted(
                 m,
@@ -834,7 +835,7 @@ export function createGeminiRoutes(): Router {
                 markModelExhausted(m, verifiedCooldown, keyEntry.tag);
               }
             } else if (isNotFoundErr) {
-              for (const k of keyPool) markModelExhausted(m, 600000, k.tag);
+              for (const k of keyPool) markModelExhausted(m, MODEL_NOT_FOUND_COOLDOWN_MS, k.tag);
             } else if (isAuthErr) {
               markModelExhausted(m, 300000, keyEntry.tag);
             } else if (isTimeoutErr) {
