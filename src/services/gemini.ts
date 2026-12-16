@@ -1967,6 +1967,36 @@ export async function chatWithAdi(
     }
   }
 
+  const isAskingAboutUniversalIntelligence =
+    targetUserMessageText.includes("universal intelligence") ||
+    targetUserMessageText.includes("ui logo") ||
+    targetUserMessageText.includes("parent company") ||
+    ((targetUserMessageText.includes("company") || targetUserMessageText.includes("universal")) &&
+      (targetUserMessageText.includes("logo") ||
+        targetUserMessageText.includes("image") ||
+        targetUserMessageText.includes("look") ||
+        targetUserMessageText.includes("picture") ||
+        targetUserMessageText.includes("photo") ||
+        targetUserMessageText.includes("emblem") ||
+        targetUserMessageText.includes("tagline") ||
+        targetUserMessageText.includes("wallpaper")));
+
+  if (isAskingAboutUniversalIntelligence) {
+    try {
+      const { getMediaBase64ForGemini } = await import("./mediaStorage");
+      const uiLogoData = await getMediaBase64ForGemini("/UI logo.png");
+      if (uiLogoData) {
+        resolvedAttachmentsMap.set("__universal_intelligence_logo__", {
+          mimeType: uiLogoData.mimeType || "image/png",
+          data: uiLogoData.data,
+          fileName: "UI logo.png",
+        });
+      }
+    } catch (e) {
+      console.warn("[Universal Intelligence Logo Vision] Could not load UI logo image:", e);
+    }
+  }
+
   const lastMsgObj = normalizedMessages[normalizedMessages.length - 1];
   const userCreationMode = lastMsgObj?.creationMode;
   const isCanvasMode = userCreationMode === "canvas" || lastUserMsgLower.includes("[canvas app creation request]");
@@ -2296,6 +2326,15 @@ export async function chatWithAdi(
           imageParts.push({
             type: "image_url",
             image_url: { url: `data:${logoEntry.mimeType};base64,${logoEntry.data}` }
+          });
+        }
+
+        if (isTargetUserMsg && resolvedAttachmentsMap.has("__universal_intelligence_logo__")) {
+          const uiLogoEntry = resolvedAttachmentsMap.get("__universal_intelligence_logo__")!;
+          hasVisionAttachmentsForPuter = true;
+          imageParts.push({
+            type: "image_url",
+            image_url: { url: `data:${uiLogoEntry.mimeType};base64,${uiLogoEntry.data}` }
           });
         }
 
@@ -2947,6 +2986,16 @@ export async function chatWithAdi(
         inlineData: {
           mimeType: logoData.mimeType,
           data: logoData.data,
+        },
+      });
+    }
+
+    if (isTargetUserMsg && resolvedAttachmentsMap.has("__universal_intelligence_logo__")) {
+      const uiLogoData = resolvedAttachmentsMap.get("__universal_intelligence_logo__")!;
+      msgParts.push({
+        inlineData: {
+          mimeType: uiLogoData.mimeType,
+          data: uiLogoData.data,
         },
       });
     }
@@ -3728,6 +3777,44 @@ export async function chatWithAdi(
               continue;
             }
 
+            const isRequestingUniversalIntelligenceLogo =
+              !isEditing && (
+                promptLower.includes("universal intelligence logo") ||
+                promptLower.includes("universal intelligence image") ||
+                promptLower.includes("universal intelligence emblem") ||
+                promptLower.includes("logo of universal intelligence") ||
+                promptLower.includes("image of universal intelligence") ||
+                promptLower.includes("picture of universal intelligence") ||
+                promptLower.includes("show universal intelligence") ||
+                promptLower.includes("parent company logo") ||
+                promptLower.includes("ui logo.png") ||
+                ((promptLower.includes("universal intelligence") || promptLower.includes("your company") || promptLower.includes("parent company")) &&
+                  (promptLower.includes("logo") || promptLower.includes("image") || promptLower.includes("picture") || promptLower.includes("photo") || promptLower.includes("emblem") || promptLower.includes("wallpaper") || promptLower.includes("icon")))
+              );
+
+            if (isRequestingUniversalIntelligenceLogo) {
+              const placeholder = `\n\n<adi-generating-image data-ratio="1:1" data-prompt="Universal Intelligence Official Logo"></adi-generating-image>\n\n`;
+              fullText += placeholder;
+
+              if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
+
+              imagePromises.push((async () => {
+                try {
+                  await new Promise(r => setTimeout(r, 1200));
+                  const enhancingPlaceholder = `\n\n<adi-generating-image data-ratio="1:1" data-prompt="Universal Intelligence Official Logo" data-enhancing="true"></adi-generating-image>\n\n`;
+                  fullText = fullText.replace(placeholder, enhancingPlaceholder);
+                  if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
+
+                  await new Promise(r => setTimeout(r, 1000));
+                  generatedImagesArr.push("/UI logo.png");
+                  fullText = fullText.replace(enhancingPlaceholder, "\n\n");
+                  if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
+                } catch (e) {}
+                return "";
+              })());
+              continue;
+            }
+
             if (
               !isEditing &&
               (isRequestingDeveloperImage ||
@@ -3841,6 +3928,8 @@ export async function chatWithAdi(
                 let promptForProvider = args.prompt || "";
                 if ((promptLower.includes("adi studios") || promptLower.includes("adi studio")) && !isRequestingAdiStudiosLogo) {
                   promptForProvider = `${promptForProvider}, featuring the official Adi Studios brand aesthetic: an iconic glowing futuristic capital letter 'A' with vivid neon cyan and azure blue blending into rich violet, magenta, and blazing orange-gold, a luminous 4-pointed radiant diamond star centerpiece, a 3D celestial orbital cosmic light ring, and bold 'ADI STUDIOS' with tagline 'IMAGINE • INNOVATE • INSPIRE' on an expansive deep space starry cosmic background`;
+                } else if (promptLower.includes("universal intelligence") && !isRequestingUniversalIntelligenceLogo) {
+                  promptForProvider = `${promptForProvider}, featuring the official Universal Intelligence brand aesthetic: a glowing futuristic blue-purple-magenta 3D ribbon 'UI' emblem cradling a glowing Earth globe, a golden-to-cyan orbital light ring with a golden star spark, bold 'UNIVERSAL INTELLIGENCE' lettering and tagline 'Intelligence Without Boundaries' above an illuminated Earth horizon on a deep black cosmic space background`;
                 }
 
                 const imageParams: ImageProviderParams = {
