@@ -201,6 +201,7 @@ const GeneratedImageCard = React.memo(({ src, onClick, renderActions, onRegenera
   const [isUpscaled, setIsUpscaled] = useState(false);
   const [showRevealAnim, setShowRevealAnim] = useState(!!originalImageForEdit);
   const [revealProgress, setRevealProgress] = useState(0); // 0 to 100
+  const [naturalDims, setNaturalDims] = useState<{ width: number; height: number } | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
 
   // Resolve media URL from IndexedDB cache or remote storage
@@ -208,6 +209,7 @@ const GeneratedImageCard = React.memo(({ src, onClick, renderActions, onRegenera
     let isMounted = true;
     if (src) {
       setResolvedSrc(src);
+      setNaturalDims(null);
       if (src.startsWith('blob:') || src.startsWith('data:')) {
         setIsLoading(false);
       } else {
@@ -229,6 +231,7 @@ const GeneratedImageCard = React.memo(({ src, onClick, renderActions, onRegenera
   useEffect(() => {
     if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
       setIsLoading(false);
+      setNaturalDims({ width: imgRef.current.naturalWidth, height: imgRef.current.naturalHeight });
     }
   }, [resolvedSrc]);
 
@@ -407,7 +410,13 @@ const GeneratedImageCard = React.memo(({ src, onClick, renderActions, onRegenera
               className={`w-full h-auto block transition-all duration-300 ${isLoading ? 'opacity-0' : 'opacity-100 hover:opacity-95'} ${isUpscaled ? 'contrast-125 saturate-110 brightness-105' : ''}`}
               src={resolvedSrc}
               alt="Generated"
-              onLoad={() => setIsLoading(false)}
+              onLoad={(e) => {
+                setIsLoading(false);
+                const el = e.currentTarget;
+                if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                  setNaturalDims({ width: el.naturalWidth, height: el.naturalHeight });
+                }
+              }}
               onError={() => {
                 if (resolvedSrc.startsWith("http") && !resolvedSrc.includes("/api/image/proxy")) {
                   // Fallback through server-side proxy
@@ -441,6 +450,11 @@ const GeneratedImageCard = React.memo(({ src, onClick, renderActions, onRegenera
           </>
         )}
       </div>
+      {!isLoading && !hasError && naturalDims && (
+        <div className="text-[11px] font-mono tabular-nums text-gray-500 dark:text-gray-400 px-0.5">
+          {naturalDims.width} × {naturalDims.height} px
+        </div>
+      )}
       {!isLoading && !hasError && renderActions && renderActions(handleUpscale)}
     </div>
   );
@@ -452,6 +466,7 @@ export const ImageZoomModal = ({ src, onClose, handleDownload, handleShare, show
   const [isDragging, setIsDragging] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [zoomNaturalDims, setZoomNaturalDims] = useState<{ width: number; height: number } | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
   const showToast = (msg: string) => {
@@ -644,8 +659,19 @@ export const ImageZoomModal = ({ src, onClose, handleDownload, handleShare, show
           alt="Fullscreen generated image"
           className="max-w-full max-h-[85vh] object-contain rounded-xl cursor-grab active:cursor-grabbing block"
           onMouseDown={handleMouseDown}
+          onLoad={(e) => {
+            const el = e.currentTarget;
+            if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+              setZoomNaturalDims({ width: el.naturalWidth, height: el.naturalHeight });
+            }
+          }}
           draggable={false}
         />
+        {zoomNaturalDims && (
+          <div className="absolute bottom-2.5 left-2.5 z-20 px-2 py-0.5 rounded bg-black/60 text-white text-[11px] font-mono tabular-nums pointer-events-none">
+            {zoomNaturalDims.width} × {zoomNaturalDims.height} px
+          </div>
+        )}
         {showWatermark && (
           <div className="absolute bottom-2.5 right-2.5 z-20 pointer-events-none select-none">
             <SparkWatermark className="w-6 h-6 md:w-7 md:h-7" />
@@ -692,7 +718,9 @@ const AdiGeneratingImage = (props: any) => {
   const modelId = props['data-model'] || '';
   
   if (!providerName && modelId) {
-      if (modelId === 'gemini-3.1-flash') providerName = "Gemini 3.1 Flux";
+      if (modelId === 'cloudflare-flux') providerName = "Cloudflare FLUX.1 Schnell";
+      else if (modelId === 'cloudflare-flux-2-klein-4b') providerName = "Cloudflare FLUX.2 Klein 4B";
+      else if (modelId === 'gemini-3.1-flash') providerName = "Gemini 3.1 Flux";
       else if (modelId === 'nano-banana-flash-lite') providerName = "Adi Nano Banana 2 Lite";
       else if (modelId === 'gemini-omini-flash') providerName = "Adi Omni Flux";
       else if (modelId === 'pollinations-3.5-nano') providerName = "Adi 3.5 Nano Flux";
@@ -722,7 +750,9 @@ const AdiGeneratingImage = (props: any) => {
   ];
 
   const creationSequence = [
-    "Create your image With Adi Flux 2.2...",
+    providerName === "Cloudflare FLUX"
+      ? "Generating your image with Cloudflare FLUX..."
+      : "Create your image With Adi Flux 2.2...",
     "Planning the composition…",
     "Visualizing the scene…",
     "Selecting the best details…",

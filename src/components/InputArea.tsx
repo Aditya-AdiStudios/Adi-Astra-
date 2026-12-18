@@ -967,6 +967,7 @@ Ensure high technical accuracy, natural readability, and clear formatting.`;
           setTimeout(() => textareaRef.current?.focus(), 80);
         }}
         onSelectQuiz={() => onOpenQuiz?.()}
+        onOpenImageStudio={() => window.dispatchEvent(new CustomEvent("adi-open-image-studio"))}
       />
 
       {/* Camera Photo Review & Edit Modal */}

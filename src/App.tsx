@@ -72,6 +72,7 @@ const GalleryModal = lazy(() => import("./components/GalleryModal").then((m) => 
 const QuizMasterModal = lazy(() => import("./components/QuizMasterModal").then((m) => ({ default: m.QuizMasterModal })));
 const AgentsAndToolsModal = lazy(() => import("./components/AgentsAndToolsModal").then((m) => ({ default: m.AgentsAndToolsModal })));
 const ThreeDStudioModal = lazy(() => import("./components/ThreeDStudioModal").then((m) => ({ default: m.ThreeDStudioModal })));
+const ImageStudioModal = lazy(() => import("./components/ImageStudioModal").then((m) => ({ default: m.ImageStudioModal })));
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -88,6 +89,11 @@ export default function App() {
   const [isQuizOpen, setIsQuizOpen] = useState(false);
   const [isThreeDStudioOpen, setIsThreeDStudioOpen] = useState(false);
   const [threeDStudioContext, setThreeDStudioContext] = useState<any>(null);
+  const [isImageStudioOpen, setIsImageStudioOpen] = useState(false);
+  const [imageStudioContext, setImageStudioContext] = useState<{
+    initialMode?: "generate" | "edit";
+    initialReferenceUrl?: string;
+  } | null>(null);
 
   useEffect(() => {
     const onOpenHub = () => setIsAgentsHubOpen(true);
@@ -95,8 +101,13 @@ export default function App() {
       setThreeDStudioContext(e?.detail || null);
       setIsThreeDStudioOpen(true);
     };
+    const onOpenImageStudio = (e: any) => {
+      setImageStudioContext(e?.detail || null);
+      setIsImageStudioOpen(true);
+    };
     window.addEventListener("adi-open-agents-hub", onOpenHub);
     window.addEventListener("adi-open-3d-studio", onOpenThreeDStudio);
+    window.addEventListener("adi-open-image-studio", onOpenImageStudio);
 
     try {
       const sp = new URLSearchParams(window.location.search);
@@ -108,6 +119,7 @@ export default function App() {
     return () => {
       window.removeEventListener("adi-open-agents-hub", onOpenHub);
       window.removeEventListener("adi-open-3d-studio", onOpenThreeDStudio);
+      window.removeEventListener("adi-open-image-studio", onOpenImageStudio);
     };
   }, []);
   const [plugins, setPlugins] = useState<PluginWithConnection[]>([]);
@@ -2731,6 +2743,10 @@ export default function App() {
               setThreeDStudioContext(null);
               setIsThreeDStudioOpen(true);
             }}
+            onOpenImageStudio={() => {
+              setImageStudioContext(null);
+              setIsImageStudioOpen(true);
+            }}
           />
         </div>
 
@@ -3730,6 +3746,10 @@ export default function App() {
               if (typeof localStorage !== "undefined") localStorage.setItem("adi_engine", newEngine);
             }}
             onOpenPlugins={() => setIsPluginsOpen(true)}
+            onOpenImageStudio={() => {
+              setImageStudioContext(null);
+              setIsImageStudioOpen(true);
+            }}
           />
         )}
 
@@ -3949,6 +3969,108 @@ export default function App() {
             }
             initialContext={threeDStudioContext}
             isDarkMode={isDarkMode}
+          />
+        )}
+
+        {isImageStudioOpen && (
+          <ImageStudioModal
+            isOpen={isImageStudioOpen}
+            onClose={() => setIsImageStudioOpen(false)}
+            isDarkMode={isDarkMode}
+            sessions={sessions}
+            selectedProvider={imageApiModel}
+            onSelectProvider={(providerId) => setImageApiModel(providerId)}
+            initialMode={imageStudioContext?.initialMode}
+            initialReferenceUrl={imageStudioContext?.initialReferenceUrl}
+            onSaveToHistory={async (imgResult, studioPrompt, modeLabel) => {
+              const { uploadMediaFile, dataUrlToBlob } = await import("./services/mediaStorage");
+              const { cacheGeneratedImage, saveSessionToIndexedDB } = await import("./services/indexedDBCache");
+
+              let storedUrl = imgResult.imageUrl;
+              try {
+                const cacheKey = `studio_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+                await cacheGeneratedImage(cacheKey, imgResult.imageUrl, studioPrompt);
+                if (imgResult.imageUrl.startsWith("data:")) {
+                  const blob = dataUrlToBlob(imgResult.imageUrl);
+                  const uploadedMeta = await uploadMediaFile(blob, {
+                    type: "image",
+                    width: imgResult.width || 1024,
+                    height: imgResult.height || 1024,
+                  });
+                  if (uploadedMeta?.downloadURL) {
+                    storedUrl = uploadedMeta.downloadURL;
+                  }
+                }
+              } catch (persistErr) {
+                console.warn("[ImageStudio] Persistence fallback notice:", persistErr);
+              }
+
+              const now = new Date();
+              const userMsgId = `studio_u_${Date.now()}`;
+              const botMsgId = `studio_a_${Date.now() + 1}`;
+              const dimsText =
+                imgResult.width && imgResult.height ? `${imgResult.width}×${imgResult.height} px` : "Native size";
+              const assistantSummary = `Generated via **${imgResult.providerUsed || modeLabel}** (${dimsText}${
+                imgResult.resolvedRatio ? ` · ${imgResult.resolvedRatio}` : ""
+              }${imgResult.fixedSteps ? ` · ${imgResult.fixedSteps} steps` : ""}).`;
+
+              const newMessages: any[] = [
+                {
+                  id: userMsgId,
+                  role: "user",
+                  content: studioPrompt,
+                  timestamp: now,
+                  creationMode: "image",
+                },
+                {
+                  id: botMsgId,
+                  role: "assistant",
+                  content: assistantSummary,
+                  timestamp: new Date(now.getTime() + 10),
+                  generatedImages: [storedUrl],
+                  creationMode: "image",
+                },
+              ];
+
+              const studioSessionId = "adi_image_studio_creations";
+              let updatedTargetSession: ChatSession | null = null;
+              setSessions((prev) => {
+                const existing = prev.find((s) => s.id === studioSessionId);
+                if (existing) {
+                  updatedTargetSession = {
+                    ...existing,
+                    messages: [...existing.messages, ...newMessages],
+                    updatedAt: now,
+                  };
+                  const next = [updatedTargetSession, ...prev.filter((s) => s.id !== studioSessionId)];
+                  saveSessionsLocally(next.filter((s) => !s.isTemporary), userRef.current?.uid, {
+                    activeSessionOnly: updatedTargetSession,
+                  });
+                  return next;
+                }
+                updatedTargetSession = {
+                  id: studioSessionId,
+                  title: "Image Studio Creations",
+                  messages: newMessages,
+                  createdAt: now,
+                  updatedAt: now,
+                };
+                const next = [updatedTargetSession, ...prev];
+                saveSessionsLocally(next.filter((s) => !s.isTemporary), userRef.current?.uid, {
+                  activeSessionOnly: updatedTargetSession,
+                });
+                return next;
+              });
+
+              if (updatedTargetSession) {
+                const uid = userRef.current?.uid;
+                saveSessionToIndexedDB(updatedTargetSession, uid).catch(() => {});
+                if (uid) {
+                  saveSessionToFirebase(uid, updatedTargetSession).catch(() => {});
+                }
+              }
+              setShortcutToast("Saved image to Adi AI History");
+            }}
           />
         )}
       </Suspense>

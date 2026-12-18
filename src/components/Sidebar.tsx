@@ -62,6 +62,7 @@ interface SidebarProps {
   onOpenGallery?: () => void;
   onOpenAgentsHub?: () => void;
   onOpenThreeDStudio?: () => void;
+  onOpenImageStudio?: () => void;
 }
 
 function Sidebar({
@@ -88,6 +89,7 @@ function Sidebar({
   onOpenGallery,
   onOpenAgentsHub,
   onOpenThreeDStudio,
+  onOpenImageStudio,
 }: SidebarProps) {
   // Personas state
   const [personas, setPersonas] = useState<AdiPersona[]>(() => getAllPersonas());
@@ -465,6 +467,30 @@ function Sidebar({
                 </span>
                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-pink-500/15 text-pink-600 dark:text-pink-400 border border-pink-500/20">
                   Library
+                </span>
+              </div>
+            </button>
+
+            {/* Image Studio Button */}
+            <button
+              onClick={() => {
+                if (onOpenImageStudio) onOpenImageStudio();
+                else window.dispatchEvent(new CustomEvent("adi-open-image-studio"));
+                if (!isLargeScreen) onClose();
+              }}
+              className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-gray-200/50 dark:hover:bg-gray-800/60 transition-colors text-left cursor-pointer group"
+            >
+              <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-blue-500 to-indigo-600 p-[1.5px] flex items-center justify-center text-white shadow-md shadow-blue-500/20 group-hover:scale-105 transition-transform shrink-0">
+                <div className="w-full h-full rounded-[10px] bg-[#fbfbfe] dark:bg-[#12141a] flex items-center justify-center">
+                  <ImageIcon className="w-3.5 h-3.5 text-blue-500" />
+                </div>
+              </div>
+              <div className="flex-1 min-w-0 flex items-center justify-between">
+                <span className="text-[15px] font-medium text-gray-800 dark:text-gray-200">
+                  Image Studio
+                </span>
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                  FLUX.2
                 </span>
               </div>
             </button>

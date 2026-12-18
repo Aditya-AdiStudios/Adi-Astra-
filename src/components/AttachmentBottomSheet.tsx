@@ -18,6 +18,7 @@ export interface AttachmentBottomSheetProps {
   onSelectDeepResearch: () => void;
   onSelectAgentMode?: () => void;
   onSelectQuiz: () => void;
+  onOpenImageStudio?: () => void;
 }
 
 export const AttachmentBottomSheet: React.FC<AttachmentBottomSheetProps> = ({
@@ -34,7 +35,8 @@ export const AttachmentBottomSheet: React.FC<AttachmentBottomSheetProps> = ({
   onSelectCanvas,
   onSelectDeepResearch,
   onSelectAgentMode,
-  onSelectQuiz
+  onSelectQuiz,
+  onOpenImageStudio
 }) => {
   const sheetRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -411,6 +413,57 @@ export const AttachmentBottomSheet: React.FC<AttachmentBottomSheetProps> = ({
                       }`}
                     >
                       create images with Adi Imagine
+                    </span>
+                  </div>
+                </button>
+
+                {/* 1b. Image Studio */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    if (onOpenImageStudio) onOpenImageStudio();
+                    else window.dispatchEvent(new CustomEvent("adi-open-image-studio"));
+                  }}
+                  className={`w-full flex items-center gap-3.5 px-3 py-2.5 rounded-2xl transition-all cursor-pointer text-left ${
+                    isDarkMode
+                      ? "hover:bg-white/5 active:bg-white/10"
+                      : "hover:bg-gray-100 active:bg-gray-200/70"
+                  }`}
+                >
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      isDarkMode ? "text-blue-400" : "text-blue-600"
+                    }`}
+                  >
+                    <svg
+                      className="w-5 h-5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <rect width="18" height="18" x="3" y="3" rx="3" />
+                      <path d="M9 3v18" />
+                      <path d="m14 9 3 3-3 3" />
+                    </svg>
+                  </div>
+                  <div className="flex flex-col min-w-0">
+                    <span
+                      className={`text-[15px] font-semibold leading-tight ${
+                        isDarkMode ? "text-white" : "text-gray-900"
+                      }`}
+                    >
+                      Image Studio (FLUX.2 Klein 4B)
+                    </span>
+                    <span
+                      className={`text-[12.5px] leading-snug mt-0.5 ${
+                        isDarkMode ? "text-gray-400" : "text-gray-500"
+                      }`}
+                    >
+                      Custom ratios, 256–1920px dimensions &amp; multi-reference editing
                     </span>
                   </div>
                 </button>

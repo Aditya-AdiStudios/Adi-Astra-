@@ -101,6 +101,7 @@ interface SettingsModalProps {
   adiAstraModel?: "auto" | "lite" | "flux" | "pro";
   onAdiAstraModelChange?: (model: "auto" | "lite" | "flux" | "pro") => void;
   onOpenPlugins?: () => void;
+  onOpenImageStudio?: () => void;
 }
 
 
@@ -495,8 +496,23 @@ const PollinationsVideoKeyConfig = ({ inline = false }: { inline?: boolean }) =>
 const ProviderStatusBadge = ({ providerId }: { providerId: string }) => {
    const [status, setStatus] = React.useState<any>(null);
    const [creativeStatus, setCreativeStatus] = React.useState<any>(null);
+   const [cfStatus, setCfStatus] = React.useState<any>(null);
 
    React.useEffect(() => {
+      if (providerId === "cloudflare-flux" || providerId === "cloudflare-flux-2-klein-4b") {
+        apiFetch("/api/image/cloudflare/status")
+          .then(r => r.json())
+          .then(d => {
+            if (providerId === "cloudflare-flux-2-klein-4b") {
+              setCfStatus(d?.klein4b || d?.models?.["cloudflare-flux-2-klein-4b"] || d);
+            } else {
+              setCfStatus(d?.schnell || d?.models?.["cloudflare-flux"] || d);
+            }
+          })
+          .catch(() => setCfStatus({ error: true }));
+        return;
+      }
+
       apiFetch("/api/image/providers/status")
       .then(r => r.json())
       .then(d => setStatus(d))
@@ -506,7 +522,39 @@ const ProviderStatusBadge = ({ providerId }: { providerId: string }) => {
       .then(r => r.json())
       .then(d => setCreativeStatus(d))
       .catch(() => {});
-   }, []);
+   }, [providerId]);
+
+   if (providerId === "cloudflare-flux" || providerId === "cloudflare-flux-2-klein-4b") {
+      if (!cfStatus) {
+        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full text-zinc-400 bg-zinc-500/10">Checking...</span>;
+      }
+      if (cfStatus.error) {
+        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full text-red-500 bg-red-500/10">🔴 Offline</span>;
+      }
+      const usageLabel =
+        cfStatus.usage && typeof cfStatus.usage.remaining === "number"
+          ? typeof cfStatus.usage.limit === "number"
+            ? `${cfStatus.usage.remaining}/${cfStatus.usage.limit} left`
+            : `${cfStatus.usage.remaining} left`
+          : null;
+
+      if (!cfStatus.configured) {
+        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full text-amber-500 bg-amber-500/10">⚠️ Missing Credentials</span>;
+      }
+      if (cfStatus.quotaExhausted) {
+        return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full text-red-500 bg-red-500/10">⏳ Quota Exhausted</span>;
+      }
+      return (
+        <span className="inline-flex items-center gap-1.5">
+          {usageLabel && (
+            <span className="text-[10px] font-medium px-2 py-0.5 rounded-full text-blue-400 bg-blue-500/10">
+              {usageLabel}
+            </span>
+          )}
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full text-green-500 bg-green-500/10">🟢 Connected</span>
+        </span>
+      );
+   }
    
    if (providerId === "flux-2") {
       if (creativeStatus?.flux2?.available) {
@@ -832,6 +880,7 @@ export default function SettingsModal({
   adiAstraModel = "auto",
   onAdiAstraModelChange,
   onOpenPlugins,
+  onOpenImageStudio,
 }: SettingsModalProps) {
   const [expandedSection, setExpandedSection] = useState<string | null>(null);
   const [showNextGenInfo, setShowNextGenInfo] = useState(false);
@@ -2070,10 +2119,33 @@ export default function SettingsModal({
                       <PuterAccountButton />
                     </div>
 
-                    {/* Image Models List (Gemini models removed, Puter AI models added) */}
+                    {/* Image Studio Quick Launcher */}
+                    <div className="p-3 rounded-xl bg-premium-border/30 border border-premium-border/60 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-semibold text-premium-text">Adi Image Studio</div>
+                        <div className="text-[11px] text-premium-text/65">
+                          Use custom aspect ratios, custom dimensions (256–1920), and up to 4 reference images with FLUX.2 Klein 4B
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          if (onOpenImageStudio) onOpenImageStudio();
+                          else window.dispatchEvent(new CustomEvent("adi-open-image-studio"));
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-premium-blue text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer hover:opacity-90 transition-opacity"
+                      >
+                        Open Studio
+                      </button>
+                    </div>
+
+                    {/* Image Models List */}
                     {(() => {
                       const pList = [
                         { id: 'auto', name: 'Auto (Puter AI Smart Routing)', badge: '(Recommended)', subtitle: 'Automatically chooses the fastest and highest quality Puter AI engine' },
+                        { id: 'cloudflare-flux', name: '1. Cloudflare FLUX.1 Schnell', badge: 'FLUX.1 Schnell', subtitle: 'Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell) • Text-to-image only (native 1:1, daily free Neurons)' },
+                        { id: 'cloudflare-flux-2-klein-4b', name: '2. Cloudflare FLUX.2 Klein 4B', badge: 'FLUX.2 Klein 4B', subtitle: 'Cloudflare Workers AI (@cf/black-forest-labs/flux-2-klein-4b) • 13 ratios, custom 256–1920px, 4-step, multi-reference editing (up to 4 images <512×512)' },
                         { id: 'puter', name: 'Puter AI (Flux Schnell)', badge: 'Puter AI', subtitle: 'Ultra-fast, high-resolution generation powered by official Puter account & Flux Schnell' },
                         { id: 'puter-dalle-3', name: 'Puter AI (DALL-E 3 / GPT Image)', badge: 'GPT Image', subtitle: 'OpenAI DALL-E 3 high-precision prompt comprehension & artistic rendering via Puter' },
                         { id: 'puter-flux-dev', name: 'Puter AI (Flux Dev)', badge: 'Puter AI Pro', subtitle: 'Maximum fidelity, complex prompt comprehension, and photorealistic rendering via Puter' },

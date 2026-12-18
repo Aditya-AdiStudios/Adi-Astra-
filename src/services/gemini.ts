@@ -2689,14 +2689,28 @@ export async function chatWithAdi(
             if (!finalResponseText && generatedImagesArr.length > 0) {
               finalResponseText = "Here is your generated image:";
             }
+            if (imgResult?.aspectRatioNote) {
+              finalResponseText = `${finalResponseText}\n\n_${imgResult.aspectRatioNote}_`.trim();
+            }
             if (streamCallback) {
               streamCallback(finalResponseText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, puterOriginalImageForEdit);
             }
           } catch (imgErr: any) {
-            console.warn("[Puter Image Gen Notice]:", imgErr.message);
-            finalResponseText = finalResponseText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, "\n\n").trim();
-            if (!finalResponseText && generatedImagesArr.length > 0) {
-              finalResponseText = "Here is your generated image:";
+            console.warn("[Image Gen Notice]:", imgErr.message);
+            const isCloudflareModel =
+              imageApiModel === "cloudflare-flux" ||
+              imageApiModel === "cloudflare-flux-2-klein-4b";
+            if (imgErr?.noFallback || isCloudflareModel) {
+              const errNotice = `⚠️ ${imgErr?.message || "Cloudflare FLUX image generation failed."}`;
+              finalResponseText = finalResponseText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, `\n\n${errNotice}\n\n`).trim();
+              if (!finalResponseText.includes(errNotice)) {
+                finalResponseText = `${finalResponseText}\n\n${errNotice}`.trim();
+              }
+            } else {
+              finalResponseText = finalResponseText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, "\n\n").trim();
+              if (!finalResponseText && generatedImagesArr.length > 0) {
+                finalResponseText = "Here is your generated image:";
+              }
             }
             if (streamCallback) {
               streamCallback(finalResponseText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, puterOriginalImageForEdit);
@@ -3884,7 +3898,11 @@ export async function chatWithAdi(
               ) {
                 effectiveImageApiModel = "adi_imagen_1";
               } else if (!hasUserSelectedImageProvider) {
-                if (/\b(dalle|dall-e|gpt image|gpt-image)\b/i.test(promptIntentLower)) {
+                if (/\b(flux[-.\s]*2\s*klein(?:\s*4b)?|klein\s*4b|flux-2-klein-4b)\b/i.test(promptIntentLower)) {
+                  effectiveImageApiModel = "cloudflare-flux-2-klein-4b";
+                } else if (/\b(cloudflare\s*flux|flux-1-schnell|flux\s*schnell\s*cloudflare)\b/i.test(promptIntentLower)) {
+                  effectiveImageApiModel = "cloudflare-flux";
+                } else if (/\b(dalle|dall-e|gpt image|gpt-image)\b/i.test(promptIntentLower)) {
                   effectiveImageApiModel = "puter-dalle-3";
                 } else if (/\b(flux dev|flux-dev)\b/i.test(promptIntentLower)) {
                   effectiveImageApiModel = "puter-flux-dev";
@@ -3897,15 +3915,21 @@ export async function chatWithAdi(
                 }
               }
 
+              const isCloudflareFlux1Selected = effectiveImageApiModel === "cloudflare-flux";
+              const isCloudflareAnySelected =
+                effectiveImageApiModel === "cloudflare-flux" ||
+                effectiveImageApiModel === "cloudflare-flux-2-klein-4b";
+              const effectiveDisplayRatio = isCloudflareFlux1Selected ? "1:1" : computedDisplayRatio;
+
               logImageRequestValidation({
                  prompt: args.prompt || "",
                  mode: args.useLastUploadedImage ? "edit" : "generation",
                  requestedRatio: args.aspectRatio || "Auto",
-                 resolvedRatio: resolved.ratio,
+                 resolvedRatio: isCloudflareFlux1Selected ? "1:1" : resolved.ratio,
                  source: resolved.source,
                  provider: effectiveImageApiModel,
-                 providerSupportedRatio: true,
-                 nativeRatioGeneration: true,
+                 providerSupportedRatio: isCloudflareFlux1Selected ? resolved.ratio === "1:1" : true,
+                 nativeRatioGeneration: isCloudflareFlux1Selected ? resolved.ratio === "1:1" : true,
                  originalDimensions: origWidth > 0 ? { width: origWidth, height: origHeight } : undefined,
                  originalRatio: uploadedMetadata?.aspectRatio
               });
@@ -3913,7 +3937,7 @@ export async function chatWithAdi(
               const isInitialEditingRequest = args.useLastUploadedImage === true;
               const initialEditingAttr = isInitialEditingRequest ? `data-editing="true"` : ``;
               const encodedPrompt = encodeURIComponent(args.prompt || "");
-              const placeholder = `\n\n<adi-generating-image data-ratio="${computedDisplayRatio}" data-prompt="${encodedPrompt}" data-model="${effectiveImageApiModel}" ${initialEditingAttr}></adi-generating-image>\n\n`;
+              const placeholder = `\n\n<adi-generating-image data-ratio="${effectiveDisplayRatio}" data-prompt="${encodedPrompt}" data-model="${effectiveImageApiModel}" ${initialEditingAttr}></adi-generating-image>\n\n`;
               if (!fullText.includes("<adi-generating-image")) {
                 fullText += placeholder;
                 if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
@@ -3949,7 +3973,7 @@ export async function chatWithAdi(
                 const editingOrEnhancingAttr = isEditingRequest ? `data-editing="true"` : `data-enhancing="true"`;
                 
                 // Transition 1: Image created - show "Finalizing your image…"
-                const finalizingPlaceholder = `\n\n<adi-generating-image data-ratio="${computedDisplayRatio}" data-prompt="${encodedPrompt}" ${editingOrEnhancingAttr} data-provider="${providerName}" data-status="finalizing"></adi-generating-image>\n\n`;
+                const finalizingPlaceholder = `\n\n<adi-generating-image data-ratio="${effectiveDisplayRatio}" data-prompt="${encodedPrompt}" ${editingOrEnhancingAttr} data-provider="${providerName}" data-model="${effectiveImageApiModel}" data-status="finalizing"></adi-generating-image>\n\n`;
                 fullText = fullText.replace(/<adi-generating-image[\s\S]*?<\/adi-generating-image>/gi, finalizingPlaceholder);
                 if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
                 
@@ -3959,6 +3983,9 @@ export async function chatWithAdi(
                 generatedImagesArr.push(finalImgUrl);
                 // Remove the generating placeholder completely
                 fullText = fullText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, "\n\n");
+                if (result.aspectRatioNote) {
+                  fullText = `${fullText.trim()}\n\n_${result.aspectRatioNote}_\n\n`;
+                }
                 if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
 
                 // Run background persistence without delaying image display to user
@@ -3974,8 +4001,8 @@ export async function chatWithAdi(
                       const blob = dataUrlToBlob(finalImgUrl);
                       const uploadedMeta = await uploadMediaFile(blob, {
                         type: "image",
-                        width: origWidth || 1024,
-                        height: origHeight || 1024,
+                        width: result.width || origWidth || 1024,
+                        height: result.height || origHeight || 1024,
                       });
                       if (uploadedMeta?.downloadURL) {
                         const targetIdx = generatedImagesArr.indexOf(finalImgUrl);
@@ -3996,8 +4023,10 @@ export async function chatWithAdi(
                 console.warn("Image gen error in tool call block:", err.message);
                 const errMsg = err?.message || "";
                 const isLimitError = errMsg.includes("limit reached") || errMsg.includes("usage limit");
-                if (isLimitError) {
-                  fullText = fullText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, `\n\n${errMsg}\n\n`);
+                const isNoFallbackError = Boolean(err?.noFallback || isCloudflareAnySelected);
+                if (isLimitError || isNoFallbackError) {
+                  const displayError = isNoFallbackError && !errMsg.startsWith("⚠️") ? `⚠️ ${errMsg || "Cloudflare FLUX image generation failed."}` : errMsg;
+                  fullText = fullText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, `\n\n${displayError}\n\n`);
                 } else {
                   try {
                     // Try generating with resilient vector engine first
@@ -5020,14 +5049,28 @@ export async function chatWithAdi(
           if (!fullText && generatedImagesArr.length > 0) {
             fullText = "Here is your generated image:";
           }
+          if (geminiImgRes?.aspectRatioNote) {
+            fullText = `${fullText}\n\n_${geminiImgRes.aspectRatioNote}_`.trim();
+          }
           if (streamCallback) {
             streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
           }
         } catch (geminiImgErr: any) {
           console.warn("[Gemini Tag Fallback Image Error]:", geminiImgErr.message);
-          fullText = fullText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, "\n\n").trim();
-          if (!fullText && generatedImagesArr.length > 0) {
-            fullText = "Here is your generated image:";
+          const isCloudflareModel =
+            imageApiModel === "cloudflare-flux" ||
+            imageApiModel === "cloudflare-flux-2-klein-4b";
+          if (geminiImgErr?.noFallback || isCloudflareModel) {
+            const errNotice = `⚠️ ${geminiImgErr?.message || "Cloudflare FLUX image generation failed."}`;
+            fullText = fullText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, `\n\n${errNotice}\n\n`).trim();
+            if (!fullText.includes(errNotice)) {
+              fullText = `${fullText}\n\n${errNotice}`.trim();
+            }
+          } else {
+            fullText = fullText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, "\n\n").trim();
+            if (!fullText && generatedImagesArr.length > 0) {
+              fullText = "Here is your generated image:";
+            }
           }
           if (streamCallback) {
             streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);

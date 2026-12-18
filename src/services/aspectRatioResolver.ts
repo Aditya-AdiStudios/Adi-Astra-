@@ -121,6 +121,20 @@ export const IMAGE_PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> =
     supportsImageEditing: true,
     supportsOutpainting: true,
     supportsDimensions: true,
+  },
+  "cloudflare-flux": {
+    supportsAspectRatio: false,
+    supportedRatios: ["1:1"],
+    supportsImageEditing: false,
+    supportsOutpainting: false,
+    supportsDimensions: false,
+  },
+  "cloudflare-flux-2-klein-4b": {
+    supportsAspectRatio: true,
+    supportedRatios: ["1:1", "16:9", "9:16", "4:5", "5:4", "3:2", "2:3", "4:3", "3:4", "2:1", "1:2", "21:9", "9:21"],
+    supportsImageEditing: true,
+    supportsOutpainting: true,
+    supportsDimensions: true,
   }
 };
 

@@ -1,6 +1,17 @@
 import { Router } from "express";
 import { createPuterClient, getAI, sanitizePromptForImage } from "../core/aiClients.js";
 import { optionalApiKey } from "../core/expressFactory.js";
+import {
+  CloudflareFluxServiceError,
+  generateCloudflareFluxImage,
+  getCloudflareFluxStatus,
+} from "../services/cloudflareFlux.js";
+import {
+  CloudflareFlux2ServiceError,
+  generateCloudflareFlux2Image,
+  getCloudflareFlux2Status,
+  type CloudflareFlux2InputImage,
+} from "../services/cloudflareFlux2.js";
 
 let providerStatusCache: any = null;
 let providerStatusCacheTime = 0;
@@ -22,6 +33,117 @@ export function createImageRoutes(): Router {
       } = req.body;
 
       if (!prompt) return res.status(400).json({ error: "Missing prompt" });
+
+      const isCloudflareFluxReq =
+        requestedProvider === "cloudflare-flux" ||
+        requestedProvider === "cloudflare" ||
+        requestedProvider === "@cf/black-forest-labs/flux-1-schnell";
+
+      if (isCloudflareFluxReq) {
+        const promptStr = typeof prompt === "string" ? prompt.trim() : "";
+        if (
+          /\baditya\s+kushwaha\b/i.test(promptStr) ||
+          /\b(?:adi\s*ai|astra|your)\s+(?:developer|creator|founder|maker)\b/i.test(promptStr) ||
+          /\b(?:developer|creator|founder)(?:'s|s)?\s+(?:image|photo|picture|portrait|face|avatar|selfie)\b/i.test(promptStr)
+        ) {
+          return res.status(403).json({
+            success: false,
+            error: "I don't have access to my developer's image, and I can't create or show an image of my developer.",
+            noFallback: true,
+          });
+        }
+        try {
+          const cfResult = await generateCloudflareFluxImage({
+            prompt,
+            aspectRatio: typeof aspectRatio === "string" ? aspectRatio : undefined,
+            steps: req.body?.steps,
+            isEditing: Boolean(req.body?.isEditing || (useLastUploadedImage !== false && lastUploadedImgBase64)),
+            hasReferenceImage: Boolean(req.body?.hasReferenceImage || req.body?.sourceImageUrl || (useLastUploadedImage !== false && lastUploadedImgBase64)),
+            callerKey: (req as any).user?.uid || req.ip || "anon",
+          });
+          return res.json(cfResult);
+        } catch (cfErr: any) {
+          if (cfErr instanceof CloudflareFluxServiceError) {
+            return res.status(cfErr.statusCode).json({
+              success: false,
+              error: cfErr.message,
+              code: cfErr.code,
+              noFallback: true,
+              ...(cfErr.usage ? { usage: cfErr.usage } : {}),
+            });
+          }
+          return res.status(502).json({
+            success: false,
+            error: cfErr?.message || "Cloudflare FLUX.1 Schnell image generation failed.",
+            code: "CLOUDFLARE_API_ERROR",
+            noFallback: true,
+          });
+        }
+      }
+
+      const isCloudflareFlux2Req =
+        requestedProvider === "cloudflare-flux-2-klein-4b" ||
+        requestedProvider === "flux-2-klein-4b" ||
+        requestedProvider === "@cf/black-forest-labs/flux-2-klein-4b";
+
+      if (isCloudflareFlux2Req) {
+        const promptStr = typeof prompt === "string" ? prompt.trim() : "";
+        const rawInputs = Array.isArray(req.body?.inputImages) ? req.body.inputImages : [];
+        const hasEditInputs = rawInputs.length > 0 || Boolean(useLastUploadedImage !== false && lastUploadedImgBase64);
+        if (
+          !hasEditInputs &&
+          (
+            /\baditya\s+kushwaha\b/i.test(promptStr) ||
+            /\b(?:adi\s*ai|astra|your)\s+(?:developer|creator|founder|maker)\b/i.test(promptStr) ||
+            /\b(?:developer|creator|founder)(?:'s|s)?\s+(?:image|photo|picture|portrait|face|avatar|selfie)\b/i.test(promptStr)
+          )
+        ) {
+          return res.status(403).json({
+            success: false,
+            error: "I don't have access to my developer's image, and I can't create or show an image of my developer.",
+            noFallback: true,
+          });
+        }
+
+        const resolvedInputs: CloudflareFlux2InputImage[] = [...rawInputs];
+        if (resolvedInputs.length === 0 && useLastUploadedImage !== false && typeof lastUploadedImgBase64 === "string" && lastUploadedImgBase64.trim()) {
+          resolvedInputs.push({
+            fieldName: "input_image_0",
+            ...(lastUploadedImgBase64.trim().startsWith("data:") ? { dataUrl: lastUploadedImgBase64.trim() } : { base64: lastUploadedImgBase64.trim() }),
+            mimeType: typeof lastUploadedImgMime === "string" ? lastUploadedImgMime : undefined,
+          });
+        }
+
+        try {
+          const cf2Result = await generateCloudflareFlux2Image({
+            prompt,
+            aspectRatio: typeof aspectRatio === "string" ? aspectRatio : undefined,
+            width: reqWidth,
+            height: reqHeight,
+            guidance: req.body?.guidance,
+            seed: req.body?.seed,
+            inputImages: resolvedInputs,
+            callerKey: (req as any).user?.uid || req.ip || "anon",
+          });
+          return res.json(cf2Result);
+        } catch (cf2Err: any) {
+          if (cf2Err instanceof CloudflareFlux2ServiceError) {
+            return res.status(cf2Err.statusCode).json({
+              success: false,
+              error: cf2Err.message,
+              code: cf2Err.code,
+              noFallback: true,
+              ...(cf2Err.usage ? { usage: cf2Err.usage } : {}),
+            });
+          }
+          return res.status(502).json({
+            success: false,
+            error: cf2Err?.message || "Cloudflare FLUX.2 Klein 4B image generation failed.",
+            code: "CLOUDFLARE_API_ERROR",
+            noFallback: true,
+          });
+        }
+      }
 
       let targetWidth = reqWidth || 1024;
       let targetHeight = reqHeight || 1024;
@@ -572,9 +694,163 @@ CRITICAL REQUIREMENTS:
     }
   });
 
+  router.get("/api/image/cloudflare/status", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const schnell = getCloudflareFluxStatus();
+    const klein4b = getCloudflareFlux2Status();
+    return res.json({
+      ...schnell,
+      schnell,
+      klein4b,
+      models: {
+        "cloudflare-flux": schnell,
+        "cloudflare-flux-2-klein-4b": klein4b,
+      },
+    });
+  });
+
+  router.get("/api/image/cloudflare/flux2/status", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(getCloudflareFlux2Status());
+  });
+
+  router.post("/api/image/cloudflare/generate", optionalApiKey, async (req, res) => {
+    try {
+      const {
+        prompt,
+        aspectRatio,
+        steps,
+        isEditing,
+        hasReferenceImage,
+        useLastUploadedImage,
+        lastUploadedImgBase64,
+        sourceImageUrl,
+      } = req.body || {};
+
+      const promptStr = typeof prompt === "string" ? prompt.trim() : "";
+      if (
+        promptStr &&
+        (
+          /\baditya\s+kushwaha\b/i.test(promptStr) ||
+          /\b(?:adi\s*ai|astra|your)\s+(?:developer|creator|founder|maker)\b/i.test(promptStr) ||
+          /\b(?:developer|creator|founder)(?:'s|s)?\s+(?:image|photo|picture|portrait|face|avatar|selfie)\b/i.test(promptStr)
+        )
+      ) {
+        return res.status(403).json({
+          success: false,
+          error: "I don't have access to my developer's image, and I can't create or show an image of my developer.",
+          noFallback: true,
+        });
+      }
+
+      const result = await generateCloudflareFluxImage({
+        prompt,
+        aspectRatio: typeof aspectRatio === "string" ? aspectRatio : undefined,
+        steps,
+        isEditing: Boolean(isEditing || (useLastUploadedImage !== false && lastUploadedImgBase64)),
+        hasReferenceImage: Boolean(hasReferenceImage || sourceImageUrl || (useLastUploadedImage !== false && lastUploadedImgBase64)),
+        callerKey: (req as any).user?.uid || req.ip || "anon",
+      });
+
+      return res.json(result);
+    } catch (err: any) {
+      if (err instanceof CloudflareFluxServiceError) {
+        return res.status(err.statusCode).json({
+          success: false,
+          error: err.message,
+          code: err.code,
+          noFallback: true,
+          ...(err.usage ? { usage: err.usage } : {}),
+        });
+      }
+      return res.status(502).json({
+        success: false,
+        error: err?.message || "Cloudflare FLUX.1 Schnell image generation failed.",
+        code: "CLOUDFLARE_API_ERROR",
+        noFallback: true,
+      });
+    }
+  });
+
+  router.post("/api/image/cloudflare/flux2/generate", optionalApiKey, async (req, res) => {
+    try {
+      const {
+        prompt,
+        aspectRatio,
+        width,
+        height,
+        guidance,
+        seed,
+        inputImages,
+      } = req.body || {};
+
+      if (inputImages !== undefined && !Array.isArray(inputImages)) {
+        return res.status(400).json({
+          success: false,
+          error: "inputImages must be an array of reference images.",
+          code: "INVALID_REFERENCE_IMAGE",
+          noFallback: true,
+        });
+      }
+
+      const promptStr = typeof prompt === "string" ? prompt.trim() : "";
+      const hasEditInputs = Array.isArray(inputImages) && inputImages.length > 0;
+      if (
+        promptStr &&
+        !hasEditInputs &&
+        (
+          /\baditya\s+kushwaha\b/i.test(promptStr) ||
+          /\b(?:adi\s*ai|astra|your)\s+(?:developer|creator|founder|maker)\b/i.test(promptStr) ||
+          /\b(?:developer|creator|founder)(?:'s|s)?\s+(?:image|photo|picture|portrait|face|avatar|selfie)\b/i.test(promptStr)
+        )
+      ) {
+        return res.status(403).json({
+          success: false,
+          error: "I don't have access to my developer's image, and I can't create or show an image of my developer.",
+          noFallback: true,
+        });
+      }
+
+      const result = await generateCloudflareFlux2Image({
+        prompt,
+        aspectRatio: typeof aspectRatio === "string" ? aspectRatio : undefined,
+        width,
+        height,
+        guidance,
+        seed,
+        inputImages: Array.isArray(inputImages) ? inputImages : undefined,
+        callerKey: (req as any).user?.uid || req.ip || "anon",
+      });
+
+      return res.json(result);
+    } catch (err: any) {
+      if (err instanceof CloudflareFlux2ServiceError) {
+        return res.status(err.statusCode).json({
+          success: false,
+          error: err.message,
+          code: err.code,
+          noFallback: true,
+          ...(err.usage ? { usage: err.usage } : {}),
+        });
+      }
+      return res.status(502).json({
+        success: false,
+        error: err?.message || "Cloudflare FLUX.2 Klein 4B image generation failed.",
+        code: "CLOUDFLARE_API_ERROR",
+        noFallback: true,
+      });
+    }
+  });
+
   router.get("/api/image/providers/status", async (_req, res) => {
+    const cfStatus = getCloudflareFluxStatus();
+    const cf2Status = getCloudflareFlux2Status();
     if (providerStatusCache && Date.now() - providerStatusCacheTime < 30000) {
-      return res.json(providerStatusCache);
+      return res.json({
+        ...providerStatusCache,
+        "cloudflare-flux": cfStatus.statusText,
+        "cloudflare-flux-2-klein-4b": cf2Status.statusText,
+      });
     }
 
     const status: any = {
@@ -583,6 +859,8 @@ CRITICAL REQUIREMENTS:
       "puter-dalle-3": "✅ Working (Puter DALL-E 3 / GPT Image)",
       "puter-flux-dev": "✅ Working (Puter Flux Dev)",
       "puter-sdxl": "✅ Working (Puter Stable Diffusion XL)",
+      "cloudflare-flux": cfStatus.statusText,
+      "cloudflare-flux-2-klein-4b": cf2Status.statusText,
       adi_imagen_1: "✅ Working (Adi Imagen 1)",
       pollinations: "✅ Working (Free Flux)",
     };

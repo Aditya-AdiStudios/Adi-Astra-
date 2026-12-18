@@ -9,9 +9,28 @@ import {
 import { puterProvider, cleanDiffusionPrompt } from "../providers/puterProvider";
 import { apiFetch } from "../config/api";
 
+import {
+  resolveFlux2PresetDimensions,
+  validateFlux2Dimensions,
+  type Flux2NeuronsEstimate,
+} from "../shared/cloudflareModels";
+import { prepareCloudflareReferenceImage } from "../utils/cloudflareImagePrep";
+
+export interface CloudflareFlux2InputImageParam {
+  fieldName?: string;
+  dataUrl?: string;
+  base64?: string;
+  mimeType?: string;
+  fileName?: string;
+}
+
 export interface ImageProviderParams {
   prompt: string;
   aspectRatio?: string;
+  steps?: number;
+  guidance?: number;
+  seed?: number;
+  inputImages?: CloudflareFlux2InputImageParam[];
   useLastUploadedImage?: boolean;
   lastUploadedImgBase64?: string;
   lastUploadedImgMime?: string;
@@ -27,13 +46,271 @@ export interface ImageProviderResult {
   imageUrl: string;
   isBase64: boolean;
   resolvedRatio?: string;
+  width?: number;
+  height?: number;
+  modelUsed?: string;
+  fixedSteps?: number;
+  estimatedNeurons?: Flux2NeuronsEstimate;
   providerUsed?: string;
+  aspectRatioNote?: string;
+  usage?: {
+    remaining?: number;
+    limit?: number;
+    resetAt?: string;
+    retryAfterSeconds?: number;
+    source?: string;
+  };
 }
 
 export interface ImageProvider {
   id: string;
   name: string;
   generateImage(params: ImageProviderParams): Promise<ImageProviderResult>;
+}
+
+export class CloudflareFluxError extends Error {
+  status: number;
+  code: string;
+  noFallback = true as const;
+  usage?: ImageProviderResult["usage"];
+
+  constructor(message: string, status = 500, code = "CLOUDFLARE_API_ERROR", usage?: ImageProviderResult["usage"]) {
+    super(message);
+    this.name = "CloudflareFluxError";
+    this.status = status;
+    this.code = code;
+    this.usage = usage;
+  }
+}
+
+export class CloudflareFluxImageProvider implements ImageProvider {
+  id = "cloudflare-flux";
+  name = "Cloudflare FLUX.1 Schnell";
+  private inFlight = new Map<string, Promise<ImageProviderResult>>();
+
+  async generateImage(params: ImageProviderParams): Promise<ImageProviderResult> {
+    const hasSourceImage = Boolean(params.lastUploadedImgBase64 && !params.lastUploadedImgMime?.includes("svg"));
+    const isEditing = Boolean(hasSourceImage && params.useLastUploadedImage !== false);
+    if (isEditing) {
+      throw new CloudflareFluxError(
+        "Cloudflare FLUX (@cf/black-forest-labs/flux-1-schnell) only supports text-to-image generation and does not support image editing or reference images.",
+        400,
+        "UNSUPPORTED_CAPABILITY"
+      );
+    }
+
+    const cleanPrompt = (params.prompt || "").trim();
+    if (!cleanPrompt) {
+      throw new CloudflareFluxError("Prompt is required to generate an image with Cloudflare FLUX.", 400, "INVALID_PROMPT");
+    }
+
+    const requestedRatio = (params.aspectRatio || "1:1").trim();
+    const dedupeKey = `${requestedRatio}::${params.steps ?? "default"}::${cleanPrompt}`;
+    const existing = this.inFlight.get(dedupeKey);
+    if (existing) {
+      return existing;
+    }
+
+    const reqPromise = (async (): Promise<ImageProviderResult> => {
+      const token = typeof localStorage !== "undefined" ? localStorage.getItem("firebaseToken") : null;
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const res = await apiFetch("/api/image/cloudflare/generate", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          prompt: cleanPrompt,
+          aspectRatio: requestedRatio,
+          ...(params.steps !== undefined ? { steps: params.steps } : {}),
+        }),
+      });
+
+      let data: any = null;
+      try {
+        data = await res.json();
+      } catch {
+        throw new CloudflareFluxError(
+          `Cloudflare FLUX returned an invalid server response (HTTP ${res.status}).`,
+          res.status || 502,
+          "INVALID_RESPONSE"
+        );
+      }
+
+      if (!res.ok || !data?.success || !data?.imageUrl) {
+        throw new CloudflareFluxError(
+          data?.error || `Cloudflare FLUX generation failed (HTTP ${res.status}).`,
+          res.status || 500,
+          data?.code || "CLOUDFLARE_API_ERROR",
+          data?.usage
+        );
+      }
+
+      return {
+        imageUrl: data.imageUrl,
+        isBase64: Boolean(data.isBase64 ?? String(data.imageUrl).startsWith("data:")),
+        resolvedRatio: data.aspectRatio || "1:1",
+        width: data.width || 1024,
+        height: data.height || 1024,
+        modelUsed: data.modelUsed,
+        providerUsed: data.providerUsed || this.name,
+        ...(data.aspectRatioNote ? { aspectRatioNote: data.aspectRatioNote } : {}),
+        ...(data.usage ? { usage: data.usage } : {}),
+      };
+    })();
+
+    this.inFlight.set(dedupeKey, reqPromise);
+    try {
+      return await reqPromise;
+    } finally {
+      this.inFlight.delete(dedupeKey);
+    }
+  }
+}
+
+export class CloudflareFlux2KleinProvider implements ImageProvider {
+  id = "cloudflare-flux-2-klein-4b";
+  name = "Cloudflare FLUX.2 Klein 4B";
+  private inFlight = new Map<string, Promise<ImageProviderResult>>();
+
+  async generateImage(params: ImageProviderParams): Promise<ImageProviderResult> {
+    const cleanPrompt = (params.prompt || "").trim();
+    if (!cleanPrompt) {
+      throw new CloudflareFluxError(
+        "Prompt is required to generate an image with Cloudflare FLUX.2 Klein 4B.",
+        400,
+        "INVALID_PROMPT"
+      );
+    }
+
+    let targetWidth = params.width;
+    let targetHeight = params.height;
+    let targetRatio = (params.aspectRatio || "1:1").trim();
+
+    if (targetWidth !== undefined || targetHeight !== undefined) {
+      const check = validateFlux2Dimensions(targetWidth, targetHeight);
+      if (check.valid === false) {
+        throw new CloudflareFluxError(check.error, 400, "INVALID_DIMENSIONS");
+      }
+      targetWidth = check.width;
+      targetHeight = check.height;
+    } else {
+      const preset = resolveFlux2PresetDimensions(targetRatio);
+      targetWidth = preset.width;
+      targetHeight = preset.height;
+      targetRatio = preset.ratio;
+    }
+
+    // Prepare up to 4 reference images (resizing strictly < 512x512 on client when needed)
+    let preparedInputs: CloudflareFlux2InputImageParam[] = [];
+    if (Array.isArray(params.inputImages) && params.inputImages.length > 0) {
+      if (params.inputImages.length > 4) {
+        throw new CloudflareFluxError(
+          "Cloudflare FLUX.2 Klein 4B supports up to 4 reference images (input_image_0 to input_image_3).",
+          400,
+          "INVALID_REFERENCE_IMAGE"
+        );
+      }
+      preparedInputs = params.inputImages.map((item, idx) => ({
+        fieldName: item.fieldName || `input_image_${idx}`,
+        ...(item.dataUrl ? { dataUrl: item.dataUrl } : {}),
+        ...(item.base64 ? { base64: item.base64 } : {}),
+        ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+        ...(item.fileName ? { fileName: item.fileName } : {}),
+      }));
+    } else if (
+      params.lastUploadedImgBase64 &&
+      params.useLastUploadedImage !== false &&
+      !params.lastUploadedImgMime?.includes("svg")
+    ) {
+      const rawSrc = params.lastUploadedImgBase64.startsWith("data:") || params.lastUploadedImgBase64.startsWith("http")
+        ? params.lastUploadedImgBase64
+        : `data:${params.lastUploadedImgMime || "image/png"};base64,${params.lastUploadedImgBase64}`;
+      const prepped = await prepareCloudflareReferenceImage(rawSrc, 511);
+      preparedInputs = [
+        {
+          fieldName: "input_image_0",
+          dataUrl: prepped.dataUrl,
+          mimeType: prepped.mimeType,
+          fileName: prepped.fileName,
+        },
+      ];
+    }
+
+    const dedupeKey = [
+      targetWidth,
+      targetHeight,
+      params.guidance ?? "default",
+      params.seed ?? "random",
+      preparedInputs.map((i) => `${i.fieldName}:${(i.dataUrl || i.base64 || "").slice(0, 32)}`).join("|"),
+      cleanPrompt,
+    ].join("::");
+
+    const existing = this.inFlight.get(dedupeKey);
+    if (existing) {
+      return existing;
+    }
+
+    const reqPromise = (async (): Promise<ImageProviderResult> => {
+      const token = typeof localStorage !== "undefined" ? localStorage.getItem("firebaseToken") : null;
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const res = await apiFetch("/api/image/cloudflare/flux2/generate", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          prompt: cleanPrompt,
+          aspectRatio: targetRatio,
+          width: targetWidth,
+          height: targetHeight,
+          ...(params.guidance !== undefined && params.guidance !== null ? { guidance: params.guidance } : {}),
+          ...(params.seed !== undefined && params.seed !== null ? { seed: params.seed } : {}),
+          ...(preparedInputs.length > 0 ? { inputImages: preparedInputs } : {}),
+        }),
+      });
+
+      let data: any = null;
+      try {
+        data = await res.json();
+      } catch {
+        throw new CloudflareFluxError(
+          `Cloudflare FLUX.2 Klein 4B returned an invalid server response (HTTP ${res.status}).`,
+          res.status || 502,
+          "INVALID_RESPONSE"
+        );
+      }
+
+      if (!res.ok || !data?.success || !data?.imageUrl) {
+        throw new CloudflareFluxError(
+          data?.error || `Cloudflare FLUX.2 Klein 4B generation failed (HTTP ${res.status}).`,
+          res.status || 500,
+          data?.code || "CLOUDFLARE_API_ERROR",
+          data?.usage
+        );
+      }
+
+      return {
+        imageUrl: data.imageUrl,
+        isBase64: Boolean(data.isBase64 ?? String(data.imageUrl).startsWith("data:")),
+        resolvedRatio: data.aspectRatio || targetRatio,
+        width: data.width || targetWidth,
+        height: data.height || targetHeight,
+        modelUsed: data.modelUsed,
+        fixedSteps: data.fixedSteps,
+        estimatedNeurons: data.estimatedNeurons,
+        providerUsed: data.providerUsed || this.name,
+        ...(data.usage ? { usage: data.usage } : {}),
+      };
+    })();
+
+    this.inFlight.set(dedupeKey, reqPromise);
+    try {
+      return await reqPromise;
+    } finally {
+      this.inFlight.delete(dedupeKey);
+    }
+  }
 }
 
 export class GeminiImageProvider implements ImageProvider {
@@ -477,6 +754,9 @@ export class ImageGenerationService {
     this.providers.push(new PuterImageProvider("puter-sdxl", "Puter AI (Stable Diffusion XL)", "stable-diffusion-xl-base-1.0"));
     this.providers.push(new PuterImageProvider("puter-dalle-3", "Puter AI (DALL-E 3 / GPT Image)", "dall-e-3"));
     this.providers.push(new PuterImageProvider("puter-gpt-image", "Puter AI (DALL-E 3 / GPT Image)", "dall-e-3"));
+    // 1.5 Cloudflare Workers AI FLUX.1 Schnell & FLUX.2 Klein 4B
+    this.providers.push(new CloudflareFluxImageProvider());
+    this.providers.push(new CloudflareFlux2KleinProvider());
     // 2. Pollinations.ai (Free Flux)
     this.providers.push(new PollinationsImageProvider());
     // 3. Fallback Gemini providers (kept internally for fallback if needed)
@@ -510,6 +790,16 @@ export class ImageGenerationService {
     }
     if (id === "pollinations" || id === "flux") {
       return this.providers.find(p => p.id === "pollinations");
+    }
+    if (id === "cloudflare-flux" || id === "cloudflare" || id === "@cf/black-forest-labs/flux-1-schnell") {
+      return this.providers.find(p => p.id === "cloudflare-flux");
+    }
+    if (
+      id === "cloudflare-flux-2-klein-4b" ||
+      id === "flux-2-klein-4b" ||
+      id === "@cf/black-forest-labs/flux-2-klein-4b"
+    ) {
+      return this.providers.find(p => p.id === "cloudflare-flux-2-klein-4b");
     }
     if (id.includes("fast")) {
       return this.providers.find(p => p.id === "imagen-3.0-fast-generate-001") || this.providers.find(p => p.id === "imagen-3.0-generate-002");
@@ -626,6 +916,30 @@ Output ONLY the enhanced prompt following the exact internal structure above. Do
       throw new Error("I don't have access to my developer's image, and I can't create or show an image of my developer.");
     }
     
+    const isStrictCloudflareFlux1 =
+      modelId === "cloudflare-flux" ||
+      modelId === "cloudflare" ||
+      modelId === "@cf/black-forest-labs/flux-1-schnell";
+
+    const isStrictCloudflareFlux2 =
+      modelId === "cloudflare-flux-2-klein-4b" ||
+      modelId === "flux-2-klein-4b" ||
+      modelId === "@cf/black-forest-labs/flux-2-klein-4b";
+
+    if (isStrictCloudflareFlux1 || isStrictCloudflareFlux2) {
+      const cfProvider = this.getProvider(isStrictCloudflareFlux2 ? "cloudflare-flux-2-klein-4b" : "cloudflare-flux");
+      if (!cfProvider) {
+        throw new CloudflareFluxError("Requested Cloudflare FLUX provider is not registered.", 500, "CLOUDFLARE_API_ERROR");
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("adi-image-generation-provider", { detail: { providerName: cfProvider.name } }));
+      }
+      const start = Date.now();
+      const result = await cfProvider.generateImage(params);
+      console.log(`[Debug] Success: ${cfProvider.name} took ${Date.now() - start}ms`);
+      return { result, providerName: cfProvider.name };
+    }
+
     // Priority list: include Gemini multimodal edit when editing so image edits never drop the source photo
     let priorityList: string[] = isEditing
       ? ["puter", "gemini-3.1-flash-image", "pollinations", "adi_imagen_1"]
