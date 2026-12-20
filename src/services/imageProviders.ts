@@ -578,6 +578,108 @@ export class PollinationsImageProvider implements ImageProvider {
   }
 }
 
+export class PollinationsSanaError extends Error {
+  status: number;
+  code: string;
+  retryAfterSeconds?: number;
+  fixUrl?: string;
+  noFallback = true as const;
+
+  constructor(
+    message: string,
+    status = 500,
+    code = "UPSTREAM_ERROR",
+    options?: { retryAfterSeconds?: number; fixUrl?: string }
+  ) {
+    super(message);
+    this.name = "PollinationsSanaError";
+    this.status = status;
+    this.code = code;
+    this.retryAfterSeconds = options?.retryAfterSeconds;
+    this.fixUrl = options?.fixUrl;
+  }
+}
+
+export class PollinationsSanaImageProvider implements ImageProvider {
+  id = "pollinations-sana";
+  name = "Pollinations AI (sana)";
+
+  async generateImage(params: ImageProviderParams & { model?: string; resolution?: string; allowPaidModel?: boolean }): Promise<ImageProviderResult> {
+    const cleanPrompt = (params.prompt || "").trim();
+    if (!cleanPrompt) {
+      throw new PollinationsSanaError("Please enter a prompt to generate an image with Pollinations AI.", 400, "INVALID_PROMPT");
+    }
+
+    const selectedModel =
+      params.model ||
+      (typeof localStorage !== "undefined" ? localStorage.getItem("adi_pollinations_image_model") || "sana" : "sana");
+    const isClassicSana = selectedModel.toLowerCase() === "sana";
+    const hasSourceImage = Boolean(params.lastUploadedImgBase64 && !params.lastUploadedImgMime?.includes("svg"));
+    const isEditing = Boolean(hasSourceImage && params.useLastUploadedImage !== false);
+
+    if (isClassicSana && isEditing) {
+      throw new PollinationsSanaError(
+        "Pollinations Classic Sana only supports text-to-image generation and does not support native image editing or reference images.",
+        400,
+        "UNSUPPORTED_CAPABILITY"
+      );
+    }
+
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const userPollKey = typeof localStorage !== "undefined" ? (localStorage.getItem("adi_pollinations_token") || "").trim() : "";
+    if (userPollKey) {
+      headers["x-pollinations-api-key"] = userPollKey;
+    }
+
+    const res = await apiFetch("/api/image/pollinations/generate", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        prompt: cleanPrompt,
+        model: selectedModel,
+        aspectRatio: params.aspectRatio || "1:1",
+        width: params.width,
+        height: params.height,
+        resolution: params.resolution,
+        seed: params.seed,
+        isEditing,
+        hasReferenceImage: hasSourceImage && isEditing,
+        allowPaidModel: Boolean(params.allowPaidModel),
+      }),
+    });
+
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success || !data?.imageUrl) {
+      const retryHeader = res.headers.get("retry-after");
+      const retryAfterSeconds =
+        typeof data?.retryAfterSeconds === "number"
+          ? data.retryAfterSeconds
+          : retryHeader && !Number.isNaN(Number(retryHeader))
+            ? Math.ceil(Number(retryHeader))
+            : undefined;
+      throw new PollinationsSanaError(
+        data?.error || `Pollinations AI returned HTTP ${res.status}.`,
+        res.status || 502,
+        data?.code || "UPSTREAM_ERROR",
+        { retryAfterSeconds, fixUrl: data?.fixUrl }
+      );
+    }
+
+    return {
+      imageUrl: data.imageUrl,
+      isBase64: Boolean(data.isBase64 || data.imageUrl.startsWith("data:")),
+      resolvedRatio: data.aspectRatio || params.aspectRatio || "1:1",
+      width: data.width,
+      height: data.height,
+      modelUsed: data.modelUsed || selectedModel,
+      providerUsed: data.providerUsed || this.name,
+      aspectRatioNote: data.scaledDown
+        ? `Scaled to ${data.width}×${data.height} px within Pollinations Classic Sana's 768×768 area limit.`
+        : undefined,
+    };
+  }
+}
+
 export class AdiImagen1Provider implements ImageProvider {
   id = "adi_imagen_1";
   name = "Adi imagen 1";
@@ -757,8 +859,9 @@ export class ImageGenerationService {
     // 1.5 Cloudflare Workers AI FLUX.1 Schnell & FLUX.2 Klein 4B
     this.providers.push(new CloudflareFluxImageProvider());
     this.providers.push(new CloudflareFlux2KleinProvider());
-    // 2. Pollinations.ai (Free Flux)
+    // 2. Pollinations.ai (Free Flux) & Pollinations AI (sana) Classic
     this.providers.push(new PollinationsImageProvider());
+    this.providers.push(new PollinationsSanaImageProvider());
     // 3. Fallback Gemini providers (kept internally for fallback if needed)
     this.providers.push(new GeminiImageProvider("gemini-3.1-flash-image", "Gemini 3.1 Flash Image", "gemini-3.1-flash-image", aiClient));
     this.providers.push(new GeminiImageProvider("gemini", "Gemini Image", "gemini-3.1-flash-image", aiClient));
@@ -790,6 +893,9 @@ export class ImageGenerationService {
     }
     if (id === "pollinations" || id === "flux") {
       return this.providers.find(p => p.id === "pollinations");
+    }
+    if (id === "pollinations-sana" || id === "sana") {
+      return this.providers.find(p => p.id === "pollinations-sana");
     }
     if (id === "cloudflare-flux" || id === "cloudflare" || id === "@cf/black-forest-labs/flux-1-schnell") {
       return this.providers.find(p => p.id === "cloudflare-flux");
@@ -938,6 +1044,24 @@ Output ONLY the enhanced prompt following the exact internal structure above. Do
       const result = await cfProvider.generateImage(params);
       console.log(`[Debug] Success: ${cfProvider.name} took ${Date.now() - start}ms`);
       return { result, providerName: cfProvider.name };
+    }
+
+    const isStrictPollinationsSana =
+      modelId === "pollinations-sana" ||
+      modelId === "sana";
+
+    if (isStrictPollinationsSana) {
+      const sanaProvider = this.getProvider("pollinations-sana");
+      if (!sanaProvider) {
+        throw new PollinationsSanaError("Pollinations AI (sana) provider is not registered.", 500, "UPSTREAM_ERROR");
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("adi-image-generation-provider", { detail: { providerName: sanaProvider.name } }));
+      }
+      const start = Date.now();
+      const result = await sanaProvider.generateImage(params);
+      console.log(`[Debug] Success: ${sanaProvider.name} took ${Date.now() - start}ms`);
+      return { result, providerName: sanaProvider.name };
     }
 
     // Priority list: include Gemini multimodal edit when editing so image edits never drop the source photo

@@ -82,6 +82,7 @@ import type {
   AuteExecutionTraceEvent,
   PublicAuteToolDescriptor,
 } from "../types/aute";
+import { parseSSEStream, mergeContinuationText } from "../utils/sseParser";
 
 function unwrapTargetUrl(rawUrl: string): string {
   try {
@@ -296,17 +297,9 @@ async function* streamFromSSE(url: string, params: any) {
     throw err;
   }
 
-  const reader = res.body?.getReader();
-  if (!reader) throw new Error("Stream response body is not readable");
-  const decoder = new TextDecoder();
-  let buffer = "";
+  if (!res.body) throw new Error("Stream response body is not readable");
 
-  const parseAndYieldEvent = (evt: string) => {
-    const trimmed = evt.trim();
-    if (!trimmed.startsWith("data:")) return null;
-    const dataStr = trimmed.replace(/^data:\s*/, "").trim();
-    if (!dataStr || dataStr === "[DONE]") return null;
-
+  const parsePayload = (dataStr: string) => {
     try {
       const payload = JSON.parse(dataStr);
       if (payload.type === "error") {
@@ -347,6 +340,7 @@ async function* streamFromSSE(url: string, params: any) {
           model: payload.model,
           finishReason: payload.finishReason,
           truncated: Boolean(payload.truncated),
+          meta: payload.meta,
           candidates: [],
           functionCalls: [],
         };
@@ -366,27 +360,13 @@ async function* streamFromSSE(url: string, params: any) {
     return null;
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (value) {
-      buffer += decoder.decode(value, { stream: !done });
-    } else if (done) {
-      buffer += decoder.decode();
-    }
-    const events = buffer.split(/\r?\n\r?\n/);
-    buffer = done ? "" : (events.pop() || "");
-
-    for (const evt of events) {
-      const parsed = parseAndYieldEvent(evt);
-      if (parsed) yield parsed;
-    }
-    if (done) {
-      if (buffer.trim()) {
-        const parsed = parseAndYieldEvent(buffer);
-        if (parsed) yield parsed;
-      }
-      break;
-    }
+  for await (const frame of parseSSEStream(res.body, {
+    signal: abortSignal,
+    inactivityTimeoutMs: 14_500,
+  })) {
+    if (frame.isDone) break;
+    const parsed = parsePayload(frame.data);
+    if (parsed) yield parsed;
   }
 }
 
@@ -614,10 +594,18 @@ export async function askAdiClone(selectedText: string, abortSignal?: AbortSigna
   }
 }
 
+const USER_CONTEXT_CACHE_TTL_MS = 30_000;
+const userMemoryCache = new Map<string, { fetchedAt: number; value: string }>();
+const learningProfileCache = new Map<string, { fetchedAt: number; value: any }>();
+
 export async function getUserMemory(userId: string): Promise<string> {
     if (!userId) return "";
     if (typeof window !== "undefined" && localStorage.getItem("adi_reference_memories") === "false") {
         return "";
+    }
+    const cached = userMemoryCache.get(userId);
+    if (cached && Date.now() - cached.fetchedAt < USER_CONTEXT_CACHE_TTL_MS) {
+        return cached.value;
     }
     try {
         const [{ loadUserMemoryFromFirebase }, { loadUserMemoryFromSupabase }] = await Promise.all([
@@ -645,9 +633,12 @@ export async function getUserMemory(userId: string): Promise<string> {
                 const factsText = mergedMemories.map(m => `• ${m}`).join("\n");
                 combined = combined ? `${combined}\n\nKey Facts:\n${factsText}` : `Key Facts:\n${factsText}`;
             }
+            userMemoryCache.set(userId, { fetchedAt: Date.now(), value: combined });
             return combined;
         }
-        return localStorage.getItem(`adi_memory_summary_${userId}`) || "";
+        const fallbackLocal = localStorage.getItem(`adi_memory_summary_${userId}`) || "";
+        userMemoryCache.set(userId, { fetchedAt: Date.now(), value: fallbackLocal });
+        return fallbackLocal;
     } catch {
         return localStorage.getItem(`adi_memory_summary_${userId}`) || "";
     }
@@ -681,6 +672,7 @@ export async function saveUserMemoryExplicit(userId: string, fact: string): Prom
             const sbOk = sbRes.status === "fulfilled" && Boolean(sbRes.value);
             const fbOk = fbRes.status === "fulfilled";
             if (sbOk || fbOk) {
+                userMemoryCache.delete(userId);
                 return { saved: true, message: `Saved memory: "${cleanFact}"` };
             }
             throw new Error("Failed to save memory to cloud store.");
@@ -765,6 +757,7 @@ export async function deleteUserMemoryByQuery(userId: string, query: string): Pr
                     memories: filtered,
                 }),
             ]);
+            userMemoryCache.delete(userId);
             return {
                 removedCount,
                 message: removedCount > 0 ? `Removed ${removedCount} matching memory item(s).` : "No exact matching memory item found, summary checked."
@@ -1022,10 +1015,12 @@ class AgentActivityManager {
     description?: string,
     metadata?: any,
     action?: string,
-    customId?: string
+    customId?: string,
+    source?: "tool" | "model"
   ) {
     const id = customId || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 15));
     const now = Date.now();
+    const resolvedSource: "tool" | "model" = source || metadata?.source || "model";
     
     // Check if an existing event has this ID or matches the action & filename to update it in-place
     const existingIndex = this.events.findIndex(e => 
@@ -1035,11 +1030,20 @@ class AgentActivityManager {
 
     if (existingIndex >= 0) {
       const prev = this.events[existingIndex];
-      const endTime = status === 'completed' || status === 'failed' ? now : undefined;
+      const endTime = status === 'completed' || status === 'failed' || status === 'cancelled' ? now : undefined;
       const startTime = prev.startTime || prev.timestamp || now;
+      const hasResult =
+        metadata?.hasResult !== undefined
+          ? Boolean(metadata.hasResult)
+          : status === 'completed' || status === 'failed'
+          ? Boolean(prev.hasResult || metadata?.output !== undefined || metadata?.details?.stdout !== undefined)
+          : prev.hasResult;
       this.events[existingIndex] = {
         ...prev,
         title,
+        source: source || metadata?.source || prev.source || "model",
+        hasResult,
+        output: metadata?.output !== undefined ? metadata.output : prev.output,
         stateLabel: metadata?.stateLabel || mapEventTypeToStateLabel(type, title, status),
         description: description !== undefined ? description : prev.description,
         status,
@@ -1047,6 +1051,7 @@ class AgentActivityManager {
         action: action || prev.action,
         toolId: metadata?.toolId || prev.toolId,
         toolName: metadata?.toolName || prev.toolName,
+        argsSummary: metadata?.argsSummary || prev.argsSummary,
         details: metadata?.details || prev.details,
         error: status === 'failed' ? (metadata?.error || description) : prev.error,
         endTime,
@@ -1056,11 +1061,18 @@ class AgentActivityManager {
       return this.events[existingIndex].id;
     }
 
-    const startTime = status === 'running' ? now : now;
-    const endTime = status === 'completed' || status === 'failed' ? now : undefined;
+    const startTime = now;
+    const endTime = status === 'completed' || status === 'failed' || status === 'cancelled' ? now : undefined;
+    const hasResult =
+      metadata?.hasResult !== undefined
+        ? Boolean(metadata.hasResult)
+        : false;
     const event: AgentEvent = {
       id,
       type,
+      source: resolvedSource,
+      hasResult,
+      output: metadata?.output,
       title,
       stateLabel: metadata?.stateLabel || mapEventTypeToStateLabel(type, title, status),
       description,
@@ -1069,6 +1081,7 @@ class AgentActivityManager {
       action,
       toolId: metadata?.toolId,
       toolName: metadata?.toolName,
+      argsSummary: metadata?.argsSummary,
       details: metadata?.details,
       error: status === 'failed' ? (metadata?.error || description) : undefined,
       timestamp: now,
@@ -1111,16 +1124,35 @@ class AgentActivityManager {
         : trace.status === 'completed'
         ? 'completed'
         : 'running';
-    const existingIdx = this.events.findIndex((e) => e.id === trace.stepId);
+    const existingIdx = this.events.findIndex((e) => e.id === (trace.id || trace.stepId));
+    const hasRegisteredTool = Boolean(trace.toolName || trace.toolId);
+    const traceHasRealResult = Boolean(
+      trace.resultSummary ||
+      trace.error ||
+      trace.details?.stdout !== undefined ||
+      trace.details?.stderr !== undefined ||
+      trace.details?.exitCode !== undefined ||
+      trace.details?.hitsFound !== undefined ||
+      trace.details?.opened !== undefined
+    );
+    const traceOutput =
+      trace.details?.stdout !== undefined || trace.details?.stderr !== undefined
+        ? String(trace.details.stdout || trace.details.stderr || "")
+        : undefined;
     const eventPayload: AgentEvent = {
-      id: trace.stepId,
+      id: trace.id || trace.stepId || `trace_${Date.now()}`,
       type: evType,
+      source: hasRegisteredTool ? "tool" : "model",
+      hasResult: mappedStatus === "completed" || mappedStatus === "failed" ? traceHasRealResult : false,
+      ...(traceOutput !== undefined ? { output: traceOutput } : {}),
       title: trace.title || trace.stateLabel,
       stateLabel: trace.stateLabel,
       description: trace.description,
+      resultSummary: trace.resultSummary,
       status: mappedStatus,
       toolId: trace.toolId,
       toolName: trace.toolName,
+      argsSummary: trace.details?.args,
       details: trace.details,
       error: trace.error,
       timestamp: trace.startTime || Date.now(),
@@ -1141,13 +1173,25 @@ class AgentActivityManager {
     if (event) {
       event.status = status;
       event.stateLabel = metadata?.stateLabel || mapEventTypeToStateLabel(event.type, event.title, status);
+      if (metadata?.source) event.source = metadata.source;
+      if (metadata?.toolName) event.toolName = metadata.toolName;
+      if (metadata?.toolId) event.toolId = metadata.toolId;
+      if (metadata?.argsSummary) event.argsSummary = metadata.argsSummary;
+      if (metadata?.details) event.details = { ...(event.details || {}), ...metadata.details };
+      if (metadata?.output !== undefined) event.output = metadata.output;
+      if (metadata?.resultSummary !== undefined) event.resultSummary = metadata.resultSummary;
+      if (metadata?.hasResult !== undefined) {
+        event.hasResult = Boolean(metadata.hasResult);
+      } else if (status === 'completed' || status === 'failed') {
+        event.hasResult = Boolean(event.hasResult || description !== undefined || metadata?.resultSummary !== undefined);
+      }
       if (description !== undefined) event.description = description;
       if (metadata !== undefined) event.metadata = metadata;
-      if (status === 'completed' || status === 'failed') {
+      if (status === 'completed' || status === 'failed' || status === 'cancelled') {
         const end = Date.now();
         event.endTime = end;
         event.durationMs = Math.max(0, end - (event.startTime || event.timestamp || end));
-        if (status === 'failed') event.error = description;
+        if (status === 'failed') event.error = metadata?.error || description;
       }
       if (this.callback) this.callback([...this.events]);
     }
@@ -1158,10 +1202,18 @@ class AgentActivityManager {
     const now = Date.now();
     for (const event of this.events) {
       if (event.status === 'running' || event.status === 'pending') {
-        event.status = 'completed';
-        event.stateLabel = mapEventTypeToStateLabel(event.type, event.title, 'completed');
-        event.endTime = now;
-        event.durationMs = Math.max(0, now - (event.startTime || event.timestamp || now));
+        // Never fabricate a real result for a tool call that ended without returning one
+        if (event.source === 'tool') {
+          event.hasResult = false;
+          event.status = 'completed';
+          event.endTime = now;
+          event.durationMs = Math.max(0, now - (event.startTime || event.timestamp || now));
+        } else {
+          event.status = 'completed';
+          event.stateLabel = mapEventTypeToStateLabel(event.type, event.title, 'completed');
+          event.endTime = now;
+          event.durationMs = Math.max(0, now - (event.startTime || event.timestamp || now));
+        }
         changed = true;
       }
     }
@@ -1446,6 +1498,7 @@ export async function buildAdiSystemInstruction(options: {
   actualBackendModel?: string;
   hasPlugins?: boolean;
   hasWebSearch?: boolean;
+  compactMode?: boolean;
 }): Promise<string> {
   const {
     modelType,
@@ -1460,6 +1513,7 @@ export async function buildAdiSystemInstruction(options: {
     actualBackendModel,
     hasPlugins,
     hasWebSearch,
+    compactMode,
   } = options;
 
   let deviceType: "Mobile Device" | "Desktop/Laptop PC" | undefined;
@@ -1486,73 +1540,93 @@ export async function buildAdiSystemInstruction(options: {
   let activePersona: any = null;
 
   if (!isUnpersonalized) {
-    try {
-      const { auth, loadLearningProfileFromFirebase } = await import("./firebase");
-      if (auth.currentUser) {
-        // Safe display name ONLY — never pass email or UID into model-visible prompts
-        userDisplayName = auth.currentUser.displayName || undefined;
-
-        if (memoriesEnabled) {
-          userMemory = (await getUserMemory(auth.currentUser.uid)) || undefined;
-          try {
-            const idTok = await auth.currentUser.getIdToken();
-            if (idTok) {
-              const ctxRes = await Promise.race([
-                apiFetch("/api/memory/context", {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    Authorization: `Bearer ${idTok}`,
-                  },
-                  body: JSON.stringify({
-                    prompt: lastUserMsgLower,
-                    memoriesEnabled,
-                    isTemporaryChat,
-                    isUnpersonalized,
-                    limit: 6,
-                  }),
-                }),
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), 900)),
-              ]);
-              if (ctxRes && "ok" in ctxRes && ctxRes.ok) {
-                const ctxJson = await ctxRes.json();
-                if (ctxJson?.contextText) {
-                  userMemory = userMemory
-                    ? `${userMemory}\n\n${ctxJson.contextText}`
-                    : String(ctxJson.contextText);
-                }
-              }
-            }
-          } catch {}
-        }
-
-        try {
-          const profile = await loadLearningProfileFromFirebase(auth.currentUser.uid);
-          if (profile) {
-            learningProfile = {
-              weakAreas: profile.weakAreas || [],
-              topicPerformances: JSON.parse(profile.topicPerformances || "{}"),
-            };
-          }
-        } catch (e) {
-          console.error("Error loading learning profile", e);
-        }
-      }
-    } catch (e) {
-      console.warn("Could not load user context", e);
-    }
-
+    const memoryContextTimeoutMs = modelType === "lite" || modelType === "flash" ? 350 : 750;
     const personalization = getPersonalizationSettings();
     baseTone = personalization.baseTone;
     customInstructions = personalization.customInstructions;
 
     try {
-      const { getActivePersona } = await import("./personas");
-      const persona = getActivePersona();
-      if (persona && !persona.isDefault) {
-        activePersona = persona;
+      const [{ auth, loadLearningProfileFromFirebase }, personaMod] = await Promise.all([
+        import("./firebase"),
+        import("./personas").catch(() => ({ getActivePersona: null })),
+      ]);
+
+      if (personaMod?.getActivePersona) {
+        const persona = personaMod.getActivePersona();
+        if (persona && !persona.isDefault) {
+          activePersona = persona;
+        }
       }
-    } catch {}
+
+      if (auth.currentUser) {
+        const uid = auth.currentUser.uid;
+        // Safe display name ONLY — never pass email or UID into model-visible prompts
+        userDisplayName = auth.currentUser.displayName || undefined;
+
+        const memPromise = memoriesEnabled
+          ? getUserMemory(uid).catch(() => "")
+          : Promise.resolve("");
+
+        const v2CtxPromise = memoriesEnabled
+          ? (async () => {
+              try {
+                const idTok = await auth.currentUser?.getIdToken();
+                if (!idTok) return "";
+                const ctxRes = await Promise.race([
+                  apiFetch("/api/memory/context", {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      Authorization: `Bearer ${idTok}`,
+                    },
+                    body: JSON.stringify({
+                      prompt: lastUserMsgLower,
+                      memoriesEnabled,
+                      isTemporaryChat,
+                      isUnpersonalized,
+                      limit: 6,
+                    }),
+                  }),
+                  new Promise<null>((resolve) => setTimeout(() => resolve(null), memoryContextTimeoutMs)),
+                ]);
+                if (ctxRes && "ok" in ctxRes && ctxRes.ok) {
+                  const ctxJson = await ctxRes.json();
+                  return ctxJson?.contextText ? String(ctxJson.contextText) : "";
+                }
+              } catch {}
+              return "";
+            })()
+          : Promise.resolve("");
+
+        const lpCached = learningProfileCache.get(uid);
+        const lpPromise =
+          lpCached && Date.now() - lpCached.fetchedAt < USER_CONTEXT_CACHE_TTL_MS
+            ? Promise.resolve(lpCached.value)
+            : Promise.race([
+                loadLearningProfileFromFirebase(uid).then((p) => {
+                  learningProfileCache.set(uid, { fetchedAt: Date.now(), value: p });
+                  return p;
+                }),
+                new Promise<null>((resolve) => setTimeout(() => resolve(null), memoryContextTimeoutMs)),
+              ]).catch(() => null);
+
+        const [memVal, v2CtxVal, profile] = await Promise.all([memPromise, v2CtxPromise, lpPromise]);
+        if (memVal) userMemory = memVal;
+        if (v2CtxVal) {
+          userMemory = userMemory ? `${userMemory}\n\n${v2CtxVal}` : v2CtxVal;
+        }
+        if (profile) {
+          try {
+            learningProfile = {
+              weakAreas: profile.weakAreas || [],
+              topicPerformances: JSON.parse(profile.topicPerformances || "{}"),
+            };
+          } catch {}
+        }
+      }
+    } catch (e) {
+      console.warn("Could not load user context", e);
+    }
   }
 
   const nowDate = new Date();
@@ -1585,6 +1659,7 @@ export async function buildAdiSystemInstruction(options: {
     hasWebSearch,
     deviceType,
     currentDate: formattedCurrentDate,
+    compactMode,
   });
 
   return instruction;
@@ -1812,9 +1887,8 @@ export async function chatWithAdi(
     }
   }
 
-  // To prevent token limits (1M tokens), we keep only the last 20 messages
-  // and strip attachments from messages older than the last 3
-  const maxHistory = 20;
+  const hasAnyAttachmentInConv = normalizedMessages.some((m) => m.attachments && m.attachments.length > 0);
+  const maxHistory = (!hasAnyAttachmentInConv && (modelType === "lite" || modelType === "flash")) ? 14 : 20;
   let trimmedMessages = normalizedMessages;
   if (trimmedMessages.length > maxHistory) {
     trimmedMessages = trimmedMessages.slice(trimmedMessages.length - maxHistory);
@@ -1836,28 +1910,26 @@ export async function chatWithAdi(
     return newMsg;
   });
 
-  // Pre-process attachments to convert unsupported formats like SVG to WebP
-  for (let msg of trimmedMessages) {
-    if (msg.attachments && msg.attachments.length > 0) {
-      const processedAttachments: string[] = [];
-      for (const data of msg.attachments) {
-        const mime = data.match(/data:(.*?);/)?.[1] || "";
-        if (mime.includes("svg")) {
-          // Attempt conversion
-          const converted = await compressImageBase64(data, 0.9, 1024);
-          if (!converted.includes("svg")) {
-            processedAttachments.push(converted);
-          } else {
-            // Conversion failed (returned original SVG), we skip it to prevent crashes
-            console.warn("Skipped unsupported SVG attachment.");
-          }
-        } else {
-          processedAttachments.push(data);
-        }
+  // Pre-process attachments in parallel to convert unsupported formats like SVG to WebP
+  await Promise.all(
+    trimmedMessages.map(async (msg) => {
+      if (msg.attachments && msg.attachments.length > 0) {
+        const convertedList = await Promise.all(
+          msg.attachments.map(async (data) => {
+            const mime = data.match(/data:(.*?);/)?.[1] || "";
+            if (mime.includes("svg")) {
+              const converted = await compressImageBase64(data, 0.9, 1024);
+              if (!converted.includes("svg")) return converted;
+              console.warn("Skipped unsupported SVG attachment.");
+              return null;
+            }
+            return data;
+          })
+        );
+        msg.attachments = convertedList.filter((item): item is string => Boolean(item));
       }
-      msg.attachments = processedAttachments;
-    }
-  }
+    })
+  );
 
 
   let readingFileEventId: string | undefined = undefined;
@@ -1881,7 +1953,7 @@ export async function chatWithAdi(
 
   // Convert our messages to Gemini format
 
-  // Pre-resolve attachments & extract document content so BOTH Puter and Gemini receive every attachment accurately
+  // Pre-resolve attachments & extract document content in parallel so BOTH Puter and Gemini receive every attachment accurately
   type ResolvedAttachmentEntry = {
     mimeType: string;
     data: string;
@@ -1891,19 +1963,28 @@ export async function chatWithAdi(
   };
   const resolvedAttachmentsMap = new Map<string, ResolvedAttachmentEntry>();
 
+  const uniqueAttTasks: Array<{ att: string; mediaMeta?: MediaMetadata; fileName?: string }> = [];
+  const seenAttKeys = new Set<string>();
   for (const msg of trimmedMessages) {
     if (msg.attachments && msg.attachments.length > 0) {
       for (let i = 0; i < msg.attachments.length; i++) {
         const att = msg.attachments[i];
-        if (!att || resolvedAttachmentsMap.has(att)) continue;
-
+        if (!att || seenAttKeys.has(att)) continue;
+        seenAttKeys.add(att);
         const mediaMeta = msg.mediaItems?.find(
           (m) => m.downloadURL === att || (m.mediaId && att.includes(m.mediaId))
         ) || msg.mediaItems?.[i];
         const fileName = mediaMeta?.fileName || (!att.startsWith("data:") && !att.startsWith("blob:") ? att.split("/").pop()?.split("?")[0] : undefined);
+        uniqueAttTasks.push({ att, mediaMeta, fileName });
+      }
+    }
+  }
 
+  if (uniqueAttTasks.length > 0) {
+    const { getMediaBase64ForGemini } = await import("./mediaStorage");
+    await Promise.all(
+      uniqueAttTasks.map(async ({ att, mediaMeta, fileName }) => {
         try {
-          const { getMediaBase64ForGemini } = await import("./mediaStorage");
           const res = await getMediaBase64ForGemini(att);
           if (res && res.data) {
             const normalizedMime = inferMimeFromUrlOrMeta(att, res.mimeType, mediaMeta);
@@ -1931,8 +2012,8 @@ export async function chatWithAdi(
         } catch (attErr) {
           console.warn("[Attachment Resolve Notice]:", attErr);
         }
-      }
-    }
+      })
+    );
   }
 
   // Multimodal Vision: If the user is asking about Adi Studios, provide the official logo image
@@ -2105,6 +2186,27 @@ export async function chatWithAdi(
       ? "gemini-4-hydrogen"
       : "gemini-3.1-flash-lite";
 
+  const isSimpleConversationalTurn =
+    !hasAnyImageAttachment &&
+    !hasLastMsgAttachments &&
+    !isCanvasMode &&
+    userCreationMode !== "deep-research" &&
+    adiType !== "codex" &&
+    !hasConnectedPlugins &&
+    !autoDecision.signals.isCoding &&
+    !autoDecision.signals.is3D &&
+    lastUserMsg.trim().length > 0 &&
+    lastUserMsg.trim().length <= 180 &&
+    (modelType === "lite" || modelType === "flash" || astraFamily === "lite" || (astraFamily === "flux" && lastUserMsg.trim().length <= 90));
+
+  const wantsServerToolWorkflow = Boolean(
+    shouldSearchWebIntent ||
+    hasLastMsgAttachments ||
+    userCreationMode === "deep-research" ||
+    hasConnectedPlugins ||
+    /\b(browse|website|url|https?:\/\/|sheet|csv|spreadsheet|google\s+drive|file|document|workspace|research|ocr|mcp|tool|automation|python|chart|graph|command|terminal|shell|bash|run\s+node|ls\b|cat\b|grep\b|git\b|stdout|execute)\b/i.test(lastUserMsg)
+  );
+
   // Build unified Adi AI system instructions with accurate engine & model context
   let dynamicInstruction = await buildAdiSystemInstruction({
     modelType,
@@ -2119,22 +2221,21 @@ export async function chatWithAdi(
     actualBackendModel: activeEngine === "puter" ? predictedPuterModel : predictedGeminiPrimary,
     hasPlugins: hasConnectedPlugins,
     hasWebSearch: shouldSearchWebIntent,
+    compactMode: isSimpleConversationalTurn,
   });
 
-  // Discover server-side AUTE tools authorized and available for this user/turn
+  // Discover server-side AUTE tools without blocking simple conversational Lite turns
   let availableAuteServerTools: PublicAuteToolDescriptor[] = [];
   if (!isUnpersonalized && !isCanvasMode && adiType !== "codex") {
     try {
+      const auteFetchTimeoutMs = wantsServerToolWorkflow ? 1200 : 40;
       const auteRes = await Promise.race([
         fetchAuteTools(),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2200)),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), auteFetchTimeoutMs)),
       ]);
       if (auteRes && Array.isArray(auteRes.tools)) {
-        // Expose core AUTE tools, connected MCP tools, and authorized Browser/Computer tools
-        // (Plugin tools already execute through pluginDeclarations or AUTE cleanly)
         availableAuteServerTools = auteRes.tools.filter((t) => {
           if (t.availability?.status !== "available") return false;
-          // Exclude plugin_* mirror duplicates if local plugin catalog already declares them
           return t.category !== "plugin";
         });
       }
@@ -2232,7 +2333,16 @@ export async function chatWithAdi(
         if (readingFileEventId) activityManager.updateEvent(readingFileEventId, 'completed', 'Finished reading');
         activityManager.addEvent('PLANNING', 'Thinking...', 'running');
         if (puterHasSearchIntent) {
-          puterWebEventId = activityManager.addEvent('WEB_SEARCH', 'Searching the web...', 'running');
+          puterWebEventId = activityManager.addEvent(
+            'WEB_SEARCH',
+            'Searching the web...',
+            'running',
+            undefined,
+            { toolName: 'web_search', argsSummary: { query: currentLastUserMsgForEvents.replace(/\[web search active[^\]]*\]/gi, "").trim() } },
+            undefined,
+            undefined,
+            'tool'
+          );
         }
         if (isCanvasMode) {
           activityManager.addEvent('CODE_GENERATION', 'Working...', 'running');
@@ -2263,16 +2373,25 @@ export async function chatWithAdi(
               activityManager.updateEvent(
                 puterWebEventId,
                 'completed',
-                extracted.length > 0 ? `Found ${extracted.length} sources` : 'Search complete'
+                extracted.length > 0 ? `Found ${extracted.length} sources` : 'Search complete',
+                {
+                  hasResult: true,
+                  resultSummary: extracted.length > 0 ? `Found ${extracted.length} sources` : 'No sources returned',
+                  details: { args: { query: cleanedSearchQuery }, sourceCount: extracted.length },
+                }
               );
               puterWebEventId = undefined;
             }
           }
         } catch (puterSearchErr: any) {
           console.warn("[Puter Live Search Grounding Notice]:", puterSearchErr?.message?.slice(0, 120));
+          if (puterWebEventId) {
+            activityManager.updateEvent(puterWebEventId, 'failed', puterSearchErr?.message || 'Web search failed', { hasResult: true });
+            puterWebEventId = undefined;
+          }
         } finally {
           if (puterWebEventId) {
-            activityManager.updateEvent(puterWebEventId, 'completed', 'Search checked');
+            activityManager.updateEvent(puterWebEventId, 'completed', undefined, { hasResult: false });
             puterWebEventId = undefined;
           }
         }
@@ -2433,11 +2552,19 @@ export async function chatWithAdi(
           },
           onExecuteTool: async (toolName, args) => {
             const evId = activityManager.addEvent(
-              toolName.includes("web") ? "WEB_SEARCH" : "ANALYSIS",
-              `Running ${toolName}`,
+              toolName.includes("web") ? "WEB_SEARCH" : toolName === "run_command" || toolName.includes("code") ? "CODE_EXECUTION" : "TOOL_CALL",
+              toolName,
               "running",
-              `Executing ${toolName} via AUTE`,
-              { toolName, stateLabel: toolName.includes("open_webpage") ? "Opening website" : "Executing plugin" }
+              undefined,
+              {
+                toolName,
+                argsSummary: args,
+                stateLabel: toolName.includes("open_webpage") ? "Opening website" : toolName === "run_command" ? "Running command" : "Executing tool",
+                details: { args },
+              },
+              undefined,
+              undefined,
+              "tool"
             );
             try {
               const isLocalPlugin = plugins?.some((p) => p.tools.some((t) => t.name === toolName));
@@ -2449,7 +2576,11 @@ export async function chatWithAdi(
                   onPluginConfirm || (async () => false)
                 );
                 if (res.provenance) collectedPuterPluginSources.push(res.provenance);
-                activityManager.updateEvent(evId, res.success ? "completed" : "failed", res.success ? `Completed ${toolName}` : res.error);
+                activityManager.updateEvent(evId, res.success ? "completed" : "failed", res.success ? `Completed ${toolName}` : res.error, {
+                  hasResult: true,
+                  resultSummary: res.success ? `Completed ${toolName}` : res.error,
+                  details: { args, result: res.data },
+                });
                 return {
                   success: Boolean(res.success),
                   data: res.data,
@@ -2475,7 +2606,7 @@ export async function chatWithAdi(
                     })
                   : false;
                 if (!approved) {
-                  activityManager.updateEvent(evId, "failed", "User denied tool confirmation");
+                  activityManager.updateEvent(evId, "cancelled", "User denied tool confirmation", { hasResult: true });
                   return { success: false, error: "User denied confirmation for this action." };
                 }
                 execRes = await executeAuteTool({
@@ -2518,10 +2649,26 @@ export async function chatWithAdi(
                 }
               }
 
+              const execOutput =
+                execRes.data?.stdout !== undefined || execRes.data?.stderr !== undefined || execRes.data?.combinedOutput !== undefined
+                  ? String(execRes.data.stdout || execRes.data.combinedOutput || "")
+                  : undefined;
               activityManager.updateEvent(
                 evId,
                 execRes.success ? "completed" : "failed",
-                execRes.success ? `Completed ${toolName}` : execRes.error
+                execRes.success ? (execRes.data?.stdout ? String(execRes.data.stdout).split("\n")[0].slice(0, 80) : `Completed ${toolName}`) : execRes.error,
+                {
+                  hasResult: true,
+                  ...(execOutput !== undefined ? { output: execOutput } : {}),
+                  details: {
+                    args,
+                    ...(execRes.data?.command !== undefined ? { command: execRes.data.command } : {}),
+                    ...(execRes.data?.workdir !== undefined ? { workdir: execRes.data.workdir } : {}),
+                    ...(execRes.data?.exitCode !== undefined ? { exitCode: execRes.data.exitCode } : {}),
+                    ...(execRes.data?.stdout !== undefined ? { stdout: execRes.data.stdout } : {}),
+                    ...(execRes.data?.stderr !== undefined ? { stderr: execRes.data.stderr } : {}),
+                  },
+                }
               );
               return {
                 success: Boolean(execRes.success),
@@ -2532,7 +2679,7 @@ export async function chatWithAdi(
                 artifacts: newArtifacts,
               };
             } catch (toolErr: any) {
-              activityManager.updateEvent(evId, "failed", toolErr?.message || "Tool error");
+              activityManager.updateEvent(evId, "failed", toolErr?.message || "Tool error", { hasResult: true });
               return { success: false, error: toolErr?.message || "Tool execution failed" };
             }
           },
@@ -3320,8 +3467,16 @@ export async function chatWithAdi(
       "createFileArtifact",
       ...pluginDeclarations.map((d: any) => d.name),
     ]);
+    const shouldSearchWeb = hasWebSearchIntent(lastUserMessage, !!messages[messages.length - 1]?.attachments?.length);
     const auteServerDeclarations = availableAuteServerTools
-      .filter((t) => !existingDeclNames.has(t.name) && t.name !== "deep_research")
+      .filter((t) => {
+        if (existingDeclNames.has(t.name) || t.name === "deep_research") return false;
+        // Native googleSearch grounding handles live search reliably; exclude redundant web_search so Lite doesn't call it with {}
+        if (shouldSearchWeb && t.name === "web_search") return false;
+        // Inline images in contents are natively visible to the model; exclude redundant vision_analyze_image
+        if (hasAnyImageAttachment && t.name === "vision_analyze_image") return false;
+        return true;
+      })
       .map((t) => {
         const params = convertJsonSchemaToGeminiSchema(t.inputSchema, true);
         const decl: any = {
@@ -3342,7 +3497,6 @@ export async function chatWithAdi(
       ...auteServerDeclarations,
     ];
     const tools: any[] = [{ functionDeclarations: functionDecls }];
-    const shouldSearchWeb = hasWebSearchIntent(lastUserMessage, !!messages[messages.length - 1]?.attachments?.length);
     if (shouldSearchWeb) {
       tools.push({ googleSearch: {} });
     }
@@ -3715,9 +3869,34 @@ export async function chatWithAdi(
               if (!hasSearchedWeb) {
                 hasSearchedWeb = true;
                 if (activeWebSearchEventId) {
-                  activityManager.updateEvent(activeWebSearchEventId, 'completed', `Found ${collectedWebSources.length} sources`);
+                  activityManager.updateEvent(
+                    activeWebSearchEventId,
+                    'completed',
+                    `Found ${collectedWebSources.length} sources`,
+                    {
+                      source: 'tool',
+                      toolName: 'google_search',
+                      hasResult: true,
+                      resultSummary: `Found ${collectedWebSources.length} sources`,
+                      details: { sourceCount: collectedWebSources.length },
+                    }
+                  );
                 } else {
-                  activityManager.addEvent('WEB_SEARCH', 'Searching the web...', 'completed', `Found ${collectedWebSources.length} sources`);
+                  activityManager.addEvent(
+                    'WEB_SEARCH',
+                    'google_search',
+                    'completed',
+                    `Found ${collectedWebSources.length} sources`,
+                    {
+                      toolName: 'google_search',
+                      hasResult: true,
+                      resultSummary: `Found ${collectedWebSources.length} sources`,
+                      details: { sourceCount: collectedWebSources.length },
+                    },
+                    undefined,
+                    undefined,
+                    'tool'
+                  );
                 }
               }
             }
@@ -3733,7 +3912,20 @@ export async function chatWithAdi(
               console.log("[generateImage Tool] Suppressed tool call because user requested prompt/code or is in Codex mode.");
               continue;
             }
-            activityManager.addEvent('IMAGE_ANALYSIS', 'Generating the image', 'running');
+            const imgEvId = activityManager.addEvent(
+              'IMAGE_ANALYSIS',
+              'generateImage',
+              'running',
+              undefined,
+              {
+                toolName: 'generateImage',
+                argsSummary: { prompt: String((call.args as any)?.prompt || '').slice(0, 120) },
+                details: { args: { prompt: String((call.args as any)?.prompt || '').slice(0, 240) } },
+              },
+              undefined,
+              undefined,
+              'tool'
+            );
             const args = call.args as { prompt: string, useLastUploadedImage?: boolean, aspectRatio?: string };
             
             const promptLower = args.prompt.toLowerCase();
@@ -3919,6 +4111,9 @@ export async function chatWithAdi(
               const isCloudflareAnySelected =
                 effectiveImageApiModel === "cloudflare-flux" ||
                 effectiveImageApiModel === "cloudflare-flux-2-klein-4b";
+              const isPollinationsSanaSelected =
+                effectiveImageApiModel === "pollinations-sana" ||
+                effectiveImageApiModel === "sana";
               const effectiveDisplayRatio = isCloudflareFlux1Selected ? "1:1" : computedDisplayRatio;
 
               logImageRequestValidation({
@@ -4023,9 +4218,9 @@ export async function chatWithAdi(
                 console.warn("Image gen error in tool call block:", err.message);
                 const errMsg = err?.message || "";
                 const isLimitError = errMsg.includes("limit reached") || errMsg.includes("usage limit");
-                const isNoFallbackError = Boolean(err?.noFallback || isCloudflareAnySelected);
+                const isNoFallbackError = Boolean(err?.noFallback || isCloudflareAnySelected || isPollinationsSanaSelected);
                 if (isLimitError || isNoFallbackError) {
-                  const displayError = isNoFallbackError && !errMsg.startsWith("⚠️") ? `⚠️ ${errMsg || "Cloudflare FLUX image generation failed."}` : errMsg;
+                  const displayError = isNoFallbackError && !errMsg.startsWith("⚠️") ? `⚠️ ${errMsg || "Image generation failed."}` : errMsg;
                   fullText = fullText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, `\n\n${displayError}\n\n`);
                 } else {
                   try {
@@ -4051,6 +4246,11 @@ export async function chatWithAdi(
                     generatedImagesArr.push(fallbackUrl);
                     fullText = fullText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, "\n\n").trim();
                   }
+                }
+                if (generatedImagesArr.length > 0) {
+                  activityManager.updateEvent(imgEvId, 'completed', 'Image generated', { hasResult: true, resultSummary: 'Image generated' });
+                } else {
+                  activityManager.updateEvent(imgEvId, 'failed', 'Image generation produced no result', { hasResult: true });
                 }
                 if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
                 return "";
@@ -4081,6 +4281,7 @@ export async function chatWithAdi(
               artifactPromises.push((async () => {
                 try {
                   const { processFileManifest } = await import('./artifactService');
+                  let lastFileEvId = `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
                   const artifact = await processFileManifest({
                     type: args.type,
                     filename: args.filename,
@@ -4088,14 +4289,20 @@ export async function chatWithAdi(
                     content: args.content,
                     files: args.files
                   }, (fileEvent: AgentEvent) => {
-                    activityManager.addEvent(
+                    lastFileEvId = activityManager.addEvent(
                       fileEvent.type,
                       fileEvent.title,
                       fileEvent.status,
                       fileEvent.description,
-                      fileEvent.metadata,
+                      {
+                        ...(fileEvent.metadata || {}),
+                        toolName: 'createFileArtifact',
+                        argsSummary: { filename: args.filename, type: args.type },
+                        details: { args: { filename: args.filename, type: args.type } },
+                      },
                       fileEvent.action,
-                      fileEvent.id
+                      fileEvent.id || lastFileEvId,
+                      'tool'
                     );
                     if (streamCallback) {
                       streamCallback(
@@ -4111,6 +4318,11 @@ export async function chatWithAdi(
                     }
                   });
 
+                  activityManager.updateEvent(lastFileEvId, 'completed', `Created ${artifact.name}`, {
+                    hasResult: true,
+                    resultSummary: `Created ${artifact.name}`,
+                    details: { args: { filename: args.filename, type: args.type }, size: artifact.formattedSize },
+                  });
                   generatedArtifactsArr.push(artifact);
 
                   if (streamCallback) {
@@ -4129,11 +4341,13 @@ export async function chatWithAdi(
                   console.warn("Artifact creation error:", err);
                   activityManager.addEvent(
                     'file_generation', 
-                    `⚠️ File creation failed: ${err.message}`, 
+                    'createFileArtifact', 
                     'failed', 
                     err.message,
+                    { toolName: 'createFileArtifact', argsSummary: { filename: args.filename }, hasResult: true, error: err.message },
+                    'failed',
                     undefined,
-                    'failed'
+                    'tool'
                   );
                   generatedArtifactsArr.push({
                     id: `err-${Date.now()}`,
@@ -4407,6 +4621,7 @@ export async function chatWithAdi(
                   topicPerformances: JSON.stringify(topicMap),
                   updatedAt: Date.now(),
                 });
+                learningProfileCache.delete(uid);
                 callObj.executionResult = { updated: true, topic: entry.topicName };
               } catch (learnErr: any) {
                 console.warn("[reportLearningPerformance] Update warning:", learnErr?.message);
@@ -4416,7 +4631,20 @@ export async function chatWithAdi(
             const targetPlugin = plugins.find(p => p.tools.some(t => t.name === call.name));
             const targetTool = targetPlugin?.tools.find(t => t.name === call.name);
             if (targetPlugin && targetTool) {
-              activityManager.addEvent('ANALYSIS', `Executing ${targetPlugin.name}: ${targetTool.displayName}`, 'running');
+              const pluginEvId = activityManager.addEvent(
+                'PLUGIN_EXECUTION',
+                call.name,
+                'running',
+                undefined,
+                {
+                  toolName: call.name,
+                  argsSummary: (call.args as any) || {},
+                  details: { plugin: targetPlugin.name, args: (call.args as any) || {} },
+                },
+                undefined,
+                undefined,
+                'tool'
+              );
               const callObj = { call, targetPlugin, targetTool, executionResult: null as any };
               pluginCallsThisRound.push(callObj);
               pluginPromises.push((async () => {
@@ -4432,16 +4660,20 @@ export async function chatWithAdi(
                     collectedPluginSources.push(result.provenance);
                   }
                   if (result.success) {
-                    activityManager.addEvent('ANALYSIS', `Completed ${targetPlugin.name} action`, 'completed');
+                    activityManager.updateEvent(pluginEvId, 'completed', `Completed ${targetPlugin.name}: ${targetTool.displayName}`, {
+                      hasResult: true,
+                      resultSummary: `Completed ${targetTool.displayName}`,
+                      details: { plugin: targetPlugin.name, args: (call.args as any) || {} },
+                    });
                   } else {
-                    activityManager.addEvent('ANALYSIS', `Plugin action failed: ${result.error}`, 'failed');
+                    activityManager.updateEvent(pluginEvId, 'failed', result.error || 'Plugin action failed', { hasResult: true, error: result.error });
                   }
                   if (streamCallback) {
                     streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit, collectedWebSources.length > 0 ? collectedWebSources : undefined, collectedPluginSources.length > 0 ? collectedPluginSources : undefined);
                   }
                 } catch (err: any) {
                   callObj.executionResult = { success: false, error: err.message };
-                  activityManager.addEvent('ANALYSIS', `Plugin error: ${err.message}`, 'failed');
+                  activityManager.updateEvent(pluginEvId, 'failed', err.message, { hasResult: true, error: err.message });
                   if (streamCallback) {
                     streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit, collectedWebSources.length > 0 ? collectedWebSources : undefined, collectedPluginSources.length > 0 ? collectedPluginSources : undefined);
                   }
@@ -4450,8 +4682,35 @@ export async function chatWithAdi(
             }
           } else if (availableAuteServerTools.some((t) => t.name === call.name)) {
             const auteMeta = availableAuteServerTools.find((t) => t.name === call.name)!;
-            const callSig = `${call.name}:${JSON.stringify(call.args || {})}`;
-            const callObj = { call, auteMeta, executionResult: null as any };
+            const normalizedArgs: Record<string, any> = { ...((call.args as any) || {}) };
+
+            if (call.name === "web_search") {
+              const rawQ =
+                normalizedArgs.query ||
+                normalizedArgs.q ||
+                normalizedArgs.searchQuery ||
+                normalizedArgs.search_query ||
+                normalizedArgs.keywords ||
+                normalizedArgs.question ||
+                normalizedArgs.topic ||
+                normalizedArgs.prompt ||
+                (Array.isArray(normalizedArgs.queries) ? normalizedArgs.queries[0] : "");
+              const cleanQ = typeof rawQ === "string" ? rawQ.trim() : "";
+              if (!cleanQ) {
+                const fallbackQuery = (lastUserMsg || "")
+                  .replace(/^\[(?:Canvas App Creation Request|Deep Research & Multi-Step Browsing Request|Deep Research & Reasoning Request|Music Track Generation|Video Generation Request|Web Search Active:[^\]]*|Deep Think Active:[^\]]*)\]:\s*/i, "")
+                  .trim()
+                  .slice(0, 240);
+                if (fallbackQuery) {
+                  normalizedArgs.query = fallbackQuery;
+                }
+              } else {
+                normalizedArgs.query = cleanQ;
+              }
+            }
+
+            const callSig = `${call.name}:${JSON.stringify(normalizedArgs)}`;
+            const callObj = { call: { ...call, args: normalizedArgs }, auteMeta, executionResult: null as any };
             auteCallsThisRound.push(callObj);
 
             if (seenAuteSignatures.has(callSig)) {
@@ -4468,22 +4727,63 @@ export async function chatWithAdi(
                 ? "Opening website"
                 : call.name === "web_search"
                 ? "Searching the web"
+                : call.name === "run_command" || call.name === "code_execute_sandbox" || call.name === "data_run_python"
+                ? "Running command"
                 : call.name.startsWith("workspace_")
                 ? "Reading files"
                 : "Executing tool";
             const evId = activityManager.addEvent(
-              call.name.includes("web") ? "WEB_SEARCH" : "ANALYSIS",
-              `${auteMeta.displayName || call.name}`,
+              call.name.includes("web")
+                ? "WEB_SEARCH"
+                : call.name === "run_command" || call.name === "code_execute_sandbox" || call.name === "data_run_python"
+                ? "CODE_EXECUTION"
+                : call.name.startsWith("workspace_") || call.name.startsWith("file_read")
+                ? "FILE_READING"
+                : "TOOL_CALL",
+              auteMeta.displayName || call.name,
               "running",
-              auteMeta.description,
-              { toolId: auteMeta.id, toolName: call.name, stateLabel: stepLabel }
+              undefined,
+              {
+                toolId: auteMeta.id,
+                toolName: call.name,
+                argsSummary: normalizedArgs,
+                stateLabel: stepLabel,
+                details: { args: normalizedArgs },
+              },
+              undefined,
+              undefined,
+              "tool"
             );
 
             autePromises.push((async () => {
               try {
+                if (call.name === "vision_analyze_image") {
+                  const rawImg =
+                    normalizedArgs.imageDataUrl ||
+                    normalizedArgs.image ||
+                    normalizedArgs.dataUrl ||
+                    normalizedArgs.imageUrl ||
+                    normalizedArgs.image_url;
+                  if (typeof rawImg === "string" && rawImg.startsWith("data:image/")) {
+                    normalizedArgs.imageDataUrl = rawImg;
+                  } else if (!normalizedArgs.fileId) {
+                    const fallbackImg = await resolveLatestSourceImageForEdit();
+                    if (fallbackImg?.base64) {
+                      normalizedArgs.imageDataUrl = `data:${fallbackImg.mimeType};base64,${fallbackImg.base64}`;
+                    } else {
+                      callObj.executionResult = {
+                        success: false,
+                        error: "No valid image payload was supplied to vision_analyze_image. Inspect attached images directly from inline context.",
+                      };
+                      activityManager.updateEvent(evId, "failed", "Skipped invalid vision_analyze_image call");
+                      return;
+                    }
+                  }
+                }
+
                 let execRes = await executeAuteTool({
                   toolName: call.name,
-                  args: (call.args as any) || {},
+                  args: normalizedArgs,
                   signal: abortSignal,
                 });
 
@@ -4497,7 +4797,7 @@ export async function chatWithAdi(
                         toolName: call.name,
                         toolDisplayName: auteMeta.displayName || call.name,
                         description: execRes.error || `Allow Adi AI to run ${call.name}?`,
-                        parameters: (call.args as any) || {},
+                        parameters: normalizedArgs,
                         isDestructive: Boolean(auteMeta.isDestructive),
                         onConfirm: () => {},
                         onCancel: () => {},
@@ -4510,7 +4810,7 @@ export async function chatWithAdi(
                   }
                   execRes = await executeAuteTool({
                     toolName: call.name,
-                    args: (call.args as any) || {},
+                    args: normalizedArgs,
                     confirmed: true,
                     confirmationToken: execRes.confirmationToken,
                     signal: abortSignal,
@@ -4552,12 +4852,35 @@ export async function chatWithAdi(
                   }
                 }
 
+                const execOutput =
+                  execRes.data?.stdout !== undefined ||
+                  execRes.data?.stderr !== undefined ||
+                  execRes.data?.combinedOutput !== undefined
+                    ? String(execRes.data.stdout || execRes.data.combinedOutput || "")
+                    : undefined;
                 activityManager.updateEvent(
                   evId,
                   execRes.success ? "completed" : "failed",
                   execRes.success
-                    ? (execRes.data?.title ? `Completed: ${execRes.data.title}` : `Completed ${call.name}`)
-                    : execRes.error || "Tool execution failed"
+                    ? (execRes.data?.command
+                        ? `exit ${execRes.data?.exitCode ?? 0}`
+                        : execRes.data?.title
+                        ? `Completed: ${execRes.data.title}`
+                        : `Completed ${call.name}`)
+                    : execRes.error || "Tool execution failed",
+                  {
+                    hasResult: true,
+                    ...(execOutput !== undefined ? { output: execOutput } : {}),
+                    details: {
+                      args: normalizedArgs,
+                      ...(execRes.data?.command !== undefined ? { command: execRes.data.command } : {}),
+                      ...(execRes.data?.workdir !== undefined ? { workdir: execRes.data.workdir } : {}),
+                      ...(execRes.data?.exitCode !== undefined ? { exitCode: execRes.data.exitCode } : {}),
+                      ...(execRes.data?.stdout !== undefined ? { stdout: execRes.data.stdout } : {}),
+                      ...(execRes.data?.stderr !== undefined ? { stderr: execRes.data.stderr } : {}),
+                      ...(execRes.data?.entries !== undefined ? { entries: execRes.data.entries } : {}),
+                    },
+                  }
                 );
                 if (streamCallback) {
                   streamCallback(
@@ -4573,7 +4896,10 @@ export async function chatWithAdi(
                 }
               } catch (auteErr: any) {
                 callObj.executionResult = { success: false, error: auteErr?.message || "Tool error" };
-                activityManager.updateEvent(evId, "failed", auteErr?.message || "Tool execution failed");
+                activityManager.updateEvent(evId, "failed", auteErr?.message || "Tool execution failed", {
+                  hasResult: true,
+                  error: auteErr?.message || "Tool execution failed",
+                });
               }
             })());
           }
@@ -4586,24 +4912,28 @@ export async function chatWithAdi(
         let appended = false;
         
         if (chunkText) {
-          if (autoRefineRetries > 0 && chunkTextForCurrentRun.length < 100) {
-              // We are just starting a new continuation run, model might try to say "Here is the rest" or output backticks.
-              // We strip anything before the first newline if it looks like markdown snippet or conversational intro.
-              chunkText = chunkText.replace(/^```[a-z]*\n/i, '');
-              chunkText = chunkText.replace(/^(Here is|Continuing).*?\n/i, '');
+          if (autoRefineRetries > 0 && chunkTextForCurrentRun.length < 160) {
+            // Strip leading continuation preamble and deduplicate seam overlap
+            chunkText = chunkText.replace(/^```[a-z]*\n/i, '');
+            chunkText = chunkText.replace(/^(Here is|Continuing).*?\n/i, '');
+            fullText = mergeContinuationText(fullText, chunkText);
+          } else {
+            fullText += chunkText;
           }
-          
-          fullText += chunkText;
           chunkTextForCurrentRun += chunkText;
           appended = true;
 
-          // Mark active web search complete once actual answer streaming begins
+          // Mark active web search as having no tool result if streaming began without grounding metadata
           if (activeWebSearchEventId && !hasSearchedWeb && chunkText.trim().length > 0) {
             hasSearchedWeb = true;
             activityManager.updateEvent(
               activeWebSearchEventId,
               'completed',
-              collectedWebSources.length > 0 ? `Found ${collectedWebSources.length} sources` : 'Search complete'
+              undefined,
+              {
+                hasResult: collectedWebSources.length > 0,
+                ...(collectedWebSources.length > 0 ? { source: 'tool', toolName: 'google_search', resultSummary: `Found ${collectedWebSources.length} sources` } : {}),
+              }
             );
           }
         }
@@ -5463,32 +5793,8 @@ export async function chatWithAdi(
         if (streamCallback) streamCallback(placeholder, [], undefined);
         
         const seed = Math.floor(Math.random() * 99999999);
-        let qualitySuffix = "";
-        let delay = 4000;
-        
-        if (modelType === "flash") {
-            delay = 0;
-            qualitySuffix = "beautiful composition, good quality";
-        } else if (modelType === "standard") {
-            delay = 3000 + Math.random() * 2000;
-            qualitySuffix = "masterpiece, best quality, high detailing, highly structured, beautiful composition";
-        } else if (modelType === "pro") {
-            delay = 6000 + Math.random() * 2000;
-            qualitySuffix = "masterpiece, ultra high quality, ultra detailing, 8k resolution, perfect structure, gorgeous lighting, cinematic photography";
-        }
-        
         const cleanCatchPrompt = (lastMsg || "").replace(/\[NEGATIVE(?:\s*CONSTRAINTS)?\][\s\S]*$/i, " ").replace(/\[[^\]]{1,40}\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 420);
         const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanCatchPrompt || "masterpiece image")}?width=1024&height=1024&nologo=true&seed=${seed}`;
-        
-        await new Promise(r => setTimeout(r, Math.min(delay, 3000)));
-
-        const finalizingPlaceholder = `\n\n<adi-generating-image data-ratio="1:1" data-prompt="${encodedPrompt}" data-status="finalizing"></adi-generating-image>\n\n`;
-        if (streamCallback) streamCallback(finalizingPlaceholder, [], undefined);
-        await new Promise(r => setTimeout(r, 800));
-
-        const loadingPlaceholder = `\n\n<adi-generating-image data-ratio="1:1" data-prompt="${encodedPrompt}" data-status="loading"></adi-generating-image>\n\n`;
-        if (streamCallback) streamCallback(loadingPlaceholder, [], undefined);
-        await new Promise(r => setTimeout(r, 700));
         
         if (streamCallback) streamCallback("Here is the image you requested:", [url], undefined);
         return { actualModelUsed, actualThinkingUsed, text: "Here is the image you requested:",

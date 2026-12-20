@@ -59,9 +59,13 @@ import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.js";
 import { getBrowserRuntimeStatus, probeBrowserRuntimeHealth } from "./tools/browserAgent.js";
 import { getComputerUseRuntimeStatus, probeComputerUseHealth } from "./tools/computerUse.js";
 
+import { initSseResponse, flushSseResponse } from "../core/streamHelpers.js";
+
 export interface AuteRoutesOptions {
   authAdmin?: any;
 }
+
+const TOOL_CONTEXT_CACHE_TTL_MS = 20_000;
 
 export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
   const router = Router();
@@ -69,23 +73,58 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
 
   initializeAuteRegistry();
 
+  const toolContextCache = new Map<string, { policy: any; mcpList: any[]; expiresAt: number }>();
+  const toolContextInFlight = new Map<string, Promise<{ policy: any; mcpList: any[] }>>();
+
+  const invalidateUserToolContextCache = (userId?: string) => {
+    if (!userId) return;
+    toolContextCache.delete(userId);
+    toolContextInFlight.delete(userId);
+  };
+
   async function buildToolContext(req: any, signal?: AbortSignal): Promise<AuteToolContext> {
     const caller = await resolveCallerIdentity(req, authAdmin);
     if (caller.isAuthenticated && caller.userId) {
-      const [policy, mcpList] = await Promise.all([
-        hydrateUserPermissionPolicy(caller.userId, true),
-        hydrateUserMcpServers(caller.userId).catch(() => []),
-        hydrateUserPluginsFromStore(caller.userId).catch(() => []),
-        hydrateUserCustomTools(caller.userId).catch(() => []),
-        hydrateDeveloperTools(caller.userId).catch(() => []),
-      ]);
-      for (const m of mcpList) {
+      const uid = caller.userId;
+      let hydrated = toolContextCache.get(uid);
+      if (!hydrated || Date.now() >= hydrated.expiresAt) {
+        let pending = toolContextInFlight.get(uid);
+        if (!pending) {
+          pending = (async () => {
+            const [policy, mcpList] = await Promise.all([
+              hydrateUserPermissionPolicy(uid, true),
+              hydrateUserMcpServers(uid).catch(() => []),
+              hydrateUserPluginsFromStore(uid).catch(() => []),
+              hydrateUserCustomTools(uid).catch(() => []),
+              hydrateDeveloperTools(uid).catch(() => []),
+            ]);
+            const entry = {
+              policy,
+              mcpList,
+              expiresAt: Date.now() + TOOL_CONTEXT_CACHE_TTL_MS,
+            };
+            if (toolContextCache.size > 200) {
+              const oldest = toolContextCache.keys().next().value;
+              if (oldest) toolContextCache.delete(oldest);
+            }
+            toolContextCache.set(uid, entry);
+            return { policy, mcpList };
+          })().finally(() => {
+            toolContextInFlight.delete(uid);
+          });
+          toolContextInFlight.set(uid, pending);
+        }
+        const resolved = await pending;
+        hydrated = { ...resolved, expiresAt: Date.now() + TOOL_CONTEXT_CACHE_TTL_MS };
+      }
+
+      for (const m of hydrated.mcpList) {
         if (m.approved && m.enabled) syncMcpServerToolsInRegistry(m, globalToolRegistry);
       }
       return {
-        userId: caller.userId,
+        userId: uid,
         isAuthenticated: true,
-        grantedPermissions: policy.allowedScopes,
+        grantedPermissions: hydrated.policy.allowedScopes,
         signal,
       };
     }
@@ -216,9 +255,7 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
       ctx.confirmedActions = new Set(confirmedTools.map((s: any) => String(s)));
     }
 
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("X-Accel-Buffering", "no");
+    initSseResponse(res);
 
     const ac = new AbortController();
     req.on("close", () => {
@@ -228,6 +265,7 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
     const sendEvent = (eventType: string, data: any) => {
       if (res.writableEnded) return;
       res.write(`data: ${JSON.stringify({ type: eventType, data })}\n\n`);
+      flushSseResponse(res);
     };
 
     ctx.signal = ac.signal;
@@ -249,10 +287,12 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
       if (outcome.pendingConfirmation) sendEvent("confirmation", outcome.pendingConfirmation);
       sendEvent("done", outcome);
       res.write("data: [DONE]\n\n");
+      flushSseResponse(res);
       res.end();
     } catch (err: any) {
       sendEvent("error", { error: err?.message || "Agent execution failed." });
       res.write("data: [DONE]\n\n");
+      flushSseResponse(res);
       res.end();
     }
   });
@@ -275,9 +315,7 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
       return res.status(400).json({ error: "topic is required" });
     }
 
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("X-Accel-Buffering", "no");
+    initSseResponse(res);
 
     const ac = new AbortController();
     req.on("close", () => {
@@ -287,6 +325,7 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
     const sendEvent = (eventType: string, data: any) => {
       if (res.writableEnded) return;
       res.write(`data: ${JSON.stringify({ type: eventType, data })}\n\n`);
+      flushSseResponse(res);
     };
 
     try {
@@ -411,6 +450,7 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
     const caller = await requireAuthenticatedCaller(req, res, authAdmin);
     if (!caller) return;
     await deleteUserMcpServerAsync(caller.userId, req.params.serverId);
+    invalidateUserToolContextCache(caller.userId);
     res.json({ success: true });
   });
 
@@ -433,6 +473,7 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
       ...(typeof allowBrowserAgent === "boolean" ? { allowBrowserAgent } : {}),
       ...(typeof allowComputerUse === "boolean" ? { allowComputerUse } : {}),
     });
+    invalidateUserToolContextCache(caller.userId);
     res.json({ policy: updated });
   });
 

@@ -26,8 +26,7 @@ import {
   Minimize2,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { vscDarkPlus, vs } from "react-syntax-highlighter/dist/esm/styles/prism";
+import { SyntaxHighlighter, vscDarkPlus, vs } from "./CodeSyntaxHighlighter";
 import JSZip from "jszip";
 import { ChatSession, Message } from "../types";
 

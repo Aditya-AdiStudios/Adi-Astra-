@@ -26,27 +26,41 @@ function decodeHtmlEntities(input: string): string {
 
 export function extractLatestUserText(contentsInput: any): string {
   if (!contentsInput) return "";
-  if (typeof contentsInput === "string") return contentsInput;
+  if (typeof contentsInput === "string") return cleanUserSearchInput(contentsInput);
   if (Array.isArray(contentsInput)) {
     for (let i = contentsInput.length - 1; i >= 0; i--) {
       const msg = contentsInput[i];
       if (!msg) continue;
-      if (typeof msg === "string") return msg;
-      if (msg.role === "user" || i === contentsInput.length - 1) {
-        if (typeof msg.content === "string") return msg.content;
+      if (typeof msg === "string") {
+        const cleaned = cleanUserSearchInput(msg);
+        if (cleaned) return cleaned;
+        continue;
+      }
+      if (msg.role === "user") {
+        if (typeof msg.content === "string") {
+          const cleaned = cleanUserSearchInput(msg.content);
+          if (cleaned) return cleaned;
+        }
         if (Array.isArray(msg.parts)) {
+          // Skip synthetic tool-response user messages so we always extract the actual user prompt
+          const hasOnlyFnResponses = msg.parts.every((p: any) => p?.functionResponse && !p?.text);
+          if (hasOnlyFnResponses) continue;
           const txt = msg.parts
             .filter((p: any) => typeof p?.text === "string" && !p.text.includes("[Attached File:"))
             .map((p: any) => p.text)
             .join(" ")
             .trim();
-          if (txt) return txt;
+          const cleaned = cleanUserSearchInput(txt);
+          if (cleaned) return cleaned;
         }
-        if (typeof msg.text === "string") return msg.text;
+        if (typeof msg.text === "string") {
+          const cleaned = cleanUserSearchInput(msg.text);
+          if (cleaned) return cleaned;
+        }
       }
     }
   } else if (Array.isArray(contentsInput.parts)) {
-    return contentsInput.parts.map((p: any) => p?.text || "").join(" ").trim();
+    return cleanUserSearchInput(contentsInput.parts.map((p: any) => p?.text || "").join(" "));
   }
   return "";
 }

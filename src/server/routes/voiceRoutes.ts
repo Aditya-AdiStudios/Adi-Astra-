@@ -114,63 +114,79 @@ export function createVoiceRoutes(): Router {
         });
       };
 
-      const candidateVoices = requestedVoice === "Aoede" ? ["Aoede", "Kore"] : [requestedVoice, "Kore"];
+      const fallbackModel =
+        primaryModel === "gemini-3.8-flash-tts" ? "gemini-3.8-flash-lite-tts" : "gemini-3.8-flash-tts";
+
+      // Always preserve the exact requested voice — never silently substitute another voice on retry
       const attempts: Array<{
         apiVersion: "v1beta" | "v1alpha";
         modelId: string;
         voiceName: string;
         withSpeechMetadata: boolean;
-      }> = [];
-      for (const vName of Array.from(new Set(candidateVoices))) {
-        attempts.push({ apiVersion: "v1beta", modelId: primaryModel, voiceName: vName, withSpeechMetadata: true });
-        attempts.push({ apiVersion: "v1alpha", modelId: primaryModel, voiceName: vName, withSpeechMetadata: true });
-        attempts.push({ apiVersion: "v1beta", modelId: primaryModel, voiceName: vName, withSpeechMetadata: false });
-      }
-      attempts.push({
-        apiVersion: "v1beta",
-        modelId: "gemini-3.8-flash-tts",
-        voiceName: requestedVoice === "Aoede" ? "Kore" : requestedVoice,
-        withSpeechMetadata: true,
-      });
-      attempts.push({
-        apiVersion: "v1beta",
-        modelId: "gemini-3.8-flash-lite-tts",
-        voiceName: requestedVoice === "Aoede" ? "Kore" : requestedVoice,
-        withSpeechMetadata: false,
-      });
+      }> = [
+        { apiVersion: "v1beta", modelId: primaryModel, voiceName: requestedVoice, withSpeechMetadata: true },
+        { apiVersion: "v1beta", modelId: primaryModel, voiceName: requestedVoice, withSpeechMetadata: false },
+        { apiVersion: "v1alpha", modelId: primaryModel, voiceName: requestedVoice, withSpeechMetadata: true },
+        { apiVersion: "v1beta", modelId: fallbackModel, voiceName: requestedVoice, withSpeechMetadata: true },
+        { apiVersion: "v1beta", modelId: fallbackModel, voiceName: requestedVoice, withSpeechMetadata: false },
+      ];
 
       let ttsResponse: any = null;
       let usedModel = primaryModel;
       let usedVoice: string = requestedVoice;
       let lastErr: any = null;
 
-      for (const attempt of attempts) {
-        for (const keyEntry of keyPool) {
-          try {
-            const resp = await invokeTts(
-              keyEntry.key,
-              attempt.apiVersion,
-              attempt.modelId,
-              attempt.voiceName,
-              attempt.withSpeechMetadata
-            );
-            const audioData =
-              resp?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data ||
-              resp?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data)?.inlineData?.data;
-            if (audioData) {
-              ttsResponse = resp;
-              usedModel = attempt.modelId;
-              usedVoice = attempt.voiceName;
-              break;
-            }
-          } catch (err: any) {
-            lastErr = err;
-            if (!isKeyFailoverWorthyError(err)) {
-              break;
+      const isTransientErr = (err: any) => {
+        const status = Number(err?.status || err?.statusCode || 0);
+        const msg = String(err?.message || "").toLowerCase();
+        return (
+          status === 429 ||
+          status >= 500 ||
+          msg.includes("timeout") ||
+          msg.includes("temporar") ||
+          msg.includes("unavailable") ||
+          msg.includes("overloaded") ||
+          msg.includes("econnreset") ||
+          msg.includes("fetch failed") ||
+          !status
+        );
+      };
+
+      const runAttempts = async () => {
+        for (const attempt of attempts) {
+          for (const keyEntry of keyPool) {
+            try {
+              const resp = await invokeTts(
+                keyEntry.key,
+                attempt.apiVersion,
+                attempt.modelId,
+                attempt.voiceName,
+                attempt.withSpeechMetadata
+              );
+              const audioData =
+                resp?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data ||
+                resp?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data)?.inlineData?.data;
+              if (audioData) {
+                ttsResponse = resp;
+                usedModel = attempt.modelId;
+                usedVoice = attempt.voiceName;
+                break;
+              }
+            } catch (err: any) {
+              lastErr = err;
+              if (!isKeyFailoverWorthyError(err)) {
+                break;
+              }
             }
           }
+          if (ttsResponse) break;
         }
-        if (ttsResponse) break;
+      };
+
+      await runAttempts();
+      if (!ttsResponse && (!lastErr || isTransientErr(lastErr))) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await runAttempts();
       }
 
       const base64Audio =
@@ -190,6 +206,7 @@ export function createVoiceRoutes(): Router {
         mimeType,
         model: usedModel,
         voiceName: usedVoice,
+        requestedVoice,
         languageName: resolvedLangName,
         languageCode: resolvedBcp47,
       });
@@ -237,7 +254,10 @@ export function createVoiceRoutes(): Router {
           }) with native pronunciation and ${toneHint}.`
         : `Speak clearly and naturally matching the exact language of the text with authentic native pronunciation and ${toneHint}.`;
 
-      const fallbackVoice = requestedVoice === "Aoede" ? "Kore" : "Zephyr";
+      const fallbackModel =
+        primaryModel === "gemini-3.8-flash-tts" ? "gemini-3.8-flash-lite-tts" : "gemini-3.8-flash-tts";
+
+      // Always preserve the exact requested voice — never silently substitute another voice on retry
       const attempts: Array<{
         apiVersion: "v1beta" | "v1alpha";
         modelId: string;
@@ -245,11 +265,10 @@ export function createVoiceRoutes(): Router {
         withSpeechMetadata: boolean;
       }> = [
         { apiVersion: "v1beta", modelId: primaryModel, voiceName: requestedVoice, withSpeechMetadata: true },
-        { apiVersion: "v1beta", modelId: "gemini-3.8-flash-tts", voiceName: requestedVoice, withSpeechMetadata: true },
         { apiVersion: "v1beta", modelId: primaryModel, voiceName: requestedVoice, withSpeechMetadata: false },
         { apiVersion: "v1alpha", modelId: primaryModel, voiceName: requestedVoice, withSpeechMetadata: true },
-        { apiVersion: "v1beta", modelId: "gemini-3.8-flash-tts", voiceName: fallbackVoice, withSpeechMetadata: true },
-        { apiVersion: "v1beta", modelId: primaryModel, voiceName: "Zephyr", withSpeechMetadata: true },
+        { apiVersion: "v1beta", modelId: fallbackModel, voiceName: requestedVoice, withSpeechMetadata: true },
+        { apiVersion: "v1beta", modelId: fallbackModel, voiceName: requestedVoice, withSpeechMetadata: false },
       ];
 
       const { getLiveAIForKey, isKeyFailoverWorthyError, resolveGeminiKeyPool } = await import(
@@ -275,58 +294,84 @@ export function createVoiceRoutes(): Router {
       let usedModel = primaryModel;
       let usedVoice: string = requestedVoice;
 
-      for (const attempt of attempts) {
-        if (clientClosed || streamedAnyChunk) break;
-        for (const keyEntry of keyPool) {
-          if (clientClosed) break;
-          try {
-            const client = getLiveAIForKey(keyEntry.key, attempt.apiVersion);
-            const part: any = { text: cleanText.slice(0, 3500) };
-            if (attempt.withSpeechMetadata) {
-              part.speechMetadata = { style: styleDirective };
-            }
-            const responseStream = await client.models.generateContentStream({
-              model: attempt.modelId,
-              contents: [{ role: "user", parts: [part] }],
-              config: {
-                responseModalities: ["AUDIO"],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName: attempt.voiceName },
-                  },
-                },
-              } as any,
-            });
+      const isTransientErr = (err: any) => {
+        const status = Number(err?.status || err?.statusCode || 0);
+        const msg = String(err?.message || "").toLowerCase();
+        return (
+          status === 429 ||
+          status >= 500 ||
+          msg.includes("timeout") ||
+          msg.includes("temporar") ||
+          msg.includes("unavailable") ||
+          msg.includes("overloaded") ||
+          msg.includes("econnreset") ||
+          msg.includes("fetch failed") ||
+          !status
+        );
+      };
 
-            for await (const chunk of responseStream) {
-              if (clientClosed) break;
-              const parts = chunk?.candidates?.[0]?.content?.parts || [];
-              for (const p of parts) {
-                const b64 = p?.inlineData?.data;
-                if (b64) {
-                  streamedAnyChunk = true;
-                  usedModel = attempt.modelId;
-                  usedVoice = attempt.voiceName;
-                  res.write(
-                    JSON.stringify({
-                      audio: b64,
-                      mimeType: p?.inlineData?.mimeType || "audio/l16;rate=24000",
-                    }) + "\n"
-                  );
-                  if (typeof (res as any).flush === "function") {
-                    (res as any).flush();
+      const runStreamAttempts = async () => {
+        for (const attempt of attempts) {
+          if (clientClosed || streamedAnyChunk) break;
+          for (const keyEntry of keyPool) {
+            if (clientClosed) break;
+            try {
+              const client = getLiveAIForKey(keyEntry.key, attempt.apiVersion);
+              const part: any = { text: cleanText.slice(0, 3500) };
+              if (attempt.withSpeechMetadata) {
+                part.speechMetadata = { style: styleDirective };
+              }
+              const responseStream = await client.models.generateContentStream({
+                model: attempt.modelId,
+                contents: [{ role: "user", parts: [part] }],
+                config: {
+                  responseModalities: ["AUDIO"],
+                  speechConfig: {
+                    voiceConfig: {
+                      prebuiltVoiceConfig: { voiceName: attempt.voiceName },
+                    },
+                  },
+                } as any,
+              });
+
+              for await (const chunk of responseStream) {
+                if (clientClosed) break;
+                const parts = chunk?.candidates?.[0]?.content?.parts || [];
+                for (const p of parts) {
+                  const b64 = p?.inlineData?.data;
+                  if (b64) {
+                    streamedAnyChunk = true;
+                    usedModel = attempt.modelId;
+                    usedVoice = attempt.voiceName;
+                    res.write(
+                      JSON.stringify({
+                        audio: b64,
+                        mimeType: p?.inlineData?.mimeType || "audio/l16;rate=24000",
+                      }) + "\n"
+                    );
+                    if (typeof (res as any).flush === "function") {
+                      (res as any).flush();
+                    }
                   }
                 }
               }
-            }
 
-            if (streamedAnyChunk) break;
-          } catch (err: any) {
-            lastErr = err;
-            if (streamedAnyChunk || !isKeyFailoverWorthyError(err)) break;
+              if (streamedAnyChunk) break;
+            } catch (err: any) {
+              lastErr = err;
+              if (streamedAnyChunk || !isKeyFailoverWorthyError(err)) break;
+            }
           }
+          if (streamedAnyChunk) break;
         }
-        if (streamedAnyChunk) break;
+      };
+
+      await runStreamAttempts();
+      if (!clientClosed && !streamedAnyChunk && (!lastErr || isTransientErr(lastErr))) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (!clientClosed) {
+          await runStreamAttempts();
+        }
       }
 
       if (!clientClosed) {
@@ -338,6 +383,7 @@ export function createVoiceRoutes(): Router {
               done: true,
               model: usedModel,
               voiceName: usedVoice,
+              requestedVoice,
               languageName: resolvedLangName,
               languageCode: resolvedBcp47,
             }) + "\n"

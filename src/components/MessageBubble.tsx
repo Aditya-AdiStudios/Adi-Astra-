@@ -1,21 +1,22 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, useId } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
+import { SyntaxHighlighter, vscDarkPlus, vs, createElement } from "./CodeSyntaxHighlighter";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import { rehypeStreamHighlight } from "../utils/rehypeStreamHighlight";
 import "katex/dist/katex.min.css";
-import ThreeDViewer from "./ThreeDViewer";
+const ThreeDViewer = React.lazy(() => import("./ThreeDViewer"));
 import { DeviceActionCard } from "./DeviceActionCard";
 import { voicePlayer, useVoiceOutputState } from "../utils/voicePlayer";
 import { resolveApiUrl } from "../config/api";
-import { vscDarkPlus } from "react-syntax-highlighter/dist/cjs/styles/prism";
-import { vs } from "react-syntax-highlighter/dist/cjs/styles/prism";
-import createElementDefault from "react-syntax-highlighter/dist/cjs/create-element";
-const createElement = (createElementDefault as any).default || createElementDefault;
+import { emitInlineStatus } from "../utils/inlineStatus";
+import { auth, db } from "../services/firebase";
+import { collection, addDoc, getDocs, query, orderBy, limit } from "firebase/firestore";
+import { APP_FULL_VERSION } from "../utils/versionCheck";
+import { RELEASE_METADATA } from "../shared/releaseInfo";
 
 import {
   Copy,
@@ -53,11 +54,10 @@ import {
   ExternalLink,
   Layers,
   Search,
+  AlertCircle,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { Message, ChatSession, WebSource, FileArtifact, AgentEvent, MediaMetadata } from "../types";
-import { generateNotesPDF } from "../lib/pdf";
-import { exportToWordDoc } from "../lib/exportDoc";
 import { GeneratingVideoCard, GeneratedVideoCard } from "./VideoComponents";
 import { SourcesModal } from "./SourcesModal";
 import { SourceAvatarStack, SourceFavicon } from "./SourceAvatarStack";
@@ -1524,7 +1524,8 @@ const MessageBubble = ({
   const [showDislikeModal, setShowDislikeModal] = useState(false);
   const [dislikeReason, setDislikeReason] = useState<string | null>(null);
   const [otherReason, setOtherReason] = useState("");
-  const [showThanksToast, setShowThanksToast] = useState(false);
+  const [isSubmittingFeedback, setIsSubmittingFeedback] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [showAiMenu, setShowAiMenu] = useState(false);
   const [isSourcesOpen, setIsSourcesOpen] = useState(false);
   const [highlightedSourceIndex, setHighlightedSourceIndex] = useState<number | undefined>(undefined);
@@ -1644,8 +1645,12 @@ const MessageBubble = ({
     setFeedback((prev) => {
       const next = prev === 'like' ? null : 'like';
       if (next === 'like') {
-        setShowThanksToast(true);
-        setTimeout(() => setShowThanksToast(false), 3000);
+        emitInlineStatus({
+          id: `feedback-like-${Date.now()}`,
+          message: "Feedback Submitted to Adi Studios",
+          variant: "success",
+          durationMs: 3200,
+        });
       }
       return next;
     });
@@ -1658,21 +1663,87 @@ const MessageBubble = ({
         setShowDislikeModal(true);
         setDislikeReason(null);
         setOtherReason("");
+        setFeedbackError(null);
       }
       return next;
     });
   }, []);
 
-  const submitFeedback = useCallback(() => {
-    setShowDislikeModal(false);
-    setShowThanksToast(true);
-    setTimeout(() => setShowThanksToast(false), 3000);
+  const submitFeedback = useCallback(async () => {
+    const reasonText = (dislikeReason === "Other" ? otherReason.trim() : dislikeReason) || "";
+    if (!reasonText || isSubmittingFeedback) return;
 
-    const reasonText = dislikeReason === 'Other' ? otherReason : dislikeReason;
-    const subject = encodeURIComponent("Bad Response Feedback");
-    const body = encodeURIComponent(`Feedback: ${reasonText}\n\nMessage Content: ${message.content.substring(0, 200)}...`);
-    window.location.href = `mailto:adistudios.ai.10101@gmail.com?subject=${subject}&body=${body}`;
-  }, [dislikeReason, otherReason, message.content]);
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      setFeedbackError("Please sign in to send this feedback to Bug Reports.");
+      return;
+    }
+
+    setIsSubmittingFeedback(true);
+    setFeedbackError(null);
+
+    try {
+      const bugReportsCol = collection(db, "users", currentUser.uid, "bug_reports");
+      let nextReportNumber = 1;
+      try {
+        const latestSnap = await getDocs(query(bugReportsCol, orderBy("createdTimestamp", "desc"), limit(1)));
+        if (!latestSnap.empty) {
+          const latestData = latestSnap.docs[0].data();
+          const lastNum = typeof latestData?.reportNumber === "number" ? latestData.reportNumber : 0;
+          nextReportNumber = lastNum + 1;
+        }
+      } catch {
+        nextReportNumber = 1;
+      }
+
+      const now = new Date();
+      const cleanedPrompt = (userQuery || "").trim().slice(0, 400);
+      const responseExcerpt = (message.content || "").trim().slice(0, 1200);
+      const reportLines = [
+        `[Disliked AI Response] ${reasonText}`,
+        ...(cleanedPrompt ? ["", `User Prompt: ${cleanedPrompt}`] : []),
+        ...(responseExcerpt ? ["", `AI Response: ${responseExcerpt}`] : []),
+      ];
+
+      await addDoc(bugReportsCol, {
+        reportNumber: nextReportNumber,
+        userName: currentUser.displayName || "Unknown User",
+        userId: currentUser.uid,
+        reportText: reportLines.join("\n"),
+        screenshot: null,
+        date: now.toLocaleDateString(),
+        time: now.toLocaleTimeString(),
+        appVersion: APP_FULL_VERSION || RELEASE_METADATA.fullVersion,
+        releaseId: RELEASE_METADATA.releaseId,
+        platform: navigator.platform,
+        device: "Web",
+        androidVersion: "N/A",
+        model: navigator.userAgent,
+        browserApp: "Web App",
+        language: navigator.language,
+        status: "sent",
+        createdTimestamp: Date.now(),
+        feedbackType: "dislike",
+        feedbackReason: reasonText,
+        messageId: message.id || null,
+      });
+
+      setShowDislikeModal(false);
+      setDislikeReason(null);
+      setOtherReason("");
+      emitInlineStatus({
+        id: `feedback-dislike-${Date.now()}`,
+        message: "Feedback Submitted to Adi Studios",
+        variant: "success",
+        durationMs: 3500,
+      });
+    } catch (err) {
+      console.warn("Failed to submit dislike report to bug_reports:", err);
+      setFeedbackError("Failed to send report. Please try again.");
+    } finally {
+      setIsSubmittingFeedback(false);
+    }
+  }, [dislikeReason, otherReason, isSubmittingFeedback, message.content, message.id, userQuery]);
 
   const handleDownloadImage = useCallback(async (e: React.MouseEvent | undefined, url: string, applyWatermark: boolean = true) => {
     if (e) {
@@ -1875,24 +1946,129 @@ const MessageBubble = ({
     copyToClipboard();
   }, [message.content, copyToClipboard]);
 
-  const downloadPDF = useCallback(() => {
-    generateNotesPDF("Adi AI Answer", message.content, `pdf-content-${message.id}`);
-  }, [message.content, message.id]);
+  const downloadPDF = useCallback(async () => {
+    const statusId = `export-pdf-${Date.now()}`;
+    emitInlineStatus({
+      id: statusId,
+      message: "Creating your PDF File",
+      variant: "loading",
+      progress: 12,
+    });
+    try {
+      const [{ generateNotesPDF }, { deriveDocumentTitle }] = await Promise.all([
+        import("../lib/pdf"),
+        import("../lib/documentEngine"),
+      ]);
+      const docTitle = deriveDocumentTitle(message.content || "", "Adi AI Answer") || "Adi AI Answer";
+      await generateNotesPDF(docTitle, message.content || "", undefined, {
+        onProgress: (percent) => {
+          emitInlineStatus({
+            id: statusId,
+            message: "Creating your PDF File",
+            variant: "loading",
+            progress: percent,
+          });
+        },
+      });
+      emitInlineStatus({
+        id: statusId,
+        message: "PDF File Ready",
+        variant: "success",
+        durationMs: 3000,
+      });
+    } catch (err) {
+      console.error("Direct PDF export failed:", err);
+      emitInlineStatus({
+        id: statusId,
+        message: "Failed to create PDF File",
+        variant: "error",
+        durationMs: 4200,
+      });
+    }
+  }, [message.content]);
 
-  const downloadDoc = useCallback(() => {
-    exportToWordDoc("Adi AI Answer", message.content, `pdf-content-${message.id}`);
-  }, [message.content, message.id]);
+  const downloadDoc = useCallback(async () => {
+    const statusId = `export-doc-${Date.now()}`;
+    emitInlineStatus({
+      id: statusId,
+      message: "Creating your Doc File",
+      variant: "loading",
+      progress: 12,
+    });
+    try {
+      const [{ exportToWordDoc }, { deriveDocumentTitle }] = await Promise.all([
+        import("../lib/exportDoc"),
+        import("../lib/documentEngine"),
+      ]);
+      const docTitle = deriveDocumentTitle(message.content || "", "Adi AI Answer") || "Adi AI Answer";
+      await exportToWordDoc(docTitle, message.content || "", undefined, {
+        onProgress: (percent) => {
+          emitInlineStatus({
+            id: statusId,
+            message: "Creating your Doc File",
+            variant: "loading",
+            progress: percent,
+          });
+        },
+      });
+      emitInlineStatus({
+        id: statusId,
+        message: "Doc File Ready",
+        variant: "success",
+        durationMs: 3000,
+      });
+    } catch (err) {
+      console.error("Direct DOCX export failed:", err);
+      emitInlineStatus({
+        id: statusId,
+        message: "Failed to create Doc File",
+        variant: "error",
+        durationMs: 4200,
+      });
+    }
+  }, [message.content]);
 
-  const downloadMarkdown = useCallback(() => {
-    const blob = new Blob([message.content], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `Adi-AI-Answer-${Date.now()}.md`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+  const downloadMarkdown = useCallback(async () => {
+    const statusId = `export-md-${Date.now()}`;
+    emitInlineStatus({
+      id: statusId,
+      message: "Creating your Markdown File",
+      variant: "loading",
+      progress: 28,
+    });
+    try {
+      const {
+        deriveDocumentTitle,
+        exportCleanMarkdown,
+        sanitizeFileBaseName,
+        triggerFileDownload,
+      } = await import("../lib/documentEngine");
+      const docTitle = deriveDocumentTitle(message.content || "", "Adi AI Answer") || "Adi AI Answer";
+      const cleanMd = exportCleanMarkdown(message.content || "", docTitle);
+      emitInlineStatus({
+        id: statusId,
+        message: "Creating your Markdown File",
+        variant: "loading",
+        progress: 78,
+      });
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+      const blob = new Blob([cleanMd], { type: "text/markdown;charset=utf-8" });
+      triggerFileDownload(blob, `${sanitizeFileBaseName(docTitle)}.md`);
+      emitInlineStatus({
+        id: statusId,
+        message: "Markdown File Ready",
+        variant: "success",
+        durationMs: 3000,
+      });
+    } catch (err) {
+      console.error("Direct Markdown export failed:", err);
+      emitInlineStatus({
+        id: statusId,
+        message: "Failed to create Markdown File",
+        variant: "error",
+        durationMs: 4200,
+      });
+    }
   }, [message.content]);
 
   const [downloadingCode, setDownloadingCode] = useState<string | null>(null);
@@ -2158,10 +2334,10 @@ const MessageBubble = ({
                               <Download className="w-3.5 h-3.5 text-emerald-400" /> Export PDF
                             </button>
                             <button onClick={() => { downloadDoc(); setShowMore(false); }} className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-premium-text hover:bg-premium-border/30 rounded-lg transition-colors text-left">
-                              <FileText className="w-3.5 h-3.5 text-blue-400" /> Export Doc
+                              <FileText className="w-3.5 h-3.5 text-blue-400" /> Export Word (.docx)
                             </button>
                             <button onClick={() => { downloadMarkdown(); setShowMore(false); }} className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-premium-text hover:bg-premium-border/30 rounded-lg transition-colors text-left">
-                              <FileText className="w-3.5 h-3.5 text-purple-400" /> Export Markdown
+                              <FileText className="w-3.5 h-3.5 text-purple-400" /> Export Markdown (.md)
                             </button>
                           </motion.div>
                         </>
@@ -2238,7 +2414,16 @@ const MessageBubble = ({
               <div className="bg-premium-surface px-4 py-2 flex justify-between items-center text-xs text-premium-text-dim border-b border-premium-border/50">
                 <span>Adi Astra 3D Ultra Viewer</span>
               </div>
-              <ThreeDViewer scene={sceneData} prompt={resolved3DPrompt} modelType={modelType} engine={threeDGenerationEngine} allowFallback={allowThreeDFallback} />
+              <React.Suspense
+                fallback={
+                  <div className="h-[360px] flex items-center justify-center bg-black/5 dark:bg-white/5 text-xs text-premium-text-dim gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Loading 3D viewer...</span>
+                  </div>
+                }
+              >
+                <ThreeDViewer scene={sceneData} prompt={resolved3DPrompt} modelType={modelType} engine={threeDGenerationEngine} allowFallback={allowThreeDFallback} />
+              </React.Suspense>
             </div>
           );
         }
@@ -3088,7 +3273,7 @@ const MessageBubble = ({
                                     <ActionButton icon={<MoreVertical className="w-4 h-4" />} title="More options" onClick={() => setShowMore(!showMore)} />
                                     <AnimatePresence>
                                       {showMore && (
-                                        <motion.div initial={{ opacity: 0, y: 10, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: 0.95 }} className="absolute bottom-full right-0 mb-2 w-32 bg-premium-surface border border-premium-border rounded-xl shadow-xl overflow-hidden z-20">
+                                        <motion.div initial={{ opacity: 0, y: 10, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: 0.95 }} className="absolute bottom-full right-0 mb-2 w-48 bg-premium-surface border border-premium-border rounded-xl shadow-xl overflow-hidden z-20">
                                           <button onClick={() => { handleShare(); setShowMore(false); }} className="w-full flex items-center gap-2 px-3 py-2.5 text-sm text-premium-text hover:bg-premium-border/20 transition-colors">
                                             <Share2 className="w-4 h-4" /> Share
                                           </button>
@@ -3096,7 +3281,10 @@ const MessageBubble = ({
                                             <Download className="w-4 h-4" /> Export PDF
                                           </button>
                                           <button onClick={() => { downloadDoc(); setShowMore(false); }} className="w-full flex items-center gap-2 px-3 py-2.5 text-sm text-premium-text hover:bg-premium-border/20 transition-colors">
-                                            <FileText className="w-4 h-4" /> Export Doc
+                                            <FileText className="w-4 h-4" /> Export Word (.docx)
+                                          </button>
+                                          <button onClick={() => { downloadMarkdown(); setShowMore(false); }} className="w-full flex items-center gap-2 px-3 py-2.5 text-sm text-premium-text hover:bg-premium-border/20 transition-colors">
+                                            <FileText className="w-4 h-4" /> Export Markdown (.md)
                                           </button>
                                         </motion.div>
                                       )}
@@ -3348,7 +3536,7 @@ const MessageBubble = ({
                             }}
                             className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-premium-text hover:bg-premium-border/40 rounded-lg transition-colors text-left cursor-pointer"
                           >
-                            <FileText className="w-3.5 h-3.5 text-blue-400" /> Export as Word (.doc)
+                            <FileText className="w-3.5 h-3.5 text-blue-400" /> Export as Word (.docx)
                           </button>
                           <button
                             onClick={() => {
@@ -3396,47 +3584,59 @@ const MessageBubble = ({
       </AnimatePresence>
 
       <AnimatePresence>
-        {showThanksToast && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            className="fixed bottom-10 left-1/2 -translate-x-1/2 bg-[#1a1a4a] text-white px-4 py-2 rounded-full shadow-lg border border-blue-500/30 z-[120] flex items-center gap-2"
-          >
-            <Check className="w-4 h-4 text-green-400" />
-            <span className="text-sm font-medium">Feedback submitted to Adi Studios</span>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
         {showDislikeModal && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+            onClick={() => !isSubmittingFeedback && setShowDislikeModal(false)}
+            className={`fixed inset-0 z-[100] flex items-center justify-center backdrop-blur-sm p-4 ${
+              isDarkMode ? "bg-black/60" : "bg-slate-900/35"
+            }`}
           >
             <motion.div
               initial={{ scale: 0.95, y: 20 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.95, y: 20 }}
-              className="bg-[#0a0a2a] w-full max-w-sm rounded-[24px] border border-blue-500/20 shadow-[0_0_40px_rgba(59,130,246,0.15)] overflow-hidden flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-sm rounded-[24px] border overflow-hidden flex flex-col shadow-2xl ${
+                isDarkMode
+                  ? "bg-premium-surface border-premium-border text-premium-text shadow-black/50"
+                  : "bg-white border-slate-200 text-slate-900 shadow-slate-900/15"
+              }`}
             >
-              <div className="p-4 flex justify-between items-center relative border-b border-white/5">
+              <div
+                className={`p-4 flex justify-between items-center relative border-b ${
+                  isDarkMode ? "border-premium-border" : "border-slate-200"
+                }`}
+              >
                 <div className="flex-1 flex justify-center">
-                  <h3 className="font-bold text-lg text-white">Bad response</h3>
+                  <h3 className={`font-bold text-lg ${isDarkMode ? "text-premium-text" : "text-slate-900"}`}>
+                    Bad response
+                  </h3>
                 </div>
                 <button
                   onClick={() => setShowDislikeModal(false)}
-                  className="absolute right-4 p-1.5 hover:bg-white/10 rounded-full transition-colors text-gray-400"
+                  disabled={isSubmittingFeedback}
+                  aria-label="Close feedback dialog"
+                  className={`absolute right-4 p-1.5 rounded-full transition-colors disabled:opacity-50 ${
+                    isDarkMode
+                      ? "hover:bg-white/10 text-premium-text-dim hover:text-premium-text"
+                      : "hover:bg-slate-100 text-slate-500 hover:text-slate-900"
+                  }`}
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
               <div className="p-6 overflow-y-auto max-h-[70vh]">
-                <p className="text-[15px] text-gray-300 font-medium mb-5 text-center">Please tell us about what went wrong?</p>
+                <p
+                  className={`text-[15px] font-medium mb-5 text-center ${
+                    isDarkMode ? "text-premium-text-dim" : "text-slate-600"
+                  }`}
+                >
+                  Please tell us about what went wrong?
+                </p>
 
                 <div className="space-y-2.5">
                   {[
@@ -3448,11 +3648,19 @@ const MessageBubble = ({
                   ].map((reason) => (
                     <button
                       key={reason}
-                      onClick={() => setDislikeReason(reason)}
+                      type="button"
+                      onClick={() => {
+                        setDislikeReason(reason);
+                        setFeedbackError(null);
+                      }}
                       className={`w-full text-left px-4 py-3.5 rounded-2xl border transition-all ${
                         dislikeReason === reason
-                          ? "bg-blue-600/20 border-blue-500 text-white font-medium shadow-[0_0_15px_rgba(59,130,246,0.2)]"
-                          : "bg-white/5 border-transparent text-gray-400 hover:bg-white/10 hover:text-gray-300"
+                          ? isDarkMode
+                            ? "bg-blue-600/20 border-blue-500 text-white font-medium shadow-[0_0_15px_rgba(59,130,246,0.2)]"
+                            : "bg-blue-50 border-blue-500 text-blue-900 font-medium shadow-sm"
+                          : isDarkMode
+                            ? "bg-white/5 border-transparent text-premium-text-dim hover:bg-white/10 hover:text-premium-text"
+                            : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
                       }`}
                     >
                       {reason}
@@ -3471,21 +3679,63 @@ const MessageBubble = ({
                       <textarea
                         placeholder="Describe your problem..."
                         value={otherReason}
-                        onChange={(e) => setOtherReason(e.target.value)}
-                        className="w-full bg-black/40 border border-blue-500/30 rounded-2xl p-4 text-[15px] text-white focus:outline-none focus:border-blue-500 resize-none min-h-[120px] shadow-inner placeholder:text-gray-600"
+                        onChange={(e) => {
+                          setOtherReason(e.target.value);
+                          if (feedbackError) setFeedbackError(null);
+                        }}
+                        className={`w-full rounded-2xl border p-4 text-[15px] focus:outline-none focus:border-blue-500 resize-none min-h-[120px] shadow-inner ${
+                          isDarkMode
+                            ? "bg-premium-dark/60 border-premium-border text-premium-text placeholder:text-premium-text-dim/60"
+                            : "bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400"
+                        }`}
                       />
                     </motion.div>
                   )}
                 </AnimatePresence>
+
+                {feedbackError && (
+                  <div
+                    className={`mt-4 flex items-start gap-2 rounded-xl border px-3 py-2.5 text-sm ${
+                      isDarkMode
+                        ? "bg-red-500/10 border-red-500/30 text-red-300"
+                        : "bg-red-50 border-red-200 text-red-700"
+                    }`}
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{feedbackError}</span>
+                  </div>
+                )}
               </div>
 
-              <div className="p-4 border-t border-white/5 flex gap-3 bg-[#0c0c1e]/50">
+              <div
+                className={`p-4 border-t flex gap-3 ${
+                  isDarkMode
+                    ? "border-premium-border bg-premium-dark/40"
+                    : "border-slate-200 bg-slate-50/80"
+                }`}
+              >
                 <button
+                  type="button"
                   onClick={submitFeedback}
-                  disabled={!dislikeReason || (dislikeReason === "Other" && !otherReason.trim())}
-                  className="flex-1 py-3.5 rounded-xl font-bold bg-white text-black hover:bg-gray-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-[15px] shadow-[0_0_20px_rgba(255,255,255,0.1)]"
+                  disabled={
+                    isSubmittingFeedback ||
+                    !dislikeReason ||
+                    (dislikeReason === "Other" && !otherReason.trim())
+                  }
+                  className={`flex-1 py-3.5 rounded-xl font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-[15px] flex items-center justify-center gap-2 ${
+                    isDarkMode
+                      ? "bg-white text-slate-950 hover:bg-slate-200"
+                      : "bg-slate-900 text-white hover:bg-slate-800"
+                  }`}
                 >
-                  Submit
+                  {isSubmittingFeedback ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Submitting...</span>
+                    </>
+                  ) : (
+                    <span>Submit</span>
+                  )}
                 </button>
               </div>
             </motion.div>

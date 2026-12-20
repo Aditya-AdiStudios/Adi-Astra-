@@ -4,6 +4,7 @@ import {
   fetchRemoteVoiceConfig,
   getUserVoiceLanguageSettings,
   resolveDynamicVoiceConfig,
+  ResolvedVoiceProfile,
   synthesizeSpeech,
 } from "./voice";
 import { apiFetch } from "../config/api";
@@ -121,6 +122,7 @@ class VoiceOutputController {
   private playingElapsedMs = 0;
   private lastTickAt = 0;
   private isUsingBrowserTts = false;
+  private lockedBrowserVoice: SpeechSynthesisVoice | undefined = undefined;
   private visibilityListener: (() => void) | null = null;
 
   // Per-stream PCM batching accumulator to avoid lag from hundreds of tiny Web Audio nodes
@@ -266,6 +268,7 @@ class VoiceOutputController {
     this.gainNode = null;
     this.nextScheduleTime = 0;
     this.isUsingBrowserTts = false;
+    this.lockedBrowserVoice = undefined;
 
     if (typeof window !== "undefined" && window.speechSynthesis) {
       try {
@@ -477,6 +480,7 @@ class VoiceOutputController {
     segmentText: string,
     effectiveVoice: string,
     effectiveLanguage: string,
+    lockedProfile: ResolvedVoiceProfile,
     currentRunId: number,
     onFirstPlay: () => void
   ): Promise<void> {
@@ -514,7 +518,6 @@ class VoiceOutputController {
       const finishAll = () => {
         if (finished) return;
         finished = true;
-        this.isUsingBrowserTts = false;
         resolve();
       };
 
@@ -543,7 +546,18 @@ class VoiceOutputController {
 
           const utterance = new SpeechSynthesisUtterance(chunk);
           (window as any)._speechUtterances.push(utterance);
-          applyVoiceSettings(utterance, allVoices, effectiveVoice, undefined, effectiveLanguage);
+          const chosenVoice = applyVoiceSettings(
+            utterance,
+            allVoices,
+            effectiveVoice,
+            undefined,
+            effectiveLanguage,
+            lockedProfile,
+            this.lockedBrowserVoice
+          );
+          if (!this.lockedBrowserVoice && chosenVoice) {
+            this.lockedBrowserVoice = chosenVoice;
+          }
 
           let advanced = false;
           let watchdog: number | null = null;
@@ -630,18 +644,11 @@ class VoiceOutputController {
 
   private async streamSegment(
     seg: string,
-    effectiveVoice: string,
-    effectiveLanguage: string,
+    profile: ResolvedVoiceProfile,
     currentRunId: number,
     signal: AbortSignal,
     onFirstPlay: () => void
-  ): Promise<number> {
-    const profile = resolveDynamicVoiceConfig({
-      text: seg,
-      voiceSetting: effectiveVoice,
-      languageSetting: effectiveLanguage,
-    });
-
+  ): Promise<{ chunkCount: number; usedModel?: string; usedVoice?: string }> {
     const response = await apiFetch("/api/tts/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -664,6 +671,8 @@ class VoiceOutputController {
     const decoder = new TextDecoder();
     let lineBuffer = "";
     let segChunkCount = 0;
+    let usedModel: string | undefined;
+    let usedVoice: string | undefined;
 
     const processLine = async (rawLine: string) => {
       const line = rawLine.trim();
@@ -672,6 +681,10 @@ class VoiceOutputController {
       const evt = JSON.parse(line);
       if (evt.error) {
         throw new Error(evt.error);
+      }
+      if (evt.done) {
+        if (typeof evt.model === "string") usedModel = evt.model;
+        if (typeof evt.voiceName === "string") usedVoice = evt.voiceName;
       }
       if (evt.audio) {
         const rawBytes = decodeBase64ToBytes(evt.audio);
@@ -718,7 +731,7 @@ class VoiceOutputController {
         try {
           await reader.cancel();
         } catch {}
-        return segChunkCount;
+        return { chunkCount: segChunkCount, usedModel, usedVoice };
       }
 
       const { value, done } = await readChunkWithTimeout();
@@ -741,35 +754,38 @@ class VoiceOutputController {
     }
 
     this.flushPcmBatch(onFirstPlay);
-    return segChunkCount;
+    return { chunkCount: segChunkCount, usedModel, usedVoice };
   }
 
   private async playUnarySegment(
     seg: string,
-    effectiveVoice: string,
-    effectiveLanguage: string,
+    profile: ResolvedVoiceProfile,
     currentRunId: number,
     signal: AbortSignal,
     onFirstPlay: () => void
-  ): Promise<void> {
+  ): Promise<{ usedModel?: string; usedVoice?: string }> {
     const result = await synthesizeSpeech({
       text: seg,
-      voiceSetting: effectiveVoice,
-      languageSetting: effectiveLanguage,
+      voiceSetting: profile.presetName,
+      languageSetting: profile.languageName,
       signal,
+      profile,
     });
 
     if (this.runId !== currentRunId || signal.aborted) {
       URL.revokeObjectURL(result.audioUrl);
-      return;
+      return { usedModel: result.model, usedVoice: result.voiceName };
     }
 
     try {
       const ctx = this.ensureAudioContext();
       const wavBytes = await (await fetch(result.audioUrl)).arrayBuffer();
       const decoded = await ctx.decodeAudioData(wavBytes);
-      if (this.runId !== currentRunId) return;
+      if (this.runId !== currentRunId) {
+        return { usedModel: result.model, usedVoice: result.voiceName };
+      }
       this.scheduleAudioBuffer(decoded, onFirstPlay);
+      return { usedModel: result.model, usedVoice: result.voiceName };
     } finally {
       URL.revokeObjectURL(result.audioUrl);
     }
@@ -809,14 +825,29 @@ class VoiceOutputController {
     });
     this.startTimers();
 
-    fetchRemoteVoiceConfig().catch(() => {});
+    const remoteConfig = await Promise.race([
+      fetchRemoteVoiceConfig().catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1200)),
+    ]);
+
+    if (this.runId !== currentRunId || abortController.signal.aborted) return;
 
     const stored = getUserVoiceLanguageSettings();
     const effectiveVoice = options.voiceSetting || stored.voice || "Nova";
     const effectiveLanguage = options.language || stored.language || "Auto Detect";
+
+    // Lock voice, language, script, and model ONCE for the entire message so chunks never drift mid-speech
+    let lockedProfile: ResolvedVoiceProfile = resolveDynamicVoiceConfig({
+      text: cleanText,
+      voiceSetting: effectiveVoice,
+      languageSetting: effectiveLanguage,
+      remoteConfig,
+    });
+
     const segments = splitSpeechSegments(cleanText, 520);
 
     let hasStartedAudio = false;
+    let lockedToBrowserTts = false;
     const markPlaying = () => {
       if (!hasStartedAudio && this.runId === currentRunId) {
         hasStartedAudio = true;
@@ -829,6 +860,19 @@ class VoiceOutputController {
       for (let i = 0; i < segments.length; i++) {
         if (this.runId !== currentRunId || abortController.signal.aborted) return;
 
+        // Once switched to browser TTS for this message, stay on the locked browser voice to avoid jarring voice flips
+        if (lockedToBrowserTts) {
+          await this.playSegmentWithBrowserSpeechSynthesis(
+            segments[i],
+            effectiveVoice,
+            effectiveLanguage,
+            lockedProfile,
+            currentRunId,
+            markPlaying
+          );
+          continue;
+        }
+
         // Avoid runaway pre-buffering while still overlapping next segment fetch seamlessly
         await this.waitForBufferedLead(currentRunId, 10);
         if (this.runId !== currentRunId || abortController.signal.aborted) return;
@@ -836,18 +880,20 @@ class VoiceOutputController {
         const seg = segments[i];
         let segPlayed = false;
 
-        // Tier 1: Streaming TTS for current segment
+        // Tier 1: Streaming TTS for current segment (always locked voice & profile)
         try {
-          const chunkCount = await this.streamSegment(
+          const streamResult = await this.streamSegment(
             seg,
-            effectiveVoice,
-            effectiveLanguage,
+            lockedProfile,
             currentRunId,
             abortController.signal,
             markPlaying
           );
-          if (chunkCount > 0) {
+          if (streamResult.chunkCount > 0) {
             segPlayed = true;
+            if (streamResult.usedModel && streamResult.usedModel !== lockedProfile.ttsModel) {
+              lockedProfile = { ...lockedProfile, ttsModel: streamResult.usedModel };
+            }
           }
         } catch (segStreamErr: any) {
           if (this.runId !== currentRunId || abortController.signal.aborted || segStreamErr?.name === "AbortError") {
@@ -856,34 +902,50 @@ class VoiceOutputController {
           console.warn(`[VoicePlayer] Segment ${i + 1} stream issue, trying unary TTS:`, segStreamErr?.message || segStreamErr);
         }
 
-        // Tier 2: Unary /api/tts fallback for THIS segment (never drops remaining segments!)
+        // Tier 2: Unary /api/tts fallback with one quick retry on the exact same voice & locked profile
         if (!segPlayed) {
-          try {
-            await this.playUnarySegment(
-              seg,
-              effectiveVoice,
-              effectiveLanguage,
-              currentRunId,
-              abortController.signal,
-              markPlaying
-            );
-            segPlayed = true;
-          } catch (unaryErr: any) {
-            if (this.runId !== currentRunId || abortController.signal.aborted || unaryErr?.name === "AbortError") {
-              return;
+          for (let attempt = 0; attempt < 2 && !segPlayed; attempt++) {
+            if (this.runId !== currentRunId || abortController.signal.aborted) return;
+            if (attempt > 0) {
+              await new Promise((resolve) => setTimeout(resolve, 350));
+              if (this.runId !== currentRunId || abortController.signal.aborted) return;
             }
-            console.warn(`[VoicePlayer] Segment ${i + 1} unary TTS issue, falling back to browser speech:`, unaryErr?.message || unaryErr);
+            try {
+              const unaryResult = await this.playUnarySegment(
+                seg,
+                lockedProfile,
+                currentRunId,
+                abortController.signal,
+                markPlaying
+              );
+              segPlayed = true;
+              if (unaryResult.usedModel && unaryResult.usedModel !== lockedProfile.ttsModel) {
+                lockedProfile = { ...lockedProfile, ttsModel: unaryResult.usedModel };
+              }
+            } catch (unaryErr: any) {
+              if (this.runId !== currentRunId || abortController.signal.aborted || unaryErr?.name === "AbortError") {
+                return;
+              }
+              if (attempt === 1) {
+                console.warn(
+                  `[VoicePlayer] Segment ${i + 1} unary TTS issue, falling back to browser speech:`,
+                  unaryErr?.message || unaryErr
+                );
+              }
+            }
           }
         }
 
-        // Tier 3: Browser SpeechSynthesis fallback for THIS segment after queued Web Audio drains
+        // Tier 3: Browser SpeechSynthesis fallback after queued Web Audio drains (locked for remainder of this message)
         if (!segPlayed) {
           await this.waitForDrain(currentRunId);
           if (this.runId !== currentRunId || abortController.signal.aborted) return;
+          lockedToBrowserTts = true;
           await this.playSegmentWithBrowserSpeechSynthesis(
             seg,
             effectiveVoice,
             effectiveLanguage,
+            lockedProfile,
             currentRunId,
             markPlaying
           );

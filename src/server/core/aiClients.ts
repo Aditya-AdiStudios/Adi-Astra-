@@ -254,6 +254,57 @@ export const adiAstraRuntimeAvailability = new Map<
   { available: boolean; latencyMs: number; statusCode?: number; message?: string; checkedAt: number }
 >();
 
+export interface ProviderModelHealthRecord {
+  model: string;
+  healthy: boolean;
+  consecutiveFailures: number;
+  lastLatencyMs: number;
+  lastStatusCode?: number;
+  lastErrorCategory?: string;
+  checkedAt: number;
+}
+
+const HEALTH_TTL_MS = 120_000;
+export const providerModelRuntimeHealth = new Map<string, ProviderModelHealthRecord>();
+
+export function recordModelRuntimeOutcome(
+  modelName: string,
+  outcome: { ok: boolean; latencyMs?: number; statusCode?: number; errorCategory?: string }
+): void {
+  if (!modelName) return;
+  const prev = providerModelRuntimeHealth.get(modelName);
+  if (outcome.ok) {
+    providerModelRuntimeHealth.set(modelName, {
+      model: modelName,
+      healthy: true,
+      consecutiveFailures: 0,
+      lastLatencyMs: outcome.latencyMs ?? prev?.lastLatencyMs ?? 0,
+      lastStatusCode: outcome.statusCode ?? 200,
+      checkedAt: Date.now(),
+    });
+  } else {
+    providerModelRuntimeHealth.set(modelName, {
+      model: modelName,
+      healthy: false,
+      consecutiveFailures: (prev?.consecutiveFailures || 0) + 1,
+      lastLatencyMs: outcome.latencyMs ?? prev?.lastLatencyMs ?? 5000,
+      lastStatusCode: outcome.statusCode,
+      lastErrorCategory: outcome.errorCategory,
+      checkedAt: Date.now(),
+    });
+  }
+}
+
+export function getProviderModelHealth(modelName: string): ProviderModelHealthRecord | null {
+  const rec = providerModelRuntimeHealth.get(modelName);
+  if (!rec) return null;
+  if (Date.now() - rec.checkedAt > HEALTH_TTL_MS) {
+    providerModelRuntimeHealth.delete(modelName);
+    return null;
+  }
+  return rec;
+}
+
 const exhaustedModelsCache = new Map<string, number>();
 
 function getCooldownCacheKey(modelName: string, keyTag = "global"): string {
@@ -275,25 +326,66 @@ export function markModelExhausted(modelName: string, durationMs = 300000, keyTa
   exhaustedModelsCache.set(getCooldownCacheKey(modelName, keyTag), Date.now() + durationMs);
 }
 
+/**
+ * Sorts candidate models while respecting cooldowns and recent runtime failures
+ * without disturbing healthy primary order.
+ */
+export function sortModelsByHealthAndCooldown(
+  candidates: string[],
+  keyPool: GeminiKeyEntry[]
+): string[] {
+  const unique = Array.from(new Set(candidates.filter(Boolean)));
+  const scoreModel = (m: string, originalIdx: number): number => {
+    const hasHealthyKey =
+      keyPool.length === 0 ? !isModelExhausted(m, "global") : keyPool.some((k) => !isModelExhausted(m, k.tag));
+    const health = getProviderModelHealth(m);
+    let penalty = 0;
+    if (!hasHealthyKey) penalty += 10000;
+    if (health && !health.healthy) {
+      penalty += 1000 + Math.min(health.consecutiveFailures, 5) * 100;
+    }
+    return penalty + originalIdx;
+  };
+  return unique
+    .map((m, idx) => ({ m, score: scoreModel(m, idx) }))
+    .sort((a, b) => a.score - b.score)
+    .map((entry) => entry.m);
+}
+
 export function markModelCooldownFromError(modelName: string, err: unknown, keyTag = "global"): void {
   const msg = String((err as any)?.message || err || "");
+  const headerVal =
+    (err as any)?.headers?.["retry-after"] ||
+    (err as any)?.response?.headers?.["retry-after"];
+  let retryAfterMs: number | undefined;
+  if (headerVal !== undefined && /^\d+(?:\.\d+)?$/.test(String(headerVal).trim())) {
+    retryAfterMs = Math.max(5000, Math.min(300000, Math.round(Number(headerVal) * 1000)));
+  } else {
+    const secMatch = msg.match(/retry\s*(?:in|after)\s*(\d+(?:\.\d+)?)\s*s/i);
+    if (secMatch) retryAfterMs = Math.max(5000, Math.min(300000, Math.round(Number(secMatch[1]) * 1000)));
+  }
+
   if (
     msg.includes("PerDay") ||
     msg.includes("GenerateRequestsPerDay") ||
     msg.includes("GenerateContentRequestsPerDay")
   ) {
     markModelExhausted(modelName, 60 * 60 * 1000, keyTag);
+    recordModelRuntimeOutcome(modelName, { ok: false, statusCode: 429, errorCategory: "quota_day" });
   } else if (msg.includes("429") || msg.includes("quota") || msg.includes("RESOURCE_EXHAUSTED")) {
-    markModelExhausted(modelName, 5 * 60 * 1000, keyTag);
+    markModelExhausted(modelName, retryAfterMs || 5 * 60 * 1000, keyTag);
+    recordModelRuntimeOutcome(modelName, { ok: false, statusCode: 429, errorCategory: "quota_429" });
   } else if (
     msg.includes("503") ||
     msg.includes("UNAVAILABLE") ||
     msg.includes("high demand") ||
     msg.includes("timeout")
   ) {
-    markModelExhausted(modelName, 60 * 1000, keyTag);
+    markModelExhausted(modelName, retryAfterMs || 60 * 1000, keyTag);
+    recordModelRuntimeOutcome(modelName, { ok: false, statusCode: 503, errorCategory: "unavailable_503" });
   } else if (msg.includes("404") || msg.includes("NOT_FOUND") || msg.toLowerCase().includes("not found")) {
     markModelExhausted(modelName, 10 * 60 * 1000, keyTag);
+    recordModelRuntimeOutcome(modelName, { ok: false, statusCode: 404, errorCategory: "not_found_404" });
   }
 }
 

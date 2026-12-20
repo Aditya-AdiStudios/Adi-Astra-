@@ -32,11 +32,18 @@ import {
   Archive,
   Trash2,
   BookmarkPlus,
+  Loader2,
+  AlertCircle,
 } from "lucide-react";
 import Sidebar from "./components/Sidebar";
+import {
+  ADI_INLINE_STATUS_EVENT,
+  ADI_INLINE_STATUS_CLEAR_EVENT,
+  type InlineStatusPayload,
+} from "./utils/inlineStatus";
 import InputArea from "./components/InputArea";
 import MessageBubble from "./components/MessageBubble";
-import { Message, ChatSession, SavedAnswer, MediaMetadata, PendingToolConfirmation } from "./types";
+import { Message, ChatSession, SavedAnswer, MediaMetadata, PendingToolConfirmation, AgentEvent } from "./types";
 import { chatWithAdi } from "./services/gemini";
 import { isSessionStarted } from "./services/indexedDBCache";
 import { auth, db, signInWithGoogle, logout, loadSessionsFromFirebase, saveSessionToFirebase, deleteSessionFromFirebase, loadUserSettingsFromFirebase, saveUserSettingsToFirebase, UserSettings, getLocalUser, loadSessionsLocally, saveSessionsLocally } from "./services/firebase";
@@ -214,6 +221,55 @@ export default function App() {
   const [isPersonaStudioOpen, setIsPersonaStudioOpen] = useState(false);
   const [isGalleryOpen, setIsGalleryOpen] = useState(false);
   const [shortcutToast, setShortcutToast] = useState<string | null>(null);
+  const [inlineStatus, setInlineStatus] = useState<InlineStatusPayload | null>(null);
+  const inlineStatusTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const clearTimer = () => {
+      if (inlineStatusTimerRef.current !== null) {
+        window.clearTimeout(inlineStatusTimerRef.current);
+        inlineStatusTimerRef.current = null;
+      }
+    };
+
+    const handleStatus = (event: Event) => {
+      const detail = (event as CustomEvent<InlineStatusPayload>).detail;
+      if (!detail || !detail.message) return;
+      clearTimer();
+      setInlineStatus(detail);
+      if (detail.durationMs && detail.durationMs > 0) {
+        inlineStatusTimerRef.current = window.setTimeout(() => {
+          setInlineStatus((prev) => (prev?.id === detail.id ? null : prev));
+          inlineStatusTimerRef.current = null;
+        }, detail.durationMs);
+      } else if (detail.variant !== "loading") {
+        inlineStatusTimerRef.current = window.setTimeout(() => {
+          setInlineStatus((prev) => (prev?.id === detail.id ? null : prev));
+          inlineStatusTimerRef.current = null;
+        }, 3200);
+      }
+    };
+
+    const handleClear = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string }>).detail;
+      setInlineStatus((prev) => {
+        if (!prev) return null;
+        if (!detail?.id || prev.id === detail.id) {
+          clearTimer();
+          return null;
+        }
+        return prev;
+      });
+    };
+
+    window.addEventListener(ADI_INLINE_STATUS_EVENT, handleStatus);
+    window.addEventListener(ADI_INLINE_STATUS_CLEAR_EVENT, handleClear);
+    return () => {
+      clearTimer();
+      window.removeEventListener(ADI_INLINE_STATUS_EVENT, handleStatus);
+      window.removeEventListener(ADI_INLINE_STATUS_CLEAR_EVENT, handleClear);
+    };
+  }, []);
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
@@ -1471,9 +1527,12 @@ export default function App() {
     }
   }, [activeSessionId, isTemporaryChat, setActiveSessionId, tempChatMode]);
 
+  const activeSendLockRef = useRef<boolean>(false);
+
   const handleSend = async (content: string, attachments?: string[], customHistory?: Message[], retryMode?: string, mediaItems?: MediaMetadata[], mode?: string) => {
     window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
     if (!content.trim() && (!attachments || attachments.length === 0)) return;
+    if (activeSendLockRef.current || isLoadingRef.current) return;
 
     const userMessage: Message = {
       id: crypto.randomUUID(),
@@ -1540,27 +1599,7 @@ export default function App() {
       return newSessions;
     });
 
-    if (needsTitleUpdate) {
-      // Background task to generate smart title
-      import("./services/gemini").then(({ generateSmartChatTitle }) => {
-        const historyToAnalyze = targetSession ? [...targetSession.messages, userMessage] : [userMessage];
-        generateSmartChatTitle(historyToAnalyze).then((result) => {
-          if (result.confidence > 0.4 || isFirstMessage) {
-            setSessions((prev) => {
-              const sessionIndex = prev.findIndex((s) => s.id === currentSessionId);
-              if (sessionIndex === -1) return prev;
-              const updatedSession = {
-                ...prev[sessionIndex],
-                title: result.title
-              };
-              const newSessions = [...prev];
-              newSessions[sessionIndex] = updatedSession;
-              return newSessions;
-            });
-          }
-        });
-      });
-    }
+
 
     // Handle special codes directly for mode switching
     if (content.trim() === "Adidev.1010+" || content.trim() === "Adi#mod.dev@10110") {
@@ -1630,6 +1669,7 @@ export default function App() {
       return;
     }
 
+    activeSendLockRef.current = true;
     setIsLoading(true);
     abortControllerRef.current = new AbortController();
     let aiMessageId = "";
@@ -1674,6 +1714,29 @@ export default function App() {
       const isSessionTemp = isTemporaryChat || !!sessionInState?.isTemporary;
       const effectiveTempMode = sessionInState?.tempChatMode || tempChatMode || 'unpersonalized';
       const isUnpersonalized = isSessionTemp && effectiveTempMode === 'unpersonalized';
+
+      // Move initial smart title helper to after response starts/finishes so Turn 1 TTFT isn't delayed
+      const runSmartTitleIfNeeded = () => {
+        if (!needsTitleUpdate || isSessionTemp) return;
+        import("./services/gemini").then(({ generateSmartChatTitle }) => {
+          const historyToAnalyze = targetSession ? [...targetSession.messages, userMessage] : [userMessage];
+          generateSmartChatTitle(historyToAnalyze).then((result) => {
+            if (result.confidence > 0.4 || isFirstMessage) {
+              setSessions((prev) => {
+                const sessionIndex = prev.findIndex((s) => s.id === currentSessionId);
+                if (sessionIndex === -1) return prev;
+                const updatedSession = {
+                  ...prev[sessionIndex],
+                  title: result.title
+                };
+                const newSessions = [...prev];
+                newSessions[sessionIndex] = updatedSession;
+                return newSessions;
+              });
+            }
+          }).catch(() => {});
+        }).catch(() => {});
+      };
 
       // Throttle high-frequency token stream commits (~15fps) so ReactMarkdown & Sidebar don't freeze the main thread
       let pendingStreamPayload: {
@@ -1720,6 +1783,31 @@ export default function App() {
                 }
               : s
           )
+        );
+      };
+
+      let pendingAgentEvents: AgentEvent[] | null = null;
+      let agentEventFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const flushPendingAgentEvents = () => {
+        if (agentEventFlushTimer) {
+          clearTimeout(agentEventFlushTimer);
+          agentEventFlushTimer = null;
+        }
+        const eventsToCommit = pendingAgentEvents;
+        if (!eventsToCommit || abortSignal.aborted) return;
+        pendingAgentEvents = null;
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === currentSessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === aiMessageId ? { ...m, agentEvents: [...eventsToCommit] } : m,
+                  ),
+                }
+              : s,
+          ),
         );
       };
 
@@ -1807,18 +1895,10 @@ export default function App() {
             allowThreeDFallback,
             (events) => {
               if (abortSignal.aborted) return;
-              setSessions((prev) =>
-                prev.map((s) =>
-                  s.id === currentSessionId
-                    ? {
-                        ...s,
-                        messages: s.messages.map((m) =>
-                          m.id === aiMessageId ? { ...m, agentEvents: [...events] } : m,
-                        ),
-                      }
-                    : s,
-                ),
-              );
+              pendingAgentEvents = events;
+              if (!agentEventFlushTimer) {
+                agentEventFlushTimer = setTimeout(flushPendingAgentEvents, 65);
+              }
             },
             effectiveThinking,
             undefined,
@@ -1834,8 +1914,18 @@ export default function App() {
           clearTimeout(streamFlushTimer);
           streamFlushTimer = null;
         }
+        if (agentEventFlushTimer) {
+          clearTimeout(agentEventFlushTimer);
+          agentEventFlushTimer = null;
+        }
         pendingStreamPayload = null;
+        if (pendingAgentEvents && !abortSignal.aborted) {
+          flushPendingAgentEvents();
+        }
+        pendingAgentEvents = null;
       }
+
+      runSmartTitleIfNeeded();
 
       setSessions((prev) =>
         prev.map((s) =>
@@ -2060,6 +2150,7 @@ export default function App() {
         ),
       );
     } finally {
+      activeSendLockRef.current = false;
       setIsLoading(false);
       abortControllerRef.current = null;
     }
@@ -2671,6 +2762,106 @@ export default function App() {
     });
   }, [activeSessionId, activeMessagesLength, lastMessageContentLength, isLoading, showScrollBottom, isLiveMode, hasUserSentMessage]);
 
+  const saveGeneratedImageToGallery = useCallback(async (imgResult: any, studioPrompt: string, modeLabel: string) => {
+    const { uploadMediaFile, dataUrlToBlob } = await import("./services/mediaStorage");
+    const { cacheGeneratedImage, saveSessionToIndexedDB } = await import("./services/indexedDBCache");
+
+    let storedUrl = imgResult.imageUrl;
+    try {
+      const cacheKey = `studio_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      await cacheGeneratedImage(cacheKey, imgResult.imageUrl, studioPrompt);
+      if (typeof imgResult.imageUrl === "string" && imgResult.imageUrl.startsWith("data:")) {
+        const blob = dataUrlToBlob(imgResult.imageUrl);
+        const uploadedMeta = await uploadMediaFile(blob, {
+          type: "image",
+          width: imgResult.width || 1024,
+          height: imgResult.height || 1024,
+        });
+        if (uploadedMeta?.downloadURL) {
+          storedUrl = uploadedMeta.downloadURL;
+        }
+      }
+    } catch (persistErr) {
+      console.warn("[ImageStudio] Persistence fallback notice:", persistErr);
+    }
+
+    const now = new Date();
+    const userMsgId = `studio_u_${Date.now()}`;
+    const botMsgId = `studio_a_${Date.now() + 1}`;
+    const dimsText =
+      imgResult.width && imgResult.height ? `${imgResult.width}×${imgResult.height} px` : "Native size";
+    const assistantSummary = `Generated via **${imgResult.providerUsed || modeLabel}** (${dimsText}${
+      imgResult.resolvedRatio ? ` · ${imgResult.resolvedRatio}` : ""
+    }${imgResult.fixedSteps ? ` · ${imgResult.fixedSteps} steps` : ""}).`;
+
+    const newMessages: any[] = [
+      {
+        id: userMsgId,
+        role: "user",
+        content: studioPrompt,
+        timestamp: now,
+        creationMode: "image",
+      },
+      {
+        id: botMsgId,
+        role: "assistant",
+        content: assistantSummary,
+        timestamp: new Date(now.getTime() + 10),
+        generatedImages: [storedUrl],
+        creationMode: "image",
+      },
+    ];
+
+    const studioSessionId = "adi_image_studio_creations";
+    let updatedTargetSession: ChatSession | null = null;
+    setSessions((prev) => {
+      const existing = prev.find((s) => s.id === studioSessionId);
+      if (existing) {
+        updatedTargetSession = {
+          ...existing,
+          messages: [...existing.messages, ...newMessages],
+          updatedAt: now,
+        };
+        const next = [updatedTargetSession, ...prev.filter((s) => s.id !== studioSessionId)];
+        saveSessionsLocally(next.filter((s) => !s.isTemporary), userRef.current?.uid, {
+          activeSessionOnly: updatedTargetSession,
+        });
+        return next;
+      }
+      updatedTargetSession = {
+        id: studioSessionId,
+        title: "Image Studio Creations",
+        messages: newMessages,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const next = [updatedTargetSession, ...prev];
+      saveSessionsLocally(next.filter((s) => !s.isTemporary), userRef.current?.uid, {
+        activeSessionOnly: updatedTargetSession,
+      });
+      return next;
+    });
+
+    if (updatedTargetSession) {
+      const uid = userRef.current?.uid;
+      saveSessionToIndexedDB(updatedTargetSession, uid).catch(() => {});
+      if (uid) {
+        saveSessionToFirebase(uid, updatedTargetSession).catch(() => {});
+      }
+    }
+    setShortcutToast("Saved image to Adi AI History");
+  }, []);
+
+  useEffect(() => {
+    const onSaveEvent = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (!detail?.imageUrl || !detail?.prompt) return;
+      saveGeneratedImageToGallery(detail, detail.prompt, detail.modeLabel || detail.providerUsed || "Pollinations AI (sana)");
+    };
+    window.addEventListener("adi-save-image-to-gallery", onSaveEvent);
+    return () => window.removeEventListener("adi-save-image-to-gallery", onSaveEvent);
+  }, [saveGeneratedImageToGallery]);
+
   const handleScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {
@@ -2678,9 +2869,12 @@ export default function App() {
       if (!scrollRef.current) return;
       const { scrollTop, scrollHeight, clientHeight } = scrollRef.current;
       const isScrolledUp = scrollHeight - scrollTop - clientHeight > 150;
-      if (isScrolledUp !== showScrollBottomRef.current) {
+      const changed = isScrolledUp !== showScrollBottomRef.current;
+      if (changed) {
         showScrollBottomRef.current = isScrolledUp;
         setShowScrollBottom(isScrolledUp);
+      }
+      if (changed || isScrolledUp) {
         window.dispatchEvent(new CustomEvent('adi-chat-scrolled', { detail: { isScrolledUp } }));
       }
     });
@@ -3680,6 +3874,125 @@ export default function App() {
               )}
             </div>
 
+            {/* Animated inline status box directly above the input area */}
+            <AnimatePresence mode="wait">
+              {inlineStatus && (
+                <motion.div
+                  key={inlineStatus.id}
+                  initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 10, scale: 0.96 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  className="max-w-4xl mx-auto w-full px-3 sm:px-4 mb-1.5 relative z-30 flex justify-center pointer-events-none"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <div
+                    className={`pointer-events-auto relative overflow-hidden flex items-center gap-2.5 px-4 py-2.5 rounded-2xl border backdrop-blur-xl shadow-lg max-w-full ${
+                      isDarkMode
+                        ? "bg-premium-surface/95 border-premium-border text-premium-text shadow-black/40"
+                        : "bg-white/95 border-slate-200 text-slate-900 shadow-slate-900/10"
+                    } ${
+                      inlineStatus.variant === "error"
+                        ? isDarkMode
+                          ? "border-red-500/40"
+                          : "border-red-300"
+                        : inlineStatus.variant === "success"
+                          ? isDarkMode
+                            ? "border-emerald-500/35"
+                            : "border-emerald-300"
+                          : isDarkMode
+                            ? "border-blue-500/35"
+                            : "border-blue-200"
+                    }`}
+                  >
+                    {inlineStatus.variant === "loading" && (
+                      <motion.span
+                        initial={{ rotate: 0 }}
+                        animate={{ rotate: 360 }}
+                        transition={{ repeat: Infinity, duration: 1, ease: "linear" }}
+                        className="flex items-center justify-center shrink-0"
+                      >
+                        <Loader2 className={`w-4 h-4 ${isDarkMode ? "text-blue-400" : "text-blue-600"}`} />
+                      </motion.span>
+                    )}
+                    {inlineStatus.variant === "success" && (
+                      <motion.span
+                        initial={{ scale: 0.6, opacity: 0 }}
+                        animate={{ scale: 1, opacity: 1 }}
+                        transition={{ type: "spring", stiffness: 450, damping: 22 }}
+                        className={`flex items-center justify-center w-5 h-5 rounded-full shrink-0 ${
+                          isDarkMode ? "bg-emerald-500/20 text-emerald-400" : "bg-emerald-100 text-emerald-600"
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </motion.span>
+                    )}
+                    {inlineStatus.variant === "error" && (
+                      <span
+                        className={`flex items-center justify-center w-5 h-5 rounded-full shrink-0 ${
+                          isDarkMode ? "bg-red-500/20 text-red-400" : "bg-red-100 text-red-600"
+                        }`}
+                      >
+                        <AlertCircle className="w-3.5 h-3.5" />
+                      </span>
+                    )}
+
+                    <span
+                      className={`text-sm font-medium tracking-tight truncate ${
+                        inlineStatus.variant === "loading"
+                          ? isDarkMode
+                            ? "adi-status-shimmer-dark"
+                            : "adi-status-shimmer-light"
+                          : ""
+                      }`}
+                    >
+                      {inlineStatus.message}
+                    </span>
+
+                    {inlineStatus.variant === "loading" && (
+                      <div className="flex items-center gap-1 ml-0.5 shrink-0" aria-hidden="true">
+                        <motion.span
+                          animate={{ opacity: [0.3, 1, 0.3], y: [0, -2, 0] }}
+                          transition={{ repeat: Infinity, duration: 1.1, delay: 0 }}
+                          className={`w-1.5 h-1.5 rounded-full ${isDarkMode ? "bg-blue-400" : "bg-blue-600"}`}
+                        />
+                        <motion.span
+                          animate={{ opacity: [0.3, 1, 0.3], y: [0, -2, 0] }}
+                          transition={{ repeat: Infinity, duration: 1.1, delay: 0.18 }}
+                          className={`w-1.5 h-1.5 rounded-full ${isDarkMode ? "bg-blue-400" : "bg-blue-600"}`}
+                        />
+                        <motion.span
+                          animate={{ opacity: [0.3, 1, 0.3], y: [0, -2, 0] }}
+                          transition={{ repeat: Infinity, duration: 1.1, delay: 0.36 }}
+                          className={`w-1.5 h-1.5 rounded-full ${isDarkMode ? "bg-blue-400" : "bg-blue-600"}`}
+                        />
+                      </div>
+                    )}
+
+                    {inlineStatus.variant === "loading" && (
+                      <div
+                        className={`absolute bottom-0 left-0 right-0 h-[2px] overflow-hidden ${
+                          isDarkMode ? "bg-blue-500/15" : "bg-blue-100"
+                        }`}
+                      >
+                        {typeof inlineStatus.progress === "number" && inlineStatus.progress > 0 ? (
+                          <motion.div
+                            initial={{ width: "8%" }}
+                            animate={{ width: `${Math.min(100, Math.max(8, inlineStatus.progress))}%` }}
+                            transition={{ duration: 0.25, ease: "easeOut" }}
+                            className="h-full bg-gradient-to-r from-blue-600 via-sky-400 to-pink-500"
+                          />
+                        ) : (
+                          <div className="astra-indeterminate-bar h-full bg-gradient-to-r from-blue-600 via-sky-400 to-pink-500" />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
             {/* Input Area */}
             <InputArea
               accentColor={accentColor}
@@ -3982,95 +4295,7 @@ export default function App() {
             onSelectProvider={(providerId) => setImageApiModel(providerId)}
             initialMode={imageStudioContext?.initialMode}
             initialReferenceUrl={imageStudioContext?.initialReferenceUrl}
-            onSaveToHistory={async (imgResult, studioPrompt, modeLabel) => {
-              const { uploadMediaFile, dataUrlToBlob } = await import("./services/mediaStorage");
-              const { cacheGeneratedImage, saveSessionToIndexedDB } = await import("./services/indexedDBCache");
-
-              let storedUrl = imgResult.imageUrl;
-              try {
-                const cacheKey = `studio_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-                await cacheGeneratedImage(cacheKey, imgResult.imageUrl, studioPrompt);
-                if (imgResult.imageUrl.startsWith("data:")) {
-                  const blob = dataUrlToBlob(imgResult.imageUrl);
-                  const uploadedMeta = await uploadMediaFile(blob, {
-                    type: "image",
-                    width: imgResult.width || 1024,
-                    height: imgResult.height || 1024,
-                  });
-                  if (uploadedMeta?.downloadURL) {
-                    storedUrl = uploadedMeta.downloadURL;
-                  }
-                }
-              } catch (persistErr) {
-                console.warn("[ImageStudio] Persistence fallback notice:", persistErr);
-              }
-
-              const now = new Date();
-              const userMsgId = `studio_u_${Date.now()}`;
-              const botMsgId = `studio_a_${Date.now() + 1}`;
-              const dimsText =
-                imgResult.width && imgResult.height ? `${imgResult.width}×${imgResult.height} px` : "Native size";
-              const assistantSummary = `Generated via **${imgResult.providerUsed || modeLabel}** (${dimsText}${
-                imgResult.resolvedRatio ? ` · ${imgResult.resolvedRatio}` : ""
-              }${imgResult.fixedSteps ? ` · ${imgResult.fixedSteps} steps` : ""}).`;
-
-              const newMessages: any[] = [
-                {
-                  id: userMsgId,
-                  role: "user",
-                  content: studioPrompt,
-                  timestamp: now,
-                  creationMode: "image",
-                },
-                {
-                  id: botMsgId,
-                  role: "assistant",
-                  content: assistantSummary,
-                  timestamp: new Date(now.getTime() + 10),
-                  generatedImages: [storedUrl],
-                  creationMode: "image",
-                },
-              ];
-
-              const studioSessionId = "adi_image_studio_creations";
-              let updatedTargetSession: ChatSession | null = null;
-              setSessions((prev) => {
-                const existing = prev.find((s) => s.id === studioSessionId);
-                if (existing) {
-                  updatedTargetSession = {
-                    ...existing,
-                    messages: [...existing.messages, ...newMessages],
-                    updatedAt: now,
-                  };
-                  const next = [updatedTargetSession, ...prev.filter((s) => s.id !== studioSessionId)];
-                  saveSessionsLocally(next.filter((s) => !s.isTemporary), userRef.current?.uid, {
-                    activeSessionOnly: updatedTargetSession,
-                  });
-                  return next;
-                }
-                updatedTargetSession = {
-                  id: studioSessionId,
-                  title: "Image Studio Creations",
-                  messages: newMessages,
-                  createdAt: now,
-                  updatedAt: now,
-                };
-                const next = [updatedTargetSession, ...prev];
-                saveSessionsLocally(next.filter((s) => !s.isTemporary), userRef.current?.uid, {
-                  activeSessionOnly: updatedTargetSession,
-                });
-                return next;
-              });
-
-              if (updatedTargetSession) {
-                const uid = userRef.current?.uid;
-                saveSessionToIndexedDB(updatedTargetSession, uid).catch(() => {});
-                if (uid) {
-                  saveSessionToFirebase(uid, updatedTargetSession).catch(() => {});
-                }
-              }
-              setShortcutToast("Saved image to Adi AI History");
-            }}
+            onSaveToHistory={saveGeneratedImageToGallery}
           />
         )}
       </Suspense>

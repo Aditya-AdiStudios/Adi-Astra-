@@ -250,14 +250,18 @@ export async function synthesizeSpeech(options: {
   voiceSetting?: string;
   languageSetting?: string;
   signal?: AbortSignal;
-}): Promise<{ audioUrl: string; profile: ResolvedVoiceProfile }> {
-  const remoteConfig = await fetchRemoteVoiceConfig();
-  const profile = resolveDynamicVoiceConfig({
-    text: options.text,
-    voiceSetting: options.voiceSetting,
-    languageSetting: options.languageSetting,
-    remoteConfig,
-  });
+  profile?: ResolvedVoiceProfile;
+}): Promise<{ audioUrl: string; profile: ResolvedVoiceProfile; model?: string; voiceName?: string }> {
+  let profile = options.profile;
+  if (!profile) {
+    const remoteConfig = await fetchRemoteVoiceConfig();
+    profile = resolveDynamicVoiceConfig({
+      text: options.text,
+      voiceSetting: options.voiceSetting,
+      languageSetting: options.languageSetting,
+      remoteConfig,
+    });
+  }
 
   const response = await apiFetch("/api/tts", {
     method: "POST",
@@ -328,7 +332,12 @@ export async function synthesizeSpeech(options: {
 
   const audioUrl = URL.createObjectURL(blob);
 
-  return { audioUrl, profile };
+  return {
+    audioUrl,
+    profile,
+    model: typeof data.model === "string" ? data.model : undefined,
+    voiceName: typeof data.voiceName === "string" ? data.voiceName : undefined,
+  };
 }
 
 /**
@@ -339,8 +348,10 @@ export const applyVoiceSettings = (
   voices: SpeechSynthesisVoice[],
   voiceSetting: string,
   localVoiceType?: string,
-  languageId?: string
-) => {
+  languageId?: string,
+  lockedProfile?: ResolvedVoiceProfile,
+  lockedVoice?: SpeechSynthesisVoice
+): SpeechSynthesisVoice | undefined => {
   const stored = getUserVoiceLanguageSettings();
   const setting = normalizeVoiceId(voiceSetting || stored.voice || "Nova");
   const effectiveLangId = languageId || stored.language;
@@ -377,11 +388,13 @@ export const applyVoiceSettings = (
   utterance.pitch = pitch;
   utterance.rate = rate;
 
-  const profile = resolveDynamicVoiceConfig({
-    text: utterance.text,
-    voiceSetting: setting,
-    languageSetting: effectiveLangId,
-  });
+  const profile =
+    lockedProfile ||
+    resolveDynamicVoiceConfig({
+      text: utterance.text,
+      voiceSetting: setting,
+      languageSetting: effectiveLangId,
+    });
 
   const targetLangCode = profile.iso639_1;
   const targetBcp47 = profile.languageCode;
@@ -390,7 +403,13 @@ export const applyVoiceSettings = (
     utterance.lang = targetBcp47;
   }
 
-  if (!voices || voices.length === 0) return;
+  if (lockedVoice) {
+    utterance.voice = lockedVoice;
+    utterance.lang = lockedVoice.lang || targetBcp47 || "en-US";
+    return lockedVoice;
+  }
+
+  if (!voices || voices.length === 0) return undefined;
 
   const isFemalePreferred = setting === "Luna" || setting === "Kairo" || localVoiceType === "Female";
   const isMalePreferred = setting === "Nova" || setting === "Sol" || setting === "Zypher" || setting === "Iris" || localVoiceType === "Male";
@@ -470,4 +489,5 @@ export const applyVoiceSettings = (
   } else if (targetBcp47) {
     utterance.lang = targetBcp47;
   }
+  return selectedVoice;
 };

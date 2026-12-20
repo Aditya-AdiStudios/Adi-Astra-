@@ -33,12 +33,13 @@ export function createMultimodalTools(): AuteToolDefinition[] {
       id: "vision_analyze_image",
       name: "vision_analyze_image",
       displayName: "Vision Image & Document Analyzer",
-      description: "Analyze an image or screenshot (from dataUrl/base64 or user vault fileId) using Vision understanding, OCR extraction, or VQA.",
+      description:
+        "Analyze a vault fileId or base64 imageDataUrl. Do NOT call this tool if the user's image is already attached directly in the conversation; inspect attached images directly instead.",
       category: "media",
       inputSchema: {
         type: "object",
         properties: {
-          imageDataUrl: { type: "string", description: "Base64 or data: URL of the image" },
+          imageDataUrl: { type: "string", description: "Valid base64 or data: URL of the image (never pass filenames)" },
           fileId: { type: "string", description: "Optional image fileId from user file vault" },
           task: { type: "string", enum: ["understand", "screenshot", "ocr", "vqa", "objects"] },
           prompt: { type: "string" },
@@ -47,7 +48,7 @@ export function createMultimodalTools(): AuteToolDefinition[] {
       requiredPermissions: ["workspace:read"],
       authRequirement: "firebase_user",
       timeoutMs: 45000,
-      retryPolicy: { maxRetries: 1, initialDelayMs: 500, backoffMultiplier: 2 },
+      retryPolicy: { maxRetries: 0, initialDelayMs: 0, backoffMultiplier: 1 },
       errorHandling: { strategy: "fail_loudly" },
       isReadOnly: true,
       sourceType: "builtin",
@@ -65,15 +66,30 @@ export function createMultimodalTools(): AuteToolDefinition[] {
           mime = resolved.mimeType;
         }
         if (!img) {
-          return { success: false, error: "Provide imageDataUrl or a valid image fileId." };
+          return {
+            success: false,
+            error: "Provide valid base64 imageDataUrl or a vault fileId.",
+            errorCode: "INVALID_IMAGE_INPUT",
+            retryable: false,
+          };
         }
-        const out = await analyzeImageWithGemini({
-          imageBase64OrDataUrl: img,
-          mimeType: mime,
-          prompt: args.prompt ? String(args.prompt) : undefined,
-          task: args.task || "understand",
-        });
-        return { success: true, data: out };
+        try {
+          const out = await analyzeImageWithGemini({
+            imageBase64OrDataUrl: img,
+            mimeType: mime,
+            prompt: args.prompt ? String(args.prompt) : undefined,
+            task: args.task || "understand",
+          });
+          return { success: true, data: out };
+        } catch (err: any) {
+          const msg = String(err?.message || "Image analysis failed.");
+          return {
+            success: false,
+            error: msg,
+            errorCode: msg.includes("INVALID_IMAGE_INPUT") || msg.includes("400") ? "INVALID_IMAGE_INPUT" : "VISION_ERROR",
+            retryable: false,
+          };
+        }
       },
     },
     {

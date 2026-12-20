@@ -234,18 +234,93 @@ export function verifyMediaAccessToken(userId: string, mediaId: string, sig: str
   return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
 }
 
+function normalizeImageMimeType(rawMime: string): string {
+  const lower = String(rawMime || "").trim().toLowerCase();
+  if (lower === "image/jpg" || lower === "image/pjpeg") return "image/jpeg";
+  if (lower === "image/x-png") return "image/png";
+  return lower || "image/png";
+}
+
+function detectImageMimeFromMagicBytes(buf: Buffer): string | null {
+  if (!buf || buf.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return "image/png";
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "image/jpeg";
+  }
+  // GIF87a / GIF89a
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return "image/gif";
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
 function parseDataUrlOrBase64(input: string, fallbackMime = "image/png"): { buffer: Buffer; mimeType: string } {
   const trimmed = String(input || "").trim();
   const dataUriMatch = trimmed.match(/^data:([^;]+);base64,(.+)$/s);
   if (dataUriMatch) {
+    const cleanB64 = dataUriMatch[2].replace(/\s+/g, "");
     return {
-      mimeType: dataUriMatch[1].trim() || fallbackMime,
-      buffer: Buffer.from(dataUriMatch[2], "base64"),
+      mimeType: normalizeImageMimeType(dataUriMatch[1] || fallbackMime),
+      buffer: Buffer.from(cleanB64, "base64"),
     };
   }
+  const stripped = trimmed.replace(/^data:[^,]+,/, "").replace(/\s+/g, "");
   return {
-    mimeType: fallbackMime,
-    buffer: Buffer.from(trimmed.replace(/^data:[^,]+,/, ""), "base64"),
+    mimeType: normalizeImageMimeType(fallbackMime),
+    buffer: Buffer.from(stripped, "base64"),
+  };
+}
+
+export function validateDecodedImageInput(input: string, explicitMime?: string): {
+  base64: string;
+  mimeType: string;
+  sizeBytes: number;
+} {
+  const trimmed = String(input || "").trim();
+  if (!trimmed) {
+    throw new Error("INVALID_IMAGE_INPUT: No image data provided.");
+  }
+  if (/^https?:\/\//i.test(trimmed) || /^blob:/i.test(trimmed)) {
+    throw new Error("INVALID_IMAGE_INPUT: Expected base64 or data URL for imageDataUrl, received a URL.");
+  }
+  const hasDataUrlPrefix = /^data:[^;]+;base64,/i.test(trimmed);
+  if (!hasDataUrlPrefix && (trimmed.length < 40 || !/^[A-Za-z0-9+/=\s]+$/.test(trimmed))) {
+    throw new Error(
+      "INVALID_IMAGE_INPUT: imageDataUrl must be a valid base64 image or data URL, not a filename or placeholder string."
+    );
+  }
+  const parsed = parseDataUrlOrBase64(trimmed, explicitMime || "image/png");
+  if (!parsed.buffer || parsed.buffer.length < 32) {
+    throw new Error("INVALID_IMAGE_INPUT: Decoded image payload is empty or corrupted.");
+  }
+  if (parsed.mimeType.includes("svg")) {
+    throw new Error("INVALID_IMAGE_INPUT: SVG vector text is not supported directly; convert to PNG/JPEG first.");
+  }
+  const detectedMime = detectImageMimeFromMagicBytes(parsed.buffer);
+  if (!detectedMime) {
+    throw new Error("INVALID_IMAGE_INPUT: Unrecognized or corrupted binary image format (expected PNG, JPEG, WEBP, or GIF).");
+  }
+  return {
+    base64: parsed.buffer.toString("base64"),
+    mimeType: detectedMime,
+    sizeBytes: parsed.buffer.length,
   };
 }
 
@@ -461,8 +536,8 @@ export async function analyzeImageWithGemini(params: {
   prompt?: string;
   task?: "understand" | "screenshot" | "ocr" | "vqa" | "objects";
 }): Promise<{ text: string; modelUsed: string }> {
+  const validated = validateDecodedImageInput(params.imageBase64OrDataUrl, params.mimeType);
   const ai = createGeminiClient();
-  const parsed = parseDataUrlOrBase64(params.imageBase64OrDataUrl, params.mimeType || "image/png");
   const defaultPrompts: Record<string, string> = {
     understand: "Analyze this image thoroughly: describe key subjects, composition, text, UI elements, and context.",
     screenshot: "Analyze this screenshot carefully: identify UI components, layout hierarchy, visible text, status messages, and any bugs or usability details.",
@@ -481,7 +556,7 @@ export async function analyzeImageWithGemini(params: {
           {
             role: "user",
             parts: [
-              { inlineData: { data: parsed.buffer.toString("base64"), mimeType: params.mimeType || parsed.mimeType } },
+              { inlineData: { data: validated.base64, mimeType: validated.mimeType } },
               { text: instruction },
             ],
           },
@@ -490,8 +565,12 @@ export async function analyzeImageWithGemini(params: {
       if (resp?.text) {
         return { text: resp.text.trim(), modelUsed: model };
       }
-    } catch (err) {
+    } catch (err: any) {
       lastErr = err;
+      const errMsg = String(err?.message || err || "");
+      if (err?.status === 400 || errMsg.includes("400") || errMsg.includes("INVALID_ARGUMENT")) {
+        break;
+      }
     }
   }
   throw new Error(lastErr?.message || "Image understanding failed.");

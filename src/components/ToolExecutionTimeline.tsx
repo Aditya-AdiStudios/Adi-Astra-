@@ -1,35 +1,60 @@
-import React, { useState, useMemo } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
+  Ban,
+  Brain,
+  Check,
   ChevronDown,
   ChevronRight,
-  CheckCircle2,
-  XCircle,
-  Loader2,
-  Clock,
-  Wrench,
-  Globe,
-  FileText,
   FileSearch,
-  Terminal,
-  Brain,
-  Plug,
-  Sparkles,
-  ShieldCheck,
+  FileText,
+  Globe,
+  Loader2,
+  Minus,
   ShieldAlert,
-  Ban,
-  Compass,
-  Users,
-  ListFilter,
-  Code2,
+  Terminal,
+  Wrench,
+  XCircle,
 } from "lucide-react";
-import type { AgentCardCategory, AgentEvent, AgentEventStatus } from "../types";
+import type { AgentEvent } from "../types";
 
 interface ToolExecutionTimelineProps {
   events?: AgentEvent[];
   isGenerating?: boolean;
   isDarkMode?: boolean;
 }
+
+type ToolKind = "command" | "write" | "read" | "web" | "planning" | "other";
+type EffectiveStatus = "running" | "completed" | "failed" | "cancelled" | "requires_approval" | "no_result";
+
+interface NormalizedToolStep {
+  event: AgentEvent;
+  toolKey: string;
+  registeredName: string;
+  kind: ToolKind;
+  status: EffectiveStatus;
+  label: string;
+  argPreview: string;
+  durationMs?: number;
+  command?: string;
+  workdir?: string;
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+  detailText?: string;
+  timestamp?: number;
+  hasDetails: boolean;
+}
+
+interface ToolGroup {
+  id: string;
+  toolKey: string;
+  kind: ToolKind;
+  steps: NormalizedToolStep[];
+  isMerged: boolean;
+}
+
+const MAX_OUTPUT_CHARS = 12000;
 
 function formatDurationMs(ms?: number): string {
   if (typeof ms !== "number" || ms < 0 || Number.isNaN(ms)) return "";
@@ -50,147 +75,469 @@ function formatClockTime(ts?: number): string {
   }
 }
 
-function resolveCardCategory(ev: AgentEvent): AgentCardCategory {
-  if (ev.cardType) return ev.cardType;
-  if (ev.status === "failed" || ev.error) return "error";
-  switch (ev.type) {
-    case "PLANNING":
-    case "ANALYSIS":
-      return "agent_planning";
-    case "THINKING":
-      return "agent_thinking";
-    case "TOOL_SELECTION":
-      return "tool_selection";
-    case "PLUGIN_EXECUTION":
-    case "MCP_TOOL":
-      return "plugin_execution";
-    case "WEB_READING":
-      return "browser_navigation";
-    case "BROWSER_ACTION":
-      return "browser_action";
-    case "WEB_SEARCH":
-    case "DEEP_RESEARCH":
-      return "tool_execution";
-    case "FILE_READING":
-    case "PDF_ANALYSIS":
-      return "file_reading";
-    case "file_generation":
-      return "file_operation";
-    case "CODE_GENERATION":
-    case "CODE_EDITING":
-      return "code_generation";
-    case "CODE_EXECUTION":
-    case "CODE_CHECK":
-      return "code_execution";
-    case "VERIFICATION":
-      return "verification";
+function humanizeToolName(rawName: string): string {
+  return rawName
+    .replace(/[._-]+/g, " ")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .trim()
+    .toLowerCase();
+}
+
+function classifyToolKind(toolName: string, ev: AgentEvent): ToolKind {
+  const n = toolName.toLowerCase();
+  if (
+    n === "run_command" ||
+    n === "code_execute_sandbox" ||
+    n === "codex_run_task" ||
+    n === "data_run_python" ||
+    n === "execute_command" ||
+    ev.type === "CODE_EXECUTION"
+  ) {
+    return "command";
+  }
+  if (
+    n === "createfileartifact" ||
+    n === "create_spreadsheet_csv" ||
+    n === "file_generate_document" ||
+    n === "file_convert_format" ||
+    n === "file_create_zip" ||
+    n === "write_file" ||
+    ev.type === "file_generation"
+  ) {
+    return "write";
+  }
+  if (
+    n === "workspace_read_file" ||
+    n === "workspace_list_files" ||
+    n === "file_read_document" ||
+    n === "file_list_vault" ||
+    n === "file_search_document" ||
+    n === "file_compare_documents" ||
+    ev.type === "FILE_READING"
+  ) {
+    return "read";
+  }
+  if (
+    n === "web_search" ||
+    n === "google_search" ||
+    n === "open_webpage" ||
+    n === "extract_page_info" ||
+    n === "deep_research" ||
+    n === "browser_agent" ||
+    ev.type === "WEB_SEARCH" ||
+    ev.type === "WEB_READING" ||
+    ev.type === "BROWSER_ACTION"
+  ) {
+    return "web";
+  }
+  if (ev.type === "PLANNING" || ev.type === "THINKING") {
+    return "planning";
+  }
+  return "other";
+}
+
+function hasRealResult(ev: AgentEvent): boolean {
+  if (ev.hasResult === true) return true;
+  if (ev.hasResult === false) return false;
+  if (ev.handlerExecuted === true) return true;
+  if (ev.output !== undefined && ev.output !== null) return true;
+  const d = ev.details;
+  if (
+    d &&
+    (d.stdout !== undefined ||
+      d.stderr !== undefined ||
+      d.exitCode !== undefined ||
+      d.sourceCount !== undefined ||
+      d.hitsFound !== undefined ||
+      d.opened !== undefined ||
+      d.entries !== undefined ||
+      d.result !== undefined)
+  ) {
+    return true;
+  }
+  if (typeof ev.resultSummary === "string" && ev.resultSummary.trim().length > 0) return true;
+  if (ev.error) return true;
+  return false;
+}
+
+function resolveEffectiveStatus(ev: AgentEvent, isGenerating: boolean): EffectiveStatus {
+  if (ev.status === "cancelled") return "cancelled";
+  if (ev.status === "requires_approval") return "requires_approval";
+  if (ev.status === "failed" || Boolean(ev.error)) return "failed";
+  if (ev.status === "running" || ev.status === "pending" || ev.status === "waiting") {
+    return isGenerating ? "running" : "no_result";
+  }
+  if (ev.status === "completed") {
+    return hasRealResult(ev) ? "completed" : "no_result";
+  }
+  return "no_result";
+}
+
+function getRegisteredLabel(toolName: string, kind: ToolKind, status: EffectiveStatus): string {
+  const n = toolName.toLowerCase();
+  if (status === "cancelled") return "Stopped";
+
+  const isRunning = status === "running";
+  const isFailed = status === "failed";
+  const isNoResult = status === "no_result";
+
+  if (n === "run_command" || n === "execute_command") {
+    if (isRunning) return "Running a command";
+    if (isFailed) return "Command failed";
+    if (isNoResult) return "Ran a command · No result";
+    return "Ran a command";
+  }
+  if (n === "code_execute_sandbox" || n === "data_run_python" || n === "codex_run_task" || kind === "command") {
+    if (isRunning) return "Running code";
+    if (isFailed) return "Code failed";
+    if (isNoResult) return "Ran code · No result";
+    return "Ran code";
+  }
+  if (n === "web_search" || n === "google_search") {
+    if (isRunning) return "Searching the web";
+    if (isFailed) return "Search failed";
+    if (isNoResult) return "Searched the web · No result";
+    return "Searched the web";
+  }
+  if (n === "open_webpage" || n === "extract_page_info" || n === "browser_agent") {
+    if (isRunning) return "Opening a page";
+    if (isFailed) return "Could not open page";
+    if (isNoResult) return "Opened a page · No result";
+    return "Opened a page";
+  }
+  if (n === "workspace_list_files" || n === "file_list_vault") {
+    if (isRunning) return "Listing files";
+    if (isFailed) return "Could not list files";
+    if (isNoResult) return "Listed files · No result";
+    return "Listed files";
+  }
+  if (kind === "read") {
+    if (isRunning) return "Reading file";
+    if (isFailed) return "Read failed";
+    if (isNoResult) return "Read file · No result";
+    return "Read file";
+  }
+  if (kind === "write") {
+    if (isRunning) return "Writing file";
+    if (isFailed) return "Write failed";
+    if (isNoResult) return "Wrote file · No result";
+    return "Wrote file";
+  }
+  if (n === "generateimage" || n === "generate_image") {
+    if (isRunning) return "Generating image";
+    if (isFailed) return "Image failed";
+    if (isNoResult) return "Generate image · No result";
+    return "Generated image";
+  }
+
+  const clean = humanizeToolName(toolName || "tool");
+  if (isRunning) return `Using ${clean}`;
+  if (isFailed) return `${clean} failed`;
+  if (isNoResult) return `Used ${clean} · No result`;
+  return `Used ${clean}`;
+}
+
+function extractPrimaryArg(ev: AgentEvent): string {
+  const args = ev.argsSummary || ev.details?.args;
+  if (!args || typeof args !== "object") {
+    if (typeof ev.details?.command === "string") return ev.details.command;
+    return "";
+  }
+  const preferredKeys = [
+    "command",
+    "cmd",
+    "query",
+    "url",
+    "filePath",
+    "filepath",
+    "filename",
+    "path",
+    "directory",
+    "dir",
+    "language",
+    "prompt",
+    "action",
+  ];
+  for (const key of preferredKeys) {
+    const val = args[key];
+    if (typeof val === "string" && val.trim()) {
+      return val.replace(/\s+/g, " ").trim();
+    }
+  }
+  if (Array.isArray(args.queries) && typeof args.queries[0] === "string") {
+    return args.queries[0].replace(/\s+/g, " ").trim();
+  }
+  if (Array.isArray(args.urls) && typeof args.urls[0] === "string") {
+    return args.urls[0].replace(/\s+/g, " ").trim();
+  }
+  return "";
+}
+
+function truncateText(text: string, maxLen = MAX_OUTPUT_CHARS): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen)}\n... (truncated)`;
+}
+
+function normalizeToolEvent(ev: AgentEvent, isGenerating: boolean): NormalizedToolStep {
+  const registeredName = String(ev.toolName || ev.toolId || ev.type || "tool").trim();
+  const kind = classifyToolKind(registeredName, ev);
+  const status = resolveEffectiveStatus(ev, isGenerating);
+  const label = getRegisteredLabel(registeredName, kind, status);
+  const argPreview = extractPrimaryArg(ev);
+  const durationMs =
+    typeof ev.durationMs === "number" && ev.durationMs >= 0
+      ? ev.durationMs
+      : ev.endTime && ev.startTime
+      ? Math.max(0, ev.endTime - ev.startTime)
+      : undefined;
+
+  const details = ev.details || {};
+  const command =
+    typeof details.command === "string"
+      ? details.command
+      : typeof (ev.argsSummary?.command) === "string"
+      ? ev.argsSummary.command
+      : typeof (details.args?.command) === "string"
+      ? details.args.command
+      : undefined;
+  const workdir = typeof details.workdir === "string" ? details.workdir : undefined;
+  const exitCode = typeof details.exitCode === "number" ? details.exitCode : undefined;
+  const stdout =
+    typeof details.stdout === "string"
+      ? details.stdout
+      : typeof ev.output === "string" && command
+      ? ev.output
+      : undefined;
+  const stderr = typeof details.stderr === "string" && details.stderr.trim() ? details.stderr : undefined;
+
+  let detailText: string | undefined;
+  if (!command && stdout === undefined && stderr === undefined) {
+    if (typeof ev.output === "string" && ev.output.trim()) {
+      detailText = ev.output;
+    } else if (ev.error) {
+      detailText = ev.error;
+    } else if (ev.resultSummary && ev.resultSummary.trim()) {
+      detailText = ev.resultSummary;
+    } else if (details.entries && Array.isArray(details.entries)) {
+      detailText = details.entries.map((e: any) => `${e.type === "directory" ? "d" : "-"} ${e.name}`).join("\n");
+    } else if (details && Object.keys(details).length > 0) {
+      try {
+        detailText = JSON.stringify(details, null, 2);
+      } catch {
+        detailText = undefined;
+      }
+    }
+  }
+
+  const timestamp = ev.startTime || ev.timestamp;
+  const hasDetails = Boolean(
+    command ||
+      (stdout !== undefined && stdout.length > 0) ||
+      stderr ||
+      detailText ||
+      ev.error ||
+      (status === "no_result" && argPreview)
+  );
+
+  return {
+    event: ev,
+    toolKey: `${registeredName.toLowerCase()}::${kind}`,
+    registeredName,
+    kind,
+    status,
+    label,
+    argPreview,
+    durationMs,
+    command,
+    workdir,
+    exitCode,
+    stdout,
+    stderr,
+    detailText,
+    timestamp,
+    hasDetails,
+  };
+}
+
+function buildCollapsedSummary(steps: NormalizedToolStep[], isGenerating: boolean): string {
+  const runningStep = isGenerating ? [...steps].reverse().find((s) => s.status === "running") : undefined;
+  if (runningStep) {
+    return runningStep.label;
+  }
+
+  let commandCount = 0;
+  let writeCount = 0;
+  let readCount = 0;
+  let webCount = 0;
+  let otherCount = 0;
+
+  for (const s of steps) {
+    if (s.kind === "command") commandCount++;
+    else if (s.kind === "write") writeCount++;
+    else if (s.kind === "read") readCount++;
+    else if (s.kind === "web") webCount++;
+    else otherCount++;
+  }
+
+  const parts: string[] = [];
+  if (commandCount > 0) parts.push("Ran code");
+  if (writeCount > 0 && readCount > 0) parts.push("Managed files");
+  else if (writeCount > 0) parts.push(writeCount === 1 ? "Wrote a file" : `Wrote ${writeCount} files`);
+  else if (readCount > 0) parts.push(readCount === 1 ? "Read a file" : `Read ${readCount} files`);
+  if (webCount > 0) parts.push(webCount === 1 ? "Searched the web" : `Searched ${webCount} times`);
+  if (otherCount > 0) parts.push(otherCount === 1 ? "Used 1 tool" : `Used ${otherCount} tools`);
+
+  if (parts.length === 0) return "No result";
+  return parts.join(" · ");
+}
+
+function KindIcon({ kind, className }: { kind: ToolKind; className: string }) {
+  switch (kind) {
+    case "command":
+      return <Terminal className={className} />;
+    case "write":
+      return <FileText className={className} />;
+    case "read":
+      return <FileSearch className={className} />;
+    case "web":
+      return <Globe className={className} />;
+    case "planning":
+      return <Brain className={className} />;
+    case "other":
     default:
-      return "tool_execution";
+      return <Wrench className={className} />;
   }
 }
 
-function getCategoryLabel(cat: AgentCardCategory): string {
-  switch (cat) {
-    case "agent_planning":
-      return "Agent Planning";
-    case "agent_thinking":
-      return "Agent Thinking";
-    case "agent_selection":
-      return "Agent Selection";
-    case "tool_selection":
-      return "Tool Selection";
-    case "plugin_execution":
-      return "Plugin Execution";
-    case "browser_navigation":
-      return "Browser Navigation";
-    case "browser_action":
-      return "Browser Action";
-    case "file_reading":
-      return "File Reading";
-    case "file_operation":
-      return "File Operation";
-    case "code_generation":
-      return "Code Generation";
-    case "code_execution":
-      return "Code Execution";
-    case "verification":
-      return "Verification";
-    case "error":
-      return "Error";
-    case "tool_execution":
-    default:
-      return "Tool Execution";
+function StepLeadingIcon({
+  status,
+  kind,
+  isDarkMode,
+}: {
+  status: EffectiveStatus;
+  kind: ToolKind;
+  isDarkMode: boolean;
+}) {
+  if (status === "running") {
+    return (
+      <Loader2
+        className={`w-4 h-4 shrink-0 motion-safe:animate-spin ${
+          isDarkMode ? "text-blue-400" : "text-blue-600"
+        }`}
+      />
+    );
   }
+  if (status === "failed") {
+    return <XCircle className="w-4 h-4 shrink-0 text-rose-500" />;
+  }
+  if (status === "cancelled") {
+    return <Ban className={`w-4 h-4 shrink-0 ${isDarkMode ? "text-slate-400" : "text-slate-500"}`} />;
+  }
+  if (status === "requires_approval") {
+    return <ShieldAlert className="w-4 h-4 shrink-0 text-amber-500" />;
+  }
+  if (status === "no_result") {
+    return <Minus className={`w-4 h-4 shrink-0 ${isDarkMode ? "text-slate-500" : "text-slate-400"}`} />;
+  }
+  return (
+    <KindIcon
+      kind={kind}
+      className={`w-4 h-4 shrink-0 ${isDarkMode ? "text-slate-400" : "text-slate-500"}`}
+    />
+  );
 }
 
-function getStatusLabel(status: AgentEventStatus): string {
-  switch (status) {
-    case "waiting":
-      return "Waiting";
-    case "pending":
-      return "Pending";
-    case "running":
-      return "Running";
-    case "completed":
-      return "Completed";
-    case "failed":
-      return "Failed";
-    case "requires_approval":
-      return "Approval Required";
-    case "cancelled":
-      return "Cancelled";
-    default:
-      return String(status);
-  }
-}
+function ExpandedDetailsBlock({
+  step,
+  isDarkMode,
+}: {
+  step: NormalizedToolStep;
+  isDarkMode: boolean;
+}) {
+  const monoSurface = isDarkMode
+    ? "bg-white/[0.04] text-slate-200 border-premium-border/60"
+    : "bg-slate-100/90 text-slate-800 border-slate-200";
+  const mutedText = isDarkMode ? "text-slate-400" : "text-slate-500";
+  const timeStr = formatClockTime(step.timestamp);
+  const metaBits: string[] = [];
+  if (step.workdir) metaBits.push(`workdir ${step.workdir}`);
+  if (step.exitCode !== undefined) metaBits.push(`exit ${step.exitCode}`);
+  if (timeStr) metaBits.push(timeStr);
 
-function getStepIcon(ev: AgentEvent, category: AgentCardCategory) {
-  if (ev.status === "requires_approval") {
-    return <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
-  }
-  if (ev.status === "cancelled") {
-    return <Ban className="w-3.5 h-3.5 text-slate-400 shrink-0" />;
-  }
-  if (ev.status === "failed" || category === "error") {
-    return <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />;
-  }
-  if (ev.status === "running") {
-    return <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />;
-  }
-  switch (category) {
-    case "agent_planning":
-      return <Brain className="w-3.5 h-3.5 text-purple-500 shrink-0" />;
-    case "agent_thinking":
-      return <Sparkles className="w-3.5 h-3.5 text-indigo-400 shrink-0" />;
-    case "agent_selection":
-      return <Users className="w-3.5 h-3.5 text-indigo-500 shrink-0" />;
-    case "tool_selection":
-      return <ListFilter className="w-3.5 h-3.5 text-blue-400 shrink-0" />;
-    case "plugin_execution":
-      return <Plug className="w-3.5 h-3.5 text-cyan-500 shrink-0" />;
-    case "browser_navigation":
-    case "browser_action":
-      return <Compass className="w-3.5 h-3.5 text-sky-500 shrink-0" />;
-    case "file_reading":
-      return <FileSearch className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
-    case "file_operation":
-      return <FileText className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
-    case "code_generation":
-      return <Code2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
-    case "code_execution":
-      return <Terminal className="w-3.5 h-3.5 text-emerald-500 shrink-0" />;
-    case "verification":
-      return <ShieldCheck className="w-3.5 h-3.5 text-teal-500 shrink-0" />;
-    case "tool_execution":
-    default:
-      return ev.type === "WEB_SEARCH" ? (
-        <Globe className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-      ) : ev.status === "completed" ? (
-        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-      ) : (
-        <Wrench className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-      );
-  }
+  return (
+    <div className="pl-6 pr-1 pb-2 pt-1 space-y-1.5 min-w-0 max-w-full overflow-hidden">
+      {step.command && (
+        <div
+          className={`rounded-md border px-2.5 py-1.5 font-mono text-xs overflow-x-auto whitespace-pre ${monoSurface}`}
+        >
+          <span className={mutedText}>$ </span>
+          {step.command}
+        </div>
+      )}
+
+      {metaBits.length > 0 && (
+        <div className={`text-[11px] font-mono tabular-nums ${mutedText} truncate`}>
+          {metaBits.join(" · ")}
+        </div>
+      )}
+
+      {step.stdout !== undefined && step.stdout.length > 0 && (
+        <div className="space-y-1">
+          <div className={`text-[11px] font-medium tracking-wide ${mutedText}`}>STDOUT</div>
+          <pre
+            className={`rounded-md border px-2.5 py-2 font-mono text-xs leading-relaxed overflow-auto max-h-[240px] whitespace-pre-wrap break-words ${monoSurface}`}
+          >
+            {truncateText(step.stdout)}
+          </pre>
+        </div>
+      )}
+
+      {step.stderr && (
+        <div className="space-y-1">
+          <div className="text-[11px] font-medium tracking-wide text-rose-500">STDERR</div>
+          <pre
+            className={`rounded-md border px-2.5 py-2 font-mono text-xs leading-relaxed overflow-auto max-h-[240px] whitespace-pre-wrap break-words ${
+              isDarkMode
+                ? "bg-rose-950/25 border-rose-500/30 text-rose-200"
+                : "bg-rose-50 border-rose-200 text-rose-800"
+            }`}
+          >
+            {truncateText(step.stderr)}
+          </pre>
+        </div>
+      )}
+
+      {step.detailText && (
+        <pre
+          className={`rounded-md border px-2.5 py-2 font-mono text-xs leading-relaxed overflow-auto max-h-[240px] whitespace-pre-wrap break-words ${
+            step.status === "failed"
+              ? isDarkMode
+                ? "bg-rose-950/25 border-rose-500/30 text-rose-200"
+                : "bg-rose-50 border-rose-200 text-rose-800"
+              : monoSurface
+          }`}
+        >
+          {truncateText(step.detailText)}
+        </pre>
+      )}
+
+      {step.status === "failed" && !step.stderr && !step.detailText && step.event.error && (
+        <pre
+          className={`rounded-md border px-2.5 py-2 font-mono text-xs leading-relaxed overflow-auto max-h-[240px] whitespace-pre-wrap break-words ${
+            isDarkMode
+              ? "bg-rose-950/25 border-rose-500/30 text-rose-200"
+              : "bg-rose-50 border-rose-200 text-rose-800"
+          }`}
+        >
+          {truncateText(step.event.error)}
+        </pre>
+      )}
+
+      {step.status === "no_result" && !step.detailText && !step.stdout && step.argPreview && (
+        <div className={`text-xs font-mono ${mutedText} break-words`}>{step.argPreview}</div>
+      )}
+    </div>
+  );
 }
 
 export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
@@ -198,264 +545,260 @@ export const ToolExecutionTimeline: React.FC<ToolExecutionTimelineProps> = ({
   isGenerating = false,
   isDarkMode = false,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
   const [expanded, setExpanded] = useState(false);
-  const [expandedStepIds, setExpandedStepIds] = useState<Record<string, boolean>>({});
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
+  const prevGeneratingRef = useRef(isGenerating);
 
-  const visibleEvents = useMemo(() => {
-    return (events || []).filter((e) => Boolean(e && (e.title || e.stateLabel || e.agentName)));
-  }, [events]);
+  // Always collapse once generation finishes
+  useEffect(() => {
+    if (prevGeneratingRef.current && !isGenerating) {
+      setExpanded(false);
+    }
+    prevGeneratingRef.current = isGenerating;
+  }, [isGenerating]);
 
-  const summary = useMemo(() => {
-    if (visibleEvents.length === 0) return null;
-    const hasFailed = visibleEvents.some((e) => e.status === "failed");
-    const hasApproval = visibleEvents.some((e) => e.status === "requires_approval");
-    const hasCancelled = visibleEvents.some((e) => e.status === "cancelled");
-    const runningEvent = [...visibleEvents].reverse().find((e) => e.status === "running");
-    const lastEvent = visibleEvents[visibleEvents.length - 1];
-    const startTs = visibleEvents.reduce((min, e) => {
-      const t = e.startTime || e.timestamp;
-      return t && t < min ? t : min;
-    }, visibleEvents[0].startTime || visibleEvents[0].timestamp || Date.now());
-    const endTs = visibleEvents.reduce((max, e) => {
-      const t = e.endTime || e.timestamp || startTs;
-      return t > max ? t : max;
-    }, startTs);
-    const totalDurationMs = Math.max(0, endTs - startTs);
-    const activeLabel = runningEvent
-      ? `${runningEvent.agentName ? `${runningEvent.agentName}: ` : ""}${runningEvent.stateLabel || runningEvent.title}`
-      : hasApproval
-      ? "Awaiting user approval"
-      : hasCancelled
-      ? "Cancelled by user"
-      : hasFailed
-      ? "Completed with tool errors"
-      : lastEvent?.stateLabel === "Research completed"
-      ? "Research completed"
-      : "Activity completed";
+  // Task 1b/1f: strictly show ONLY source === "tool" events (missing source defaults to "model" and is hidden)
+  const steps = useMemo<NormalizedToolStep[]>(() => {
+    return (events || [])
+      .filter((ev) => Boolean(ev) && ev.source === "tool")
+      .map((ev) => normalizeToolEvent(ev, isGenerating));
+  }, [events, isGenerating]);
 
-    const completedCount = visibleEvents.filter((e) => e.status === "completed").length;
+  // Task 1d: merge consecutive identical tool calls into one row with count
+  const groups = useMemo<ToolGroup[]>(() => {
+    const out: ToolGroup[] = [];
+    for (const step of steps) {
+      const prev = out[out.length - 1];
+      if (prev && prev.toolKey === step.toolKey) {
+        prev.steps.push(step);
+        prev.isMerged = prev.steps.length > 1;
+      } else {
+        out.push({
+          id: `${step.event.id}-${out.length}`,
+          toolKey: step.toolKey,
+          kind: step.kind,
+          steps: [step],
+          isMerged: false,
+        });
+      }
+    }
+    return out;
+  }, [steps]);
 
-    return {
-      hasRunning: Boolean(runningEvent && isGenerating),
-      hasFailed,
-      hasApproval,
-      hasCancelled,
-      activeLabel,
-      totalDurationMs,
-      completedCount,
-      stepCount: visibleEvents.length,
-    };
-  }, [visibleEvents, isGenerating]);
+  const headerState = useMemo(() => {
+    if (steps.length === 0) return null;
+    const hasRunning = isGenerating && steps.some((s) => s.status === "running");
+    const hasFailed = steps.some((s) => s.status === "failed");
+    const hasApproval = steps.some((s) => s.status === "requires_approval");
+    const hasCancelled = steps.every((s) => s.status === "cancelled");
+    const allNoResult = steps.every((s) => s.status === "no_result");
+    const summaryText = buildCollapsedSummary(steps, isGenerating);
+    return { hasRunning, hasFailed, hasApproval, hasCancelled, allNoResult, summaryText };
+  }, [steps, isGenerating]);
 
-  if (!summary) {
+  if (!headerState) {
     return null;
   }
 
-  const toggleStepDetails = (id: string) => {
-    setExpandedStepIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const mutedText = isDarkMode ? "text-premium-text-dim" : "text-slate-500";
+  const primaryText = isDarkMode ? "text-premium-text" : "text-slate-800";
+  const railColor = isDarkMode ? "border-premium-border" : "border-slate-200";
+  const hoverSurface = isDarkMode ? "hover:bg-white/[0.04]" : "hover:bg-slate-900/[0.04]";
+
+  const toggleGroup = (id: string) => {
+    setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
   };
+
+  const toggleStep = (id: string) => {
+    setOpenSteps((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const renderSingleStep = (step: NormalizedToolStep, key: string) => {
+    const isStepOpen = Boolean(openSteps[key]);
+    const durText = formatDurationMs(step.durationMs);
+    const failedReason = step.status === "failed" && step.event.error ? step.event.error.replace(/\s+/g, " ").trim() : "";
+
+    return (
+      <div key={key} className="min-w-0 max-w-full">
+        <button
+          type="button"
+          onClick={() => step.hasDetails && toggleStep(key)}
+          className={`w-full min-h-[32px] px-2 py-1 rounded-md flex items-center gap-2 text-left text-[13px] transition-colors ${
+            step.hasDetails ? `cursor-pointer ${hoverSurface}` : "cursor-default"
+          } min-w-0 max-w-full`}
+        >
+          <StepLeadingIcon status={step.status} kind={step.kind} isDarkMode={isDarkMode} />
+
+          <span
+            className={`shrink-0 truncate max-w-[55%] ${
+              step.status === "failed"
+                ? "text-rose-500 font-medium"
+                : step.status === "no_result" || step.status === "cancelled"
+                ? mutedText
+                : primaryText
+            }`}
+          >
+            {step.label}
+          </span>
+
+          {step.status === "failed" && failedReason ? (
+            <span className="min-w-0 flex-1 truncate text-xs text-rose-500/90 font-mono">
+              {failedReason}
+            </span>
+          ) : step.argPreview ? (
+            <span className={`min-w-0 flex-1 truncate text-xs font-mono ${mutedText}`}>
+              {step.argPreview}
+            </span>
+          ) : (
+            <span className="flex-1" />
+          )}
+
+          {durText && (
+            <span className={`shrink-0 text-xs font-mono tabular-nums ${mutedText}`}>{durText}</span>
+          )}
+
+          {step.hasDetails &&
+            (isStepOpen ? (
+              <ChevronDown className={`w-3.5 h-3.5 shrink-0 ${mutedText}`} />
+            ) : (
+              <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${mutedText}`} />
+            ))}
+        </button>
+
+        {step.hasDetails && isStepOpen && <ExpandedDetailsBlock step={step} isDarkMode={isDarkMode} />}
+      </div>
+    );
+  };
+
+  const renderGroupContent = () => (
+    <div
+      className={`mt-1 ml-4 pl-3 border-l ${railColor} space-y-0.5 min-w-0 max-w-full overflow-hidden`}
+    >
+      {groups.map((group) => {
+        if (!group.isMerged) {
+          return renderSingleStep(group.steps[0], group.id);
+        }
+
+        const isGroupOpen = Boolean(openGroups[group.id]);
+        const hasRunning = isGenerating && group.steps.some((s) => s.status === "running");
+        const hasFailed = group.steps.some((s) => s.status === "failed");
+        const allNoResult = group.steps.every((s) => s.status === "no_result");
+        const allCancelled = group.steps.every((s) => s.status === "cancelled");
+        const groupStatus: EffectiveStatus = hasRunning
+          ? "running"
+          : hasFailed
+          ? "failed"
+          : allCancelled
+          ? "cancelled"
+          : allNoResult
+          ? "no_result"
+          : "completed";
+        const baseStep = hasRunning
+          ? [...group.steps].reverse().find((s) => s.status === "running") || group.steps[0]
+          : group.steps[group.steps.length - 1];
+        const totalDur = group.steps.reduce((acc, s) => acc + (s.durationMs || 0), 0);
+        const durText = totalDur > 0 ? formatDurationMs(totalDur) : "";
+        const mergedLabel = `${baseStep.label.replace(/ · No result$/, "")} ×${group.steps.length}`;
+
+        return (
+          <div key={group.id} className="min-w-0 max-w-full">
+            <button
+              type="button"
+              onClick={() => toggleGroup(group.id)}
+              className={`w-full min-h-[32px] px-2 py-1 rounded-md flex items-center gap-2 text-left text-[13px] cursor-pointer transition-colors ${hoverSurface} min-w-0 max-w-full`}
+            >
+              <StepLeadingIcon status={groupStatus} kind={group.kind} isDarkMode={isDarkMode} />
+              <span
+                className={`min-w-0 flex-1 truncate tabular-nums ${
+                  groupStatus === "failed"
+                    ? "text-rose-500 font-medium"
+                    : groupStatus === "no_result" || groupStatus === "cancelled"
+                    ? mutedText
+                    : primaryText
+                }`}
+              >
+                {mergedLabel}
+              </span>
+              {durText && (
+                <span className={`shrink-0 text-xs font-mono tabular-nums ${mutedText}`}>{durText}</span>
+              )}
+              {isGroupOpen ? (
+                <ChevronDown className={`w-3.5 h-3.5 shrink-0 ${mutedText}`} />
+              ) : (
+                <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${mutedText}`} />
+              )}
+            </button>
+
+            {isGroupOpen && (
+              <div className={`ml-3 pl-2.5 mt-0.5 border-l ${railColor} space-y-0.5 min-w-0 max-w-full`}>
+                {group.steps.map((sub, idx) => renderSingleStep(sub, `${group.id}_sub_${idx}`))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div
-      className={`my-2.5 rounded-xl border transition-colors w-full max-w-2xl overflow-hidden ${
-        isDarkMode
-          ? "bg-premium-surface/55 border-premium-border/75 text-premium-text"
-          : "bg-slate-50/95 border-slate-200/90 text-slate-800"
-      }`}
+      className="my-1.5 w-full max-w-2xl min-w-0 overflow-hidden"
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Top accent line strictly indicating live activity without fabricated percentages */}
-      {summary.hasRunning && (
-        <div
-          className="h-0.5 w-full animate-pulse"
-          style={{
-            backgroundImage: "linear-gradient(90deg, #1e3a8a, #3b82f6, #ec4899, #fde047)",
-          }}
-        />
-      )}
-
-      {/* Expandable Summary Header */}
+      {/* Collapsed one-line trigger (ChatGPT / Sarvam style) */}
       <button
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
-        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+        aria-expanded={expanded}
+        className={`w-full min-h-[32px] py-1 px-1 rounded-md inline-flex items-center gap-2 text-left text-[13px] cursor-pointer transition-colors ${mutedText} ${hoverSurface} min-w-0 max-w-full`}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          {summary.hasRunning ? (
-            <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />
-          ) : summary.hasApproval ? (
-            <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-          ) : summary.hasCancelled ? (
-            <Ban className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-          ) : summary.hasFailed ? (
-            <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-          ) : (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-          )}
-          <span
-            className={`text-xs font-semibold truncate ${
-              summary.hasRunning
-                ? isDarkMode
-                  ? "adi-status-shimmer-dark"
-                  : "adi-status-shimmer-light"
-                : ""
+        {headerState.hasRunning ? (
+          <Loader2
+            className={`w-4 h-4 shrink-0 motion-safe:animate-spin ${
+              isDarkMode ? "text-blue-400" : "text-blue-600"
             }`}
-          >
-            {summary.activeLabel}
-          </span>
-          <span className="text-[11px] font-mono tabular-nums text-premium-text-dim shrink-0">
-            · {summary.completedCount}/{summary.stepCount} step{summary.stepCount === 1 ? "" : "s"}
-          </span>
-        </div>
+          />
+        ) : headerState.hasFailed ? (
+          <XCircle className="w-4 h-4 shrink-0 text-rose-500" />
+        ) : headerState.hasApproval ? (
+          <ShieldAlert className="w-4 h-4 shrink-0 text-amber-500" />
+        ) : headerState.hasCancelled ? (
+          <Ban className={`w-4 h-4 shrink-0 ${mutedText}`} />
+        ) : headerState.allNoResult ? (
+          <Minus className={`w-4 h-4 shrink-0 ${mutedText}`} />
+        ) : (
+          <Check className={`w-4 h-4 shrink-0 ${mutedText}`} />
+        )}
 
-        <div className="flex items-center gap-2 shrink-0 text-[11px] text-premium-text-dim tabular-nums font-mono">
-          {summary.totalDurationMs > 0 && (
-            <span className="inline-flex items-center gap-1">
-              <Clock className="w-3 h-3" />
-              {formatDurationMs(summary.totalDurationMs)}
-            </span>
-          )}
-          {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        </div>
+        <span className="truncate min-w-0">{headerState.summaryText}</span>
+
+        {expanded ? (
+          <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
+        )}
       </button>
 
-      {/* Expandable Cards List */}
-      <AnimatePresence initial={false}>
-        {expanded && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            className="overflow-hidden border-t border-premium-border/50"
-          >
-            <div className="px-3 py-2.5 space-y-2 max-h-80 overflow-y-auto custom-scrollbar">
-              {visibleEvents.map((ev, idx) => {
-                const category = resolveCardCategory(ev);
-                const categoryLabel = getCategoryLabel(category);
-                const dur =
-                  ev.durationMs ??
-                  (ev.endTime && ev.startTime ? Math.max(0, ev.endTime - ev.startTime) : undefined);
-                const detailsObj = ev.details || ev.metadata?.details || ev.argsSummary;
-                const hasDetails = Boolean(detailsObj || ev.description);
-                const isStepOpen = Boolean(expandedStepIds[ev.id]);
-                const statusColor =
-                  ev.status === "failed"
-                    ? "text-rose-500"
-                    : ev.status === "requires_approval"
-                    ? "text-amber-500"
-                    : ev.status === "cancelled"
-                    ? "text-slate-400"
-                    : ev.status === "running"
-                    ? "text-blue-500"
-                    : ev.status === "completed"
-                    ? "text-emerald-500"
-                    : "text-premium-text-dim";
-
-                return (
-                  <div
-                    key={`${ev.id}-${idx}`}
-                    className={`rounded-lg border px-3 py-2.5 text-xs transition-colors ${
-                      ev.status === "failed"
-                        ? isDarkMode
-                          ? "border-rose-500/35 bg-rose-950/20"
-                          : "border-rose-200 bg-rose-50/70"
-                        : ev.status === "requires_approval"
-                        ? isDarkMode
-                          ? "border-amber-500/35 bg-amber-950/20"
-                          : "border-amber-200 bg-amber-50/70"
-                        : isDarkMode
-                        ? "border-premium-border/55 bg-black/25"
-                        : "border-slate-200/85 bg-white"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2 min-w-0">
-                        <div className="mt-0.5">{getStepIcon(ev, category)}</div>
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                            <span className="font-semibold text-premium-text">
-                              {ev.agentName || "Adi Agent"}
-                            </span>
-                            <span className="text-premium-text-dim">·</span>
-                            <span className="text-premium-text-dim font-medium">{categoryLabel}</span>
-                            {(ev.toolName || ev.toolId) && (
-                              <>
-                                <span className="text-premium-text-dim">·</span>
-                                <span className="font-mono text-blue-500 dark:text-blue-400">
-                                  {ev.toolName || ev.toolId}
-                                </span>
-                              </>
-                            )}
-                            <span className="text-premium-text-dim">·</span>
-                            <span className={`font-medium ${statusColor}`}>{getStatusLabel(ev.status)}</span>
-                          </div>
-
-                          <div className="font-medium text-xs text-premium-text break-words">
-                            {ev.stateLabel || ev.title}
-                          </div>
-
-                          {(ev.resultSummary || ev.description) && (
-                            <p className="text-[11px] text-premium-text-dim leading-snug break-words">
-                              {ev.resultSummary || ev.description}
-                            </p>
-                          )}
-
-                          {ev.error && (
-                            <p
-                              className={`text-[11px] font-medium break-words ${
-                                ev.status === "requires_approval" ? "text-amber-500" : "text-rose-500"
-                              }`}
-                            >
-                              {ev.status === "requires_approval" ? `Approval needed: ${ev.error}` : `Error: ${ev.error}`}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0 text-[10px] font-mono tabular-nums text-premium-text-dim">
-                        {dur !== undefined && <span>{formatDurationMs(dur)}</span>}
-                        <span>{formatClockTime(ev.startTime || ev.timestamp)}</span>
-                        {hasDetails && (
-                          <button
-                            type="button"
-                            onClick={() => toggleStepDetails(ev.id)}
-                            className="px-1.5 py-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 text-premium-text-dim hover:text-premium-text font-sans cursor-pointer"
-                          >
-                            {isStepOpen ? "Hide" : "Details"}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {hasDetails && isStepOpen && (
-                      <pre className="mt-2 p-2.5 rounded-lg bg-black/45 border border-premium-border/40 text-[10px] font-mono text-slate-200 overflow-x-auto max-h-40 whitespace-pre-wrap break-all">
-                        {JSON.stringify(
-                          {
-                            ...(ev.startTime ? { startedAt: new Date(ev.startTime).toISOString() } : {}),
-                            ...(ev.endTime ? { endedAt: new Date(ev.endTime).toISOString() } : {}),
-                            ...(typeof dur === "number" ? { durationMs: dur } : {}),
-                            ...(typeof ev.handlerExecuted === "boolean"
-                              ? { handlerExecuted: ev.handlerExecuted }
-                              : {}),
-                            ...(detailsObj && typeof detailsObj === "object"
-                              ? detailsObj
-                              : ev.description
-                              ? { description: ev.description }
-                              : {}),
-                          },
-                          null,
-                          2
-                        )}
-                      </pre>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Expandable vertical-rail steps */}
+      {prefersReducedMotion ? (
+        expanded ? renderGroupContent() : null
+      ) : (
+        <AnimatePresence initial={false}>
+          {expanded && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.16, ease: "easeOut" }}
+              className="overflow-hidden"
+            >
+              {renderGroupContent()}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      )}
     </div>
   );
 };

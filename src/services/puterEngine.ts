@@ -1,5 +1,6 @@
 import { puterProvider } from "../providers/puterProvider";
 import { apiFetch } from "../config/api";
+import { parseSSEStream } from "../utils/sseParser";
 
 export interface PuterModel {
   id: string;
@@ -522,14 +523,11 @@ export async function streamPuterChat(
     }
 
     // Handle Server-Sent Events stream
-    const reader = res.body?.getReader();
-    if (!reader) {
+    if (!res.body) {
       throw new Error("Unable to read streaming response from Puter engine.");
     }
 
-    const decoder = new TextDecoder();
     let fullAccumulated = "";
-    let buffer = "";
     let streamError = "";
     let resolvedModelUsed = targetModel;
     let resolvedEngine: 'puter' | 'gemini' = 'puter';
@@ -537,46 +535,36 @@ export async function streamPuterChat(
     let resolvedSwitchNotice: string | undefined = undefined;
     const serverToolCalls: any[] = [];
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith("data:")) continue;
-        const dataStr = trimmed.slice(5).trim();
-        if (dataStr === "[DONE]") break;
-
-        try {
-          const parsed = JSON.parse(dataStr);
-          if (parsed.meta) {
-            if (parsed.meta.actualModelUsed) resolvedModelUsed = parsed.meta.actualModelUsed;
-            if (parsed.meta.actualEngine === "gemini" || parsed.meta.actualEngine === "puter") {
-              resolvedEngine = parsed.meta.actualEngine;
-            }
-            if (typeof parsed.meta.fallbackTriggered === "boolean") {
-              resolvedFallbackTriggered = parsed.meta.fallbackTriggered;
-            }
-            if (parsed.meta.switchNotice) {
-              resolvedSwitchNotice = parsed.meta.switchNotice;
-            }
-          } else if (parsed.error) {
-            streamError = parsed.error;
-          } else {
-            if (Array.isArray(parsed.tool_calls) && parsed.tool_calls.length > 0) {
-              serverToolCalls.push(...parsed.tool_calls);
-            }
-            if (parsed.text) {
-              fullAccumulated += parsed.text;
-              onChunk(fullAccumulated);
-            }
+    for await (const frame of parseSSEStream(res.body, {
+      signal,
+      inactivityTimeoutMs: 22_000,
+    })) {
+      if (frame.isDone) break;
+      try {
+        const parsed = JSON.parse(frame.data);
+        if (parsed.meta) {
+          if (parsed.meta.actualModelUsed) resolvedModelUsed = parsed.meta.actualModelUsed;
+          if (parsed.meta.actualEngine === "gemini" || parsed.meta.actualEngine === "puter") {
+            resolvedEngine = parsed.meta.actualEngine;
           }
-        } catch {}
-      }
+          if (typeof parsed.meta.fallbackTriggered === "boolean") {
+            resolvedFallbackTriggered = parsed.meta.fallbackTriggered;
+          }
+          if (parsed.meta.switchNotice) {
+            resolvedSwitchNotice = parsed.meta.switchNotice;
+          }
+        } else if (parsed.error) {
+          streamError = parsed.error;
+        } else {
+          if (Array.isArray(parsed.tool_calls) && parsed.tool_calls.length > 0) {
+            serverToolCalls.push(...parsed.tool_calls);
+          }
+          if (parsed.text) {
+            fullAccumulated += parsed.text;
+            onChunk(fullAccumulated);
+          }
+        }
+      } catch {}
     }
 
     if (streamError && !fullAccumulated && serverToolCalls.length === 0) {

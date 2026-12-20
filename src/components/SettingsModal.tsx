@@ -43,6 +43,7 @@ import { apiFetch } from "../config/api";
 import { puterProvider } from "../providers/puterProvider";
 import { AdiLogo } from "./AdiLogo";
 import { RELEASE_METADATA, RELEASE_CHANGELOG, type ReleaseChangelogEntry } from "../shared/releaseInfo";
+import { PollinationsImagePanel } from "./PollinationsImagePanel";
 import {
   AUTO_LANGUAGE,
   ENGLISH_LANGUAGE,
@@ -590,6 +591,7 @@ const ProviderStatusBadge = ({ providerId }: { providerId: string }) => {
       providerId === "auto" ||
       providerId === "adi_imagen_1" ||
       providerId === "pollinations" ||
+      providerId === "pollinations-sana" ||
       providerId === "pollinations-3.5-nano" ||
       providerId === "puter" ||
       providerId.startsWith("puter-")
@@ -2152,6 +2154,7 @@ export default function SettingsModal({
                         { id: 'puter-sdxl', name: 'Puter AI (Stable Diffusion XL)', badge: 'Puter AI', subtitle: 'High dynamic range, rich atmospheric lighting, and cinematic compositions via Puter' },
                         { id: 'adi_imagen_1', name: 'Adi Imagen 1', badge: 'HTML / Code', subtitle: 'Creates visual images and logos rendered using HTML/SVG code without showing code' },
                         { id: 'pollinations', name: 'Pollinations.ai (Free Flux)', badge: 'Free Fallback', subtitle: 'Free, uncapped, instant AI image generation without keys' },
+                        { id: 'pollinations-sana', name: 'Pollinations AI (sana)', badge: 'Free Classic • 768px', subtitle: 'Official Classic Sana endpoint (no key required, 1 img / 45s per IP, max 768×768 area) + live free-model discovery & optional key' },
                       ];
                       return pList.map(p => (
                         <div
@@ -2185,6 +2188,11 @@ export default function SettingsModal({
                           {(p.id === 'puter' || p.id === 'puter-flux-dev' || p.id === 'puter-sdxl' || p.id === 'puter-dalle-3') && (
                             <div className="ml-6 mt-1 flex items-center gap-2">
                               <PuterAccountButton inline={true} />
+                            </div>
+                          )}
+                          {p.id === 'pollinations-sana' && imageApiModel === 'pollinations-sana' && (
+                            <div className="ml-0 sm:ml-6">
+                              <PollinationsImagePanel />
                             </div>
                           )}
                         </div>

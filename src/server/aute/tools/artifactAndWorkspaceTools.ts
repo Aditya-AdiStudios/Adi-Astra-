@@ -1,4 +1,5 @@
 import { execFile } from "child_process";
+import crypto from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -365,5 +366,376 @@ export function createArtifactAndWorkspaceTools(): AuteToolDefinition[] {
     },
   };
 
-  return [createCsvTool, listWorkspaceFiles, readWorkspaceFile, executeCodeSandbox];
+  const SAFE_COMMAND_BINARIES = new Set([
+    "node",
+    "npm",
+    "npx",
+    "python3",
+    "python",
+    "git",
+    "ls",
+    "cat",
+    "grep",
+    "find",
+    "head",
+    "tail",
+    "wc",
+    "mkdir",
+    "touch",
+    "echo",
+    "pwd",
+    "which",
+    "date",
+    "uname",
+    "whoami",
+    "sort",
+    "uniq",
+    "tr",
+    "cut",
+    "diff",
+    "stat",
+    "basename",
+    "dirname",
+    "cp",
+    "mv",
+    "rm",
+    "true",
+    "false",
+    "cd",
+    "tsc",
+    "eslint",
+    "vitest",
+    "jest",
+    "pytest",
+  ]);
+
+  const BLOCKED_BINARIES = new Set([
+    "sudo",
+    "su",
+    "curl",
+    "wget",
+    "nc",
+    "ncat",
+    "ssh",
+    "scp",
+    "kill",
+    "pkill",
+    "chmod",
+    "chown",
+    "env",
+    "printenv",
+    "eval",
+    "exec",
+    "sh",
+    "bash",
+    "zsh",
+    "dd",
+    "mkfs",
+    "mount",
+    "umount",
+  ]);
+
+  const splitChained = (rawCmd: string): string[] => {
+    const parts: string[] = [];
+    let cur = "";
+    let quote: '"' | "'" | null = null;
+    for (let i = 0; i < rawCmd.length; i++) {
+      const ch = rawCmd[i];
+      if (quote) {
+        cur += ch;
+        if (ch === quote && rawCmd[i - 1] !== "\\") quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === "&" && rawCmd[i + 1] === "&") {
+        if (cur.trim()) parts.push(cur.trim());
+        cur = "";
+        i++;
+        continue;
+      }
+      cur += ch;
+    }
+    if (cur.trim()) parts.push(cur.trim());
+    return parts;
+  };
+
+  const tokenize = (segment: string): string[] => {
+    const tokens: string[] = [];
+    let cur = "";
+    let quote: '"' | "'" | null = null;
+    for (let i = 0; i < segment.length; i++) {
+      const ch = segment[i];
+      if (quote) {
+        if (ch === "\\" && quote === '"' && i + 1 < segment.length) {
+          cur += segment[++i];
+        } else if (ch === quote) {
+          quote = null;
+        } else {
+          cur += ch;
+        }
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (/\s/.test(ch)) {
+        if (cur) {
+          tokens.push(cur);
+          cur = "";
+        }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) tokens.push(cur);
+    return tokens;
+  };
+
+  const ensureInsideSandbox = (sandboxRoot: string, cwd: string, candidate: string): string => {
+    const resolvedRoot = path.resolve(sandboxRoot);
+    const resolved = path.resolve(cwd, candidate);
+    if (resolved !== resolvedRoot && !resolved.startsWith(resolvedRoot + path.sep)) {
+      throw new Error(`Path "${candidate}" escapes the isolated /workspace sandbox.`);
+    }
+    const base = path.basename(resolved).toLowerCase();
+    if (FORBIDDEN_WORKSPACE_NAMES.has(base) || base.startsWith(".env") || base.startsWith(".adi_")) {
+      throw new Error(`Access to protected file "${base}" is forbidden.`);
+    }
+    return resolved;
+  };
+
+  const runCommandTool: AuteToolDefinition = {
+    id: "run_command",
+    name: "run_command",
+    displayName: "Run Command",
+    description:
+      "Execute a safe CLI command inside the user's isolated /workspace sandbox and return real STDOUT, STDERR, workdir, and exitCode. Supports chaining with '&&' (e.g. 'ls -la', 'python3 -c \"print(2+2)\"', 'node -e \"console.log(1)\"', 'echo hi'). Pipes/redirections and host-level commands are blocked for security.",
+    category: "workspace",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "Command line to execute in /workspace", minLength: 1 },
+        workdir: { type: "string", description: "Optional relative subdirectory inside /workspace", default: "." },
+        timeoutMs: { type: "integer", minimum: 1000, maximum: 20000, default: 15000 },
+      },
+      required: ["command"],
+    },
+    requiredPermissions: ["workspace:execute"],
+    authRequirement: "firebase_user",
+    timeoutMs: 25_000,
+    retryPolicy: { maxRetries: 0, initialDelayMs: 0, backoffMultiplier: 1 },
+    errorHandling: { strategy: "fail_loudly" },
+    isReadOnly: false,
+    sourceType: "codex",
+    keywords: [
+      "run command",
+      "terminal",
+      "shell",
+      "bash",
+      "stdout",
+      "ls",
+      "cat",
+      "grep",
+      "find",
+      "node",
+      "python",
+      "git",
+    ],
+    getAvailability: (ctx: AuteToolContext): AuteToolAvailability => {
+      if (!ctx.isAuthenticated) {
+        return { status: "requires_auth", reason: "Sign in required to run commands in /workspace." };
+      }
+      return { status: "available" };
+    },
+    handler: async (args, ctx): Promise<AuteToolHandlerResult> => {
+      const rawCommand = String(args.command || "").trim();
+      if (!rawCommand) {
+        return { success: false, error: "Command cannot be empty.", errorCode: "INPUT_VALIDATION_FAILED" };
+      }
+      if (rawCommand.length > 1200) {
+        return { success: false, error: "Command exceeds maximum length (1200 chars).", errorCode: "INPUT_VALIDATION_FAILED" };
+      }
+
+      const userHash = crypto.createHash("sha256").update(ctx.userId || "anonymous").digest("hex").slice(0, 16);
+      const sandboxRoot = path.join(os.tmpdir(), "adi-workspaces", userHash);
+      fs.mkdirSync(sandboxRoot, { recursive: true });
+
+      const timeoutMs = Math.min(20_000, Math.max(1000, Number(args.timeoutMs || 15_000)));
+      const startedAt = Date.now();
+      let currentCwd = sandboxRoot;
+
+      if (typeof args.workdir === "string" && args.workdir.trim() && args.workdir.trim() !== ".") {
+        try {
+          currentCwd = ensureInsideSandbox(sandboxRoot, sandboxRoot, args.workdir.trim());
+          if (!fs.existsSync(currentCwd) || !fs.statSync(currentCwd).isDirectory()) {
+            return {
+              success: false,
+              error: `Working directory "${args.workdir}" does not exist in /workspace.`,
+              errorCode: "INVALID_WORKDIR",
+            };
+          }
+        } catch (err: any) {
+          return { success: false, error: err?.message || "Invalid workdir.", errorCode: "PERMISSION_DENIED" };
+        }
+      }
+
+      const toDisplayWorkdir = (absPath: string) => {
+        const rel = path.relative(sandboxRoot, absPath).replace(/\\/g, "/");
+        return rel ? `/workspace/${rel}` : "/workspace";
+      };
+
+      const segments = splitChained(rawCommand);
+      if (segments.length === 0) {
+        return { success: false, error: "Command cannot be empty.", errorCode: "INPUT_VALIDATION_FAILED" };
+      }
+
+      const safeEnv: Record<string, string> = {
+        PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+        HOME: sandboxRoot,
+        TMPDIR: sandboxRoot,
+        NODE_NO_WARNINGS: "1",
+        PYTHONDONTWRITEBYTECODE: "1",
+      };
+
+      const stdoutParts: string[] = [];
+      const stderrParts: string[] = [];
+      let lastExitCode = 0;
+
+      const PATH_CHECK_BINS = new Set(["ls", "cat", "head", "tail", "wc", "mkdir", "touch", "rm", "cp", "mv", "stat", "find", "grep", "cd"]);
+
+      for (const seg of segments) {
+        const unquoted = seg.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, "");
+        if (/[;|`<>]|\$\(/.test(unquoted)) {
+          return {
+            success: false,
+            error: `Blocked shell metacharacter in "${seg}". Use plain commands or chain with &&.`,
+            errorCode: "PERMISSION_DENIED",
+            data: { command: rawCommand, workdir: toDisplayWorkdir(currentCwd), exitCode: 126, stdout: "", stderr: "Blocked unsafe shell metacharacter." },
+          };
+        }
+
+        const tokens = tokenize(seg);
+        const bin = tokens[0] || "";
+        const binArgs = tokens.slice(1);
+        const lowerBin = bin.toLowerCase();
+
+        if (!bin || BLOCKED_BINARIES.has(lowerBin) || !SAFE_COMMAND_BINARIES.has(bin)) {
+          return {
+            success: false,
+            error: `Command "${bin}" is not permitted in /workspace (allowed: ${Array.from(SAFE_COMMAND_BINARIES).join(", ")}).`,
+            errorCode: "PERMISSION_DENIED",
+            data: {
+              command: rawCommand,
+              workdir: toDisplayWorkdir(currentCwd),
+              exitCode: 126,
+              stdout: stdoutParts.join("\n").slice(0, 16_000),
+              stderr: `Command "${bin}" is not permitted in /workspace.`,
+            },
+          };
+        }
+
+        // Reject forbidden host paths in any argument
+        for (const a of binArgs) {
+          if (/\/app\/applet|\/etc\/|\/proc\/|\/root\b/i.test(a)) {
+            return {
+              success: false,
+              error: `Access to restricted host path "${a}" is blocked.`,
+              errorCode: "PERMISSION_DENIED",
+              data: { command: rawCommand, workdir: toDisplayWorkdir(currentCwd), exitCode: 126, stdout: "", stderr: `Blocked path: ${a}` },
+            };
+          }
+        }
+
+        if (PATH_CHECK_BINS.has(bin)) {
+          try {
+            const nonFlagArgs = binArgs.filter((x) => !x.startsWith("-"));
+            for (const a of nonFlagArgs) {
+              if (bin === "grep" && nonFlagArgs[0] === a) continue; // skip search pattern
+              if (a.includes("..") || path.isAbsolute(a)) {
+                ensureInsideSandbox(sandboxRoot, currentCwd, a);
+              } else {
+                const base = path.basename(a).toLowerCase();
+                if (FORBIDDEN_WORKSPACE_NAMES.has(base) || base.startsWith(".env") || base.startsWith(".adi_")) {
+                  throw new Error(`Access to protected file "${base}" is forbidden.`);
+                }
+              }
+            }
+          } catch (err: any) {
+            return {
+              success: false,
+              error: err?.message || "Blocked path outside /workspace.",
+              errorCode: "PERMISSION_DENIED",
+              data: { command: rawCommand, workdir: toDisplayWorkdir(currentCwd), exitCode: 126, stdout: "", stderr: err?.message || "Blocked path." },
+            };
+          }
+        }
+
+        if (bin === "cd") {
+          const target = binArgs[0] || ".";
+          try {
+            const nextCwd = ensureInsideSandbox(sandboxRoot, currentCwd, target);
+            if (!fs.existsSync(nextCwd) || !fs.statSync(nextCwd).isDirectory()) {
+              stderrParts.push(`cd: ${target}: No such directory`);
+              lastExitCode = 1;
+              break;
+            }
+            currentCwd = nextCwd;
+            continue;
+          } catch (err: any) {
+            stderrParts.push(err?.message || "cd failed");
+            lastExitCode = 1;
+            break;
+          }
+        }
+
+        if (bin === "pwd") {
+          stdoutParts.push(toDisplayWorkdir(currentCwd));
+          continue;
+        }
+
+        try {
+          const { stdout, stderr } = await execFileAsync(bin, binArgs, {
+            cwd: currentCwd,
+            timeout: timeoutMs,
+            maxBuffer: 512 * 1024,
+            env: safeEnv,
+            signal: ctx.signal,
+            shell: false,
+          });
+          if (stdout) stdoutParts.push(String(stdout).replace(/\n$/, ""));
+          if (stderr) stderrParts.push(String(stderr).replace(/\n$/, ""));
+          lastExitCode = 0;
+        } catch (err: any) {
+          if (err?.stdout) stdoutParts.push(String(err.stdout).replace(/\n$/, ""));
+          if (err?.stderr) stderrParts.push(String(err.stderr).replace(/\n$/, ""));
+          else if (err?.message) stderrParts.push(String(err.message));
+          lastExitCode = typeof err?.code === "number" ? err.code : 1;
+          break;
+        }
+      }
+
+      const durationMs = Math.max(1, Date.now() - startedAt);
+      const stdout = stdoutParts.join("\n").slice(0, 16_000);
+      const stderr = stderrParts.join("\n").slice(0, 8_000);
+      const combinedOutput = [stdout, stderr].filter(Boolean).join("\n").slice(0, 16_000);
+      const workdir = toDisplayWorkdir(currentCwd);
+
+      return {
+        success: lastExitCode === 0,
+        ...(lastExitCode !== 0 ? { error: stderr || `Command exited with code ${lastExitCode}`, errorCode: "EXECUTION_FAILED" } : {}),
+        data: {
+          command: rawCommand,
+          workdir,
+          exitCode: lastExitCode,
+          stdout,
+          stderr,
+          combinedOutput,
+          durationMs,
+        },
+      };
+    },
+  };
+
+  return [createCsvTool, listWorkspaceFiles, readWorkspaceFile, executeCodeSandbox, runCommandTool];
 }

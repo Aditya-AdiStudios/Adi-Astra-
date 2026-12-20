@@ -1,4 +1,5 @@
 import { apiFetch } from "../config/api";
+import { parseSSEStream } from "../utils/sseParser";
 import type {
   AmaiAgentRunTask,
   AmaiAgentSpec,
@@ -61,15 +62,51 @@ export async function resolveAuteAuthHeaders(extra?: Record<string, string>): Pr
   return headers;
 }
 
-export async function fetchAuteTools(): Promise<{
+const AUTE_TOOLS_CACHE_TTL_MS = 60_000;
+type AuteToolsResponse = {
   tools: PublicAuteToolDescriptor[];
   browserRuntime: BrowserRuntimeStatus;
   computerUseRuntime: ComputerUseRuntimeStatus;
   isAuthenticated: boolean;
-}> {
-  const res = await apiFetch("/api/aute/tools", { headers: await resolveAuteAuthHeaders() });
-  if (!res.ok) throw new Error(`Failed to fetch AUTE tools (${res.status})`);
-  return await res.json();
+};
+
+let cachedAuteTools: { userKey: string; fetchedAt: number; data: AuteToolsResponse } | null = null;
+let inFlightAuteTools: { userKey: string; promise: Promise<AuteToolsResponse> } | null = null;
+
+export function invalidateAuteToolsCache(): void {
+  cachedAuteTools = null;
+  inFlightAuteTools = null;
+}
+
+export async function fetchAuteTools(forceRefresh = false): Promise<AuteToolsResponse> {
+  const userKey = auth.currentUser?.uid || "guest";
+  if (
+    !forceRefresh &&
+    cachedAuteTools &&
+    cachedAuteTools.userKey === userKey &&
+    Date.now() - cachedAuteTools.fetchedAt < AUTE_TOOLS_CACHE_TTL_MS
+  ) {
+    return cachedAuteTools.data;
+  }
+
+  if (!forceRefresh && inFlightAuteTools && inFlightAuteTools.userKey === userKey) {
+    return inFlightAuteTools.promise;
+  }
+
+  const promise = (async (): Promise<AuteToolsResponse> => {
+    const res = await apiFetch("/api/aute/tools", { headers: await resolveAuteAuthHeaders() });
+    if (!res.ok) throw new Error(`Failed to fetch AUTE tools (${res.status})`);
+    const data = (await res.json()) as AuteToolsResponse;
+    cachedAuteTools = { userKey, fetchedAt: Date.now(), data };
+    return data;
+  })().finally(() => {
+    if (inFlightAuteTools?.promise === promise) {
+      inFlightAuteTools = null;
+    }
+  });
+
+  inFlightAuteTools = { userKey, promise };
+  return promise;
 }
 
 export async function fetchAuteCapabilities(): Promise<{
@@ -145,35 +182,24 @@ export async function streamDeepResearch(params: {
     throw new Error(`Deep Research failed (${res.status}): ${errText}`);
   }
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let donePayload: any = null;
   let streamErr = "";
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || !trimmed.startsWith("data:")) continue;
-      const dataStr = trimmed.slice(5).trim();
-      if (dataStr === "[DONE]") break;
-      try {
-        const parsed = JSON.parse(dataStr);
-        if (parsed.type === "timeline" && parsed.data) {
-          params.onTimelineEvent?.(parsed.data);
-        } else if (parsed.type === "done" && parsed.data) {
-          donePayload = parsed.data;
-        } else if (parsed.type === "error" && parsed.data?.error) {
-          streamErr = parsed.data.error;
-        }
-      } catch {}
-    }
+  for await (const frame of parseSSEStream(res.body, {
+    signal: params.signal,
+    inactivityTimeoutMs: 45_000,
+  })) {
+    if (frame.isDone) break;
+    try {
+      const parsed = JSON.parse(frame.data);
+      if (parsed.type === "timeline" && parsed.data) {
+        params.onTimelineEvent?.(parsed.data);
+      } else if (parsed.type === "done" && parsed.data) {
+        donePayload = parsed.data;
+      } else if (parsed.type === "error" && parsed.data?.error) {
+        streamErr = parsed.data.error;
+      }
+    } catch {}
   }
 
   if (streamErr && !donePayload) {
@@ -209,6 +235,7 @@ export async function addMcpServer(data: {
   });
   const json = await res.json();
   if (!res.ok) throw new Error(json.error || "Failed to add MCP server");
+  invalidateAuteToolsCache();
   return json.server;
 }
 
@@ -223,6 +250,7 @@ export async function approveMcpServer(
   });
   const json = await res.json();
   if (!res.ok) throw new Error(json.error || "Failed to update MCP approval");
+  invalidateAuteToolsCache();
   return json.server;
 }
 
@@ -233,6 +261,7 @@ export async function discoverMcpTools(serverId: string): Promise<McpServerConfi
   });
   const json = await res.json();
   if (!res.ok) throw new Error(json.error || "Failed to discover MCP tools");
+  invalidateAuteToolsCache();
   return json.server;
 }
 
@@ -245,6 +274,7 @@ export async function deleteMcpServer(serverId: string): Promise<void> {
     const json = await res.json().catch(() => ({}));
     throw new Error(json.error || "Failed to remove MCP server");
   }
+  invalidateAuteToolsCache();
 }
 
 export async function fetchPermissionPolicy(): Promise<UserPermissionPolicy> {
@@ -264,6 +294,7 @@ export async function savePermissionPolicy(
   });
   const json = await res.json();
   if (!res.ok) throw new Error(json.error || "Failed to save permission policy");
+  invalidateAuteToolsCache();
   return json.policy;
 }
 
@@ -353,27 +384,17 @@ export async function streamAmaiRun(params: {
     throw new Error(`Multi-agent run failed (${res.status}): ${errText}`);
   }
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let donePayload: AmaiRunOutcome | null = null;
   let streamErr = "";
 
-  const processBlock = (block: string) => {
-    const trimmedBlock = block.trim();
-    if (!trimmedBlock || trimmedBlock.startsWith(":")) return;
-    let evType = "";
-    const dataLines: string[] = [];
-    for (const rawLine of trimmedBlock.split(/\r?\n/)) {
-      if (rawLine.startsWith(":")) continue;
-      if (rawLine.startsWith("event:")) evType = rawLine.slice(6).trim();
-      else if (rawLine.startsWith("data:")) dataLines.push(rawLine.slice(5).trim());
-    }
-    if (dataLines.length === 0) return;
-    const dataStr = dataLines.join("\n");
-    if (dataStr === "[DONE]") return;
+  for await (const frame of parseSSEStream(res.body, {
+    signal: params.signal,
+    inactivityTimeoutMs: 45_000,
+  })) {
+    if (frame.isDone) break;
+    const evType = frame.event || "";
     try {
-      const parsed = JSON.parse(dataStr);
+      const parsed = JSON.parse(frame.data);
       if (evType === "timeline_card") {
         params.onTimelineEvent?.(parsed);
       } else if (evType === "done") {
@@ -392,20 +413,6 @@ export async function streamAmaiRun(params: {
         streamErr = parsed.data.error;
       }
     } catch {}
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const blocks = buffer.split(/\r?\n\r?\n/);
-    buffer = blocks.pop() || "";
-    for (const block of blocks) {
-      processBlock(block);
-    }
-  }
-  if (buffer.trim()) {
-    processBlock(buffer);
   }
 
   if (streamErr && !donePayload) {

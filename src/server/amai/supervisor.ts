@@ -136,6 +136,7 @@ function mapToolToCardCategory(
   }
   if (
     tool.sourceType === "codex" ||
+    toolName === "run_command" ||
     toolName === "code_execute_sandbox" ||
     toolName === "codex_run_task" ||
     toolName === "data_run_python"
@@ -749,6 +750,11 @@ function summarizeToolSuccess(toolName: string, res: AuteToolResult): string {
   if (toolName === "open_webpage") {
     return `Extracted webpage content${res.data?.title ? ` ("${String(res.data.title).slice(0, 60)}")` : ""}`;
   }
+  if (toolName === "run_command") {
+    const code = typeof res.data?.exitCode === "number" ? res.data.exitCode : 0;
+    const out = String(res.data?.stdout || "").trim();
+    return out ? `exit ${code} · ${out.split("\n")[0].slice(0, 80)}` : `exit ${code}`;
+  }
   if (toolName === "code_execute_sandbox") {
     return `Passed (exitCode=0, ${res.data?.language || "sandbox"})`;
   }
@@ -800,10 +806,12 @@ async function runDeterministicAgentFallback(params: {
       id: callId,
       type: eventType,
       cardType,
+      source: "tool",
       agentName,
       toolId: toolDef.id,
       toolName,
       title: toolDef.displayName || toolName,
+      argsSummary: args,
       status: "running",
       timestamp: tStart,
       startTime: tStart,
@@ -889,10 +897,17 @@ async function runDeterministicAgentFallback(params: {
       }
     }
 
+    const execOutput =
+      res.data?.stdout !== undefined || res.data?.stderr !== undefined || res.data?.combinedOutput !== undefined
+        ? String(res.data.stdout || res.data.combinedOutput || "")
+        : undefined;
     emitCard({
       id: callId,
       type: eventType,
       cardType: res.success || res.requiresConfirmation ? cardType : "error",
+      source: "tool",
+      hasResult: Boolean(res.handlerExecuted || res.success || res.error),
+      ...(execOutput !== undefined ? { output: execOutput } : {}),
       agentName,
       toolId: res.toolId,
       toolName,
@@ -906,7 +921,16 @@ async function runDeterministicAgentFallback(params: {
       durationMs: res.durationMs,
       resultSummary,
       error: res.error,
-      details: { args: res.argsSummary, errorCode: res.errorCode, handlerExecuted: res.handlerExecuted },
+      details: {
+        args: res.argsSummary,
+        errorCode: res.errorCode,
+        handlerExecuted: res.handlerExecuted,
+        ...(res.data?.command !== undefined ? { command: res.data.command } : {}),
+        ...(res.data?.workdir !== undefined ? { workdir: res.data.workdir } : {}),
+        ...(res.data?.exitCode !== undefined ? { exitCode: res.data.exitCode } : {}),
+        ...(res.data?.stdout !== undefined ? { stdout: res.data.stdout } : {}),
+        ...(res.data?.stderr !== undefined ? { stderr: res.data.stderr } : {}),
+      },
     });
 
     return res;
@@ -1125,6 +1149,7 @@ async function executeSpecialistSubtask(params: {
     id: thinkingCardId,
     type: "THINKING",
     cardType: "agent_thinking",
+    source: "model",
     agentName: profile.name,
     title: subtask.title,
     description: `${profile.role} reasoning on objective`,
@@ -1162,6 +1187,7 @@ async function executeSpecialistSubtask(params: {
       id: thinkingCardId,
       type: "THINKING",
       cardType: "agent_thinking",
+      source: "model",
       agentName: profile.name,
       title: subtask.title,
       status,
@@ -1287,6 +1313,7 @@ Strict rules:
         id: `tsel_${subtask.id}_turn${turn}_${crypto.randomBytes(2).toString("hex")}`,
         type: "TOOL_SELECTION",
         cardType: "tool_selection",
+        source: "model",
         agentName: profile.name,
         title: `Selected ${selectedNames.length} tool(s): ${selectedNames.join(", ")}`,
         status: "completed",
@@ -1317,10 +1344,12 @@ Strict rules:
           id: toolCardId,
           type: eventType,
           cardType,
+          source: "tool",
           agentName: profile.name,
           toolId: toolDef?.id || callName,
           toolName: callName,
           title: toolDef?.displayName || callName,
+          argsSummary: callArgs,
           status: "running",
           timestamp: tStart,
           startTime: tStart,
@@ -1385,10 +1414,19 @@ Strict rules:
           confirmationToken: execResult.confirmationToken,
         };
 
+        const execOutput =
+          execResult.data?.stdout !== undefined ||
+          execResult.data?.stderr !== undefined ||
+          execResult.data?.combinedOutput !== undefined
+            ? String(execResult.data.stdout || execResult.data.combinedOutput || "")
+            : undefined;
         emitCard({
           id: toolCardId,
           type: eventType,
           cardType: execResult.success || execResult.requiresConfirmation ? cardType : "error",
+          source: "tool",
+          hasResult: Boolean(execResult.handlerExecuted || execResult.success || execResult.error),
+          ...(execOutput !== undefined ? { output: execOutput } : {}),
           agentName: profile.name,
           toolId: toolDef?.id || callName,
           toolName: callName,
@@ -1407,6 +1445,11 @@ Strict rules:
             errorCode: execResult.errorCode,
             handlerExecuted: execResult.handlerExecuted,
             idempotentReplay: execResult.idempotentReplay,
+            ...(execResult.data?.command !== undefined ? { command: execResult.data.command } : {}),
+            ...(execResult.data?.workdir !== undefined ? { workdir: execResult.data.workdir } : {}),
+            ...(execResult.data?.exitCode !== undefined ? { exitCode: execResult.data.exitCode } : {}),
+            ...(execResult.data?.stdout !== undefined ? { stdout: execResult.data.stdout } : {}),
+            ...(execResult.data?.stderr !== undefined ? { stderr: execResult.data.stderr } : {}),
           },
         });
 
@@ -1512,6 +1555,7 @@ Strict rules:
       id: thinkingCardId,
       type: "THINKING",
       cardType: "agent_thinking",
+      source: "model",
       agentName: profile.name,
       title: subtask.title,
       status:
@@ -1565,6 +1609,7 @@ Strict rules:
       id: thinkingCardId,
       type: "THINKING",
       cardType: isCancelled ? "agent_thinking" : "error",
+      source: "model",
       agentName: profile.name,
       title: subtask.title,
       status: isCancelled ? "cancelled" : "failed",
@@ -1886,6 +1931,7 @@ export async function runAmaiOrchestration(params: {
         id: planCardId,
         type: "PLANNING",
         cardType: "agent_planning",
+        source: "model",
         agentName: "Supervisor Agent",
         title: "Analyzing request & checking tool requirements",
         status: "running",
@@ -1901,6 +1947,7 @@ export async function runAmaiOrchestration(params: {
           id: planCardId,
           type: "PLANNING",
           cardType: "agent_planning",
+          source: "model",
           agentName: "Supervisor Agent",
           title: "Direct response (no external tools required)",
           status: effectiveSignal.aborted ? "cancelled" : "completed",
@@ -1964,6 +2011,7 @@ export async function runAmaiOrchestration(params: {
         id: planCardId,
         type: "PLANNING",
         cardType: "agent_planning",
+        source: "model",
         agentName: "Supervisor Agent",
         title: `Planned ${plan.subtasks.length} subtask(s)`,
         status: effectiveSignal.aborted ? "cancelled" : "completed",
@@ -1980,6 +2028,7 @@ export async function runAmaiOrchestration(params: {
         id: `sel_${runId}`,
         type: "TOOL_SELECTION",
         cardType: "agent_selection",
+        source: "model",
         agentName: "Supervisor Agent",
         title: `Selected ${plan.selectedAgents.length} specialist agent(s)`,
         description: plan.selectedAgents.map((id) => AMAI_AGENT_PROFILES[id].name).join(", "),
@@ -2070,6 +2119,7 @@ export async function runAmaiOrchestration(params: {
         id: verifyCardId,
         type: "VERIFICATION",
         cardType: "verification",
+        source: "model",
         agentName: "Verification Agent",
         title: "Auditing tool executions, artifacts & provenance",
         status: "running",
@@ -2090,6 +2140,7 @@ export async function runAmaiOrchestration(params: {
         id: verifyCardId,
         type: "VERIFICATION",
         cardType: verifyReport.passed ? "verification" : "error",
+        source: "model",
         agentName: "Verification Agent",
         title: verifyReport.passed ? "Verification completed" : "Verification flagged issues",
         status: effectiveSignal.aborted

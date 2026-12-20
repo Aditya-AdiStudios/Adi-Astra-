@@ -57,10 +57,15 @@ export type AgentCardCategory =
   | 'verification'
   | 'error';
 
+export type AgentEventSource = "tool" | "model";
+
 export interface AgentEvent {
   id: string;
   type: AgentEventType;
   cardType?: AgentCardCategory;
+  source?: AgentEventSource;
+  hasResult?: boolean;
+  output?: string;
   agentName?: string;
   progressPct?: number;
   resultSummary?: string;

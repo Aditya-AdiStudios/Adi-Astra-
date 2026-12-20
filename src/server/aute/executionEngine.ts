@@ -127,7 +127,48 @@ export class ToolExecutionEngine {
       };
     }
 
-    const argsSummary = summarizeArgsForTrace(params.args || {});
+    const rawArgs: Record<string, any> =
+      params.args && typeof params.args === "object" && !Array.isArray(params.args)
+        ? { ...params.args }
+        : {};
+
+    // Normalize common parameter aliases emitted by fast LLM tiers before strict schema validation
+    if (tool.name === "web_search") {
+      if (typeof rawArgs.query !== "string" || !rawArgs.query.trim()) {
+        const aliasVal =
+          rawArgs.q ??
+          rawArgs.searchQuery ??
+          rawArgs.search_query ??
+          rawArgs.keywords ??
+          rawArgs.question ??
+          rawArgs.topic ??
+          rawArgs.prompt ??
+          (Array.isArray(rawArgs.queries) && rawArgs.queries[0] ? rawArgs.queries[0] : undefined);
+        if (typeof aliasVal === "string" && aliasVal.trim()) {
+          rawArgs.query = aliasVal.trim();
+        }
+      } else {
+        rawArgs.query = rawArgs.query.trim();
+      }
+    } else if (tool.name === "open_webpage") {
+      if (typeof rawArgs.url !== "string" || !rawArgs.url.trim()) {
+        const aliasUrl = rawArgs.href ?? rawArgs.link ?? rawArgs.uri ?? rawArgs.pageUrl;
+        if (typeof aliasUrl === "string" && aliasUrl.trim()) {
+          rawArgs.url = aliasUrl.trim();
+        }
+      } else {
+        rawArgs.url = rawArgs.url.trim();
+      }
+    } else if (tool.name === "vision_analyze_image") {
+      if (typeof rawArgs.imageDataUrl !== "string" || !rawArgs.imageDataUrl.trim()) {
+        const aliasImg = rawArgs.image ?? rawArgs.dataUrl ?? rawArgs.imageUrl ?? rawArgs.image_url;
+        if (typeof aliasImg === "string" && aliasImg.trim()) {
+          rawArgs.imageDataUrl = aliasImg.trim();
+        }
+      }
+    }
+
+    const argsSummary = summarizeArgsForTrace(rawArgs);
     const traceId = `exec_${callId}`;
     const runningLabel = inferRunningLabel(tool);
 
@@ -161,7 +202,7 @@ export class ToolExecutionEngine {
     });
 
     // 1. Validate input schema
-    const validation = validateJsonSchema(params.args || {}, tool.inputSchema, "args");
+    const validation = validateJsonSchema(rawArgs, tool.inputSchema, "args");
     if (!validation.valid) {
       const errMsg = `Invalid input arguments for "${tool.displayName}": ${validation.errors.join("; ")}`;
       params.tracker?.fail(traceId, errMsg, { details: { args: argsSummary, errorCode: "INPUT_VALIDATION_FAILED" } });

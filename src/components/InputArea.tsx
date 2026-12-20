@@ -245,25 +245,67 @@ function InputAreaComponent({
     });
   }, []);
 
-  // 3-second timer for the compact scroll-to-bottom arrow button
+  // ChatGPT-style inactivity auto-hide for the scroll-to-bottom button when scrolled up
   const [isScrollBottomVisible, setIsScrollBottomVisible] = useState(false);
-  const scrollTimerRef = useRef<any>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isHoveringScrollBtnRef = useRef(false);
+
+  const clearScrollButtonTimer = useCallback(() => {
+    if (scrollTimerRef.current) {
+      clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = null;
+    }
+  }, []);
 
   const triggerScrollButtonVisibility = useCallback(() => {
     setIsScrollBottomVisible(true);
-    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    clearScrollButtonTimer();
     scrollTimerRef.current = setTimeout(() => {
-      setIsScrollBottomVisible(false);
-    }, 3000);
-  }, []);
+      if (!isHoveringScrollBtnRef.current) {
+        setIsScrollBottomVisible(false);
+      }
+    }, 2500);
+  }, [clearScrollButtonTimer]);
 
   useEffect(() => {
     if (showScrollBottom) {
       triggerScrollButtonVisibility();
     } else {
+      isHoveringScrollBtnRef.current = false;
       setIsScrollBottomVisible(false);
-      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      clearScrollButtonTimer();
     }
+  }, [showScrollBottom, triggerScrollButtonVisibility, clearScrollButtonTimer]);
+
+  useEffect(() => {
+    if (!showScrollBottom) return;
+
+    let lastMoveReset = 0;
+    const handleUserActivity = (e: Event) => {
+      if (e.type === "mousemove" || e.type === "touchmove") {
+        const now = Date.now();
+        if (now - lastMoveReset < 250) return;
+        lastMoveReset = now;
+      }
+      triggerScrollButtonVisibility();
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      "touchstart",
+      "touchmove",
+      "pointerdown",
+      "wheel",
+      "mousemove",
+      "keydown",
+    ];
+    for (const evt of events) {
+      window.addEventListener(evt, handleUserActivity, { passive: true });
+    }
+    return () => {
+      for (const evt of events) {
+        window.removeEventListener(evt, handleUserActivity);
+      }
+    };
   }, [showScrollBottom, triggerScrollButtonVisibility]);
 
   useEffect(() => {
@@ -271,16 +313,17 @@ function InputAreaComponent({
       if (e.detail?.isScrolledUp) {
         triggerScrollButtonVisibility();
       } else if (e.detail?.isScrolledUp === false) {
+        isHoveringScrollBtnRef.current = false;
         setIsScrollBottomVisible(false);
-        if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+        clearScrollButtonTimer();
       }
     };
     window.addEventListener('adi-chat-scrolled', onScrollEvent);
     return () => {
       window.removeEventListener('adi-chat-scrolled', onScrollEvent);
-      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      clearScrollButtonTimer();
     };
-  }, [triggerScrollButtonVisibility]);
+  }, [triggerScrollButtonVisibility, clearScrollButtonTimer]);
 
   useEffect(() => {
     inputRef.current = input;
@@ -1049,8 +1092,18 @@ Ensure high technical accuracy, natural readability, and clear formatting.`;
           >
             <button
               onClick={() => {
+                isHoveringScrollBtnRef.current = false;
+                clearScrollButtonTimer();
                 setIsScrollBottomVisible(false);
                 onScrollToBottom();
+              }}
+              onMouseEnter={() => {
+                isHoveringScrollBtnRef.current = true;
+                clearScrollButtonTimer();
+              }}
+              onMouseLeave={() => {
+                isHoveringScrollBtnRef.current = false;
+                if (showScrollBottom) triggerScrollButtonVisibility();
               }}
               type="button"
               className="w-7 h-7 sm:w-8 sm:h-8 rounded-full shadow-md hover:shadow-lg flex items-center justify-center bg-white border border-gray-200 text-slate-700 hover:text-slate-900 hover:bg-slate-50 transition-all active:scale-95 cursor-pointer"

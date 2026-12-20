@@ -6,8 +6,12 @@ import {
   getServerPuterCreditsExhaustedUntil,
   initPuter,
   markServerPuterCreditsExhausted,
+  recordModelRuntimeOutcome,
+  resolveGeminiKeyPool,
   sanitizePromptForImage,
+  sortModelsByHealthAndCooldown,
 } from "../core/aiClients.js";
+import { flushSseResponse, initSseResponse } from "../core/streamHelpers.js";
 
 let puterModelsCache: any[] | null = null;
 let puterModelsCacheTime = 0;
@@ -230,9 +234,15 @@ export function createPuterRoutes(): Router {
       const geminiFallbackDecls = convertOpenAiToolsToGeminiDeclarations(tools);
 
       if (stream) {
-        res.setHeader("Content-Type", "text/event-stream");
-        res.setHeader("Cache-Control", "no-cache, no-transform");
-        res.setHeader("X-Accel-Buffering", "no");
+        initSseResponse(res);
+        let clientAborted = false;
+        const streamAbortCtrl = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) {
+            clientAborted = true;
+            streamAbortCtrl.abort();
+          }
+        });
 
         const baseStreamCandidates = hasVisionContent
           ? [
@@ -257,17 +267,18 @@ export function createPuterRoutes(): Router {
 
         if (puter && puter.ai && typeof puter.ai.chat === "function") {
           for (const candidateModel of candidateModels) {
+            if (clientAborted || res.writableEnded) break;
             const currentOptions = { ...chatOptions, stream: true, model: candidateModel };
 
             try {
               const timeoutPromise = new Promise((_, reject) =>
-                setTimeout(() => reject(new Error("Puter stream timeout")), hasVisionContent ? 24000 : 8000)
+                setTimeout(() => reject(new Error("Puter stream timeout")), hasVisionContent ? 20000 : 7000)
               );
               const streamPromise = puter.ai.chat(inputContent, currentOptions);
               const streamResponse: any = await Promise.race([streamPromise, timeoutPromise]);
               let metaEmitted = false;
               const emitPuterMeta = () => {
-                if (metaEmitted) return;
+                if (metaEmitted || clientAborted || res.writableEnded) return;
                 metaEmitted = true;
                 const switched = candidateModel !== primaryRequestedPuterModel;
                 res.write(
@@ -282,20 +293,24 @@ export function createPuterRoutes(): Router {
                     },
                   })}\n\n`
                 );
+                flushSseResponse(res);
               };
 
               if (streamResponse && typeof streamResponse[Symbol.asyncIterator] === "function") {
                 for await (const chunk of streamResponse) {
+                  if (clientAborted || res.writableEnded) break;
                   const text = chunk?.text || chunk?.message?.content || (typeof chunk === "string" ? chunk : "");
                   const toolCallsChunk = extractNativeToolCalls(chunk);
                   if (toolCallsChunk.length > 0) {
                     emitPuterMeta();
                     res.write(`data: ${JSON.stringify({ tool_calls: toolCallsChunk })}\n\n`);
+                    flushSseResponse(res);
                     streamSucceeded = true;
                   }
                   if (text) {
                     emitPuterMeta();
                     res.write(`data: ${JSON.stringify({ text })}\n\n`);
+                    flushSseResponse(res);
                     streamSucceeded = true;
                   }
                 }
@@ -304,6 +319,7 @@ export function createPuterRoutes(): Router {
                 if (toolCallsSingle.length > 0) {
                   emitPuterMeta();
                   res.write(`data: ${JSON.stringify({ tool_calls: toolCallsSingle })}\n\n`);
+                  flushSseResponse(res);
                   streamSucceeded = true;
                 }
                 const fallbackText =
@@ -313,13 +329,18 @@ export function createPuterRoutes(): Router {
                 if (fallbackText && fallbackText !== "[object Object]") {
                   emitPuterMeta();
                   res.write(`data: ${JSON.stringify({ text: fallbackText })}\n\n`);
+                  flushSseResponse(res);
                   streamSucceeded = true;
                 }
               }
 
               if (streamSucceeded) {
-                res.write("data: [DONE]\n\n");
-                return res.end();
+                if (!clientAborted && !res.writableEnded) {
+                  res.write("data: [DONE]\n\n");
+                  flushSseResponse(res);
+                  return res.end();
+                }
+                return;
               }
             } catch (modelErr: any) {
               lastStreamError = modelErr.message || "Puter model error";
@@ -333,9 +354,9 @@ export function createPuterRoutes(): Router {
           lastStreamError = "Puter account credits exhausted; routed immediately to Gemini fallback.";
         }
 
-        if (!streamSucceeded) {
+        if (!streamSucceeded && !clientAborted && !res.writableEnded) {
           try {
-            const ai = getAI();
+            const ai = getAI(req);
             const rawMsgs = Array.isArray(messages)
               ? messages
               : inputContent
@@ -343,20 +364,20 @@ export function createPuterRoutes(): Router {
               : [];
             const { geminiSystemInstruction, geminiContents } = convertToGeminiFallbackPayload(rawMsgs);
 
-            const geminiFallbackModels = [
-              "gemini-3.5-flash-lite",
-              "gemini-3-flash-preview",
-              "gemini-3.1-flash-lite",
-              "gemini-4-hydrogen",
-            ];
+            const geminiFallbackModels = sortModelsByHealthAndCooldown(
+              ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-4-hydrogen"],
+              resolveGeminiKeyPool(req)
+            );
             for (const gModel of geminiFallbackModels) {
+              if (clientAborted || res.writableEnded) break;
+              const startMs = Date.now();
               try {
                 const effectiveFallbackSys = geminiSystemInstruction
                   ? `${geminiSystemInstruction}\n\n[RUNTIME ENGINE OVERRIDE]: Puter Cloud AI was unavailable (${
                       lastStreamError || "no active token"
                     }); this turn was routed to Google Gemini (${gModel}). Disclose Google Gemini (${gModel}) truthfully if asked which underlying engine/model answered.`
                   : undefined;
-                const geminiConfig: any = {};
+                const geminiConfig: any = { abortSignal: streamAbortCtrl.signal };
                 if (effectiveFallbackSys) geminiConfig.systemInstruction = effectiveFallbackSys;
                 if (geminiFallbackDecls.length > 0) {
                   geminiConfig.tools = [{ functionDeclarations: geminiFallbackDecls }];
@@ -364,11 +385,11 @@ export function createPuterRoutes(): Router {
                 const geminiStream = await ai.models.generateContentStream({
                   model: gModel,
                   contents: geminiContents,
-                  config: Object.keys(geminiConfig).length > 0 ? geminiConfig : undefined,
+                  config: geminiConfig,
                 });
                 let fallbackMetaSent = false;
                 const ensureFallbackMeta = () => {
-                  if (fallbackMetaSent) return;
+                  if (fallbackMetaSent || clientAborted || res.writableEnded) return;
                   fallbackMetaSent = true;
                   res.write(
                     `data: ${JSON.stringify({
@@ -382,8 +403,10 @@ export function createPuterRoutes(): Router {
                       },
                     })}\n\n`
                   );
+                  flushSseResponse(res);
                 };
                 for await (const chunk of geminiStream) {
+                  if (clientAborted || res.writableEnded) break;
                   const text = chunk.text || "";
                   const parts = chunk?.candidates?.[0]?.content?.parts || [];
                   const fns = Array.isArray(parts)
@@ -392,25 +415,33 @@ export function createPuterRoutes(): Router {
                   if (fns.length > 0) {
                     ensureFallbackMeta();
                     res.write(`data: ${JSON.stringify({ tool_calls: geminiFnCallsToOpenAi(fns) })}\n\n`);
+                    flushSseResponse(res);
                     streamSucceeded = true;
                   }
                   if (text) {
                     ensureFallbackMeta();
                     res.write(`data: ${JSON.stringify({ text })}\n\n`);
+                    flushSseResponse(res);
                     streamSucceeded = true;
                   }
                 }
                 if (streamSucceeded) {
-                  res.write("data: [DONE]\n\n");
-                  return res.end();
+                  recordModelRuntimeOutcome(gModel, { ok: true, latencyMs: Date.now() - startMs, statusCode: 200 });
+                  if (!clientAborted && !res.writableEnded) {
+                    res.write("data: [DONE]\n\n");
+                    flushSseResponse(res);
+                    return res.end();
+                  }
+                  return;
                 }
               } catch (gErr: any) {
+                recordModelRuntimeOutcome(gModel, { ok: false, latencyMs: Date.now() - startMs, errorCategory: "puter_gemini_fallback" });
                 console.warn(`[Puter Server Stream] Gemini fallback (${gModel}) notice:`, gErr?.message);
               }
             }
           } catch {}
 
-          if (!streamSucceeded) {
+          if (!streamSucceeded && !clientAborted && !res.writableEnded) {
             const fallbackMsg =
               "Puter Cloud AI and Gemini fallback are temporarily unavailable right now. Please try again in a moment.";
             res.write(
@@ -425,9 +456,11 @@ export function createPuterRoutes(): Router {
             );
             res.write(`data: ${JSON.stringify({ text: fallbackMsg })}\n\n`);
             res.write("data: [DONE]\n\n");
+            flushSseResponse(res);
             return res.end();
           }
         }
+        return;
       }
 
       let response: any = null;

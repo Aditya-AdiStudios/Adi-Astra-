@@ -479,16 +479,20 @@ export function createWebSearchTools(): AuteToolDefinition[] {
     name: "web_search",
     displayName: "Advanced Web Search",
     description:
-      "Search the live web using multi-query planning, result ranking, canonical URL deduplication, and optional top-page content extraction.",
+      "Search the live web for real-time facts using the user's CURRENT/LATEST question only (never search for older turns from chat history). Requires a non-empty `query` string.",
     category: "web",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Primary web search query", minLength: 2 },
+        query: {
+          type: "string",
+          description: "Required non-empty search query derived strictly from the user's latest/current question.",
+          minLength: 2,
+        },
         queries: {
           type: "array",
           items: { type: "string" },
-          description: "Optional additional search queries for multi-angle aggregation",
+          description: "Optional additional search queries strictly for the user's latest/current question.",
         },
         maxResults: { type: "integer", minimum: 1, maximum: 15, default: 8 },
         openTopPages: {
@@ -510,8 +514,17 @@ export function createWebSearchTools(): AuteToolDefinition[] {
     sourceType: "builtin",
     keywords: ["search", "latest", "news", "current", "price", "compare", "web", "lookup", "verify"],
     handler: async (args): Promise<AuteToolHandlerResult> => {
+      const primaryQuery = String(args.query || "").trim();
+      if (primaryQuery.length < 2) {
+        return {
+          success: false,
+          error: "A non-empty search query matching the user's current question is required.",
+          errorCode: "INVALID_QUERY",
+          retryable: false,
+        };
+      }
       const searchOut = await advancedWebSearch({
-        query: String(args.query),
+        query: primaryQuery,
         queries: Array.isArray(args.queries) ? args.queries : undefined,
         maxResults: args.maxResults,
         openTopPages: args.openTopPages,

@@ -8,6 +8,7 @@ import {
   adiAstraRuntimeAvailability,
   getAIForKey,
   isKeyFailoverWorthyError,
+  recordModelRuntimeOutcome,
   resolveGeminiKeyPool,
 } from "../core/aiClients.js";
 
@@ -83,6 +84,7 @@ export function createModelsRoutes(): Router {
               statusCode: 200,
               checkedAt: Date.now(),
             });
+            recordModelRuntimeOutcome(spec.providerModelId!, { ok, latencyMs, statusCode: 200 });
             return {
               publicId: spec.publicId,
               displayName: spec.displayName,
@@ -115,6 +117,12 @@ export function createModelsRoutes(): Router {
           statusCode,
           message: msg.slice(0, 140),
           checkedAt: Date.now(),
+        });
+        recordModelRuntimeOutcome(spec.providerModelId!, {
+          ok: false,
+          latencyMs,
+          statusCode,
+          errorCategory: `probe_${statusCode}`,
         });
         return {
           publicId: spec.publicId,

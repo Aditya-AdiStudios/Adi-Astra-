@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Router } from "express";
 import { sanitizeGeminiFunctionDeclarations } from "../aute/adapters/providerAdapters.js";
 import {
@@ -8,11 +9,24 @@ import {
   isInvalidApiKeyError,
   isKeyFailoverWorthyError,
   isModelExhausted,
+  markModelCooldownFromError,
   markModelExhausted,
+  recordModelRuntimeOutcome,
   resolveGeminiKeyPool,
+  sortModelsByHealthAndCooldown,
   tryServerPuterFallback,
 } from "../core/aiClients.js";
 import { optionalApiKey } from "../core/expressFactory.js";
+import {
+  buildTelemetrySummary,
+  classifyUpstreamError,
+  createRequestTelemetry,
+  initSseResponse,
+  recordTelemetryChunk,
+  sendSseEvent,
+  sendSseKeepalive,
+} from "../core/streamHelpers.js";
+import { mergeContinuationText } from "../../utils/sseParser.js";
 import {
   appendSearchContextToContents,
   extractLatestUserText,
@@ -163,10 +177,7 @@ export function createGeminiRoutes(): Router {
       const rawList = Array.from(
         new Set([targetModel, ...fallbackChain, ...(strictFamilyOnly ? [] : ALL_ROBUST_FALLBACK_MODELS)])
       ).filter((m) => m !== "gemini-flash-latest");
-      const hasAnyHealthyKeyForModel = (m: string) => keyPool.some((k) => !isModelExhausted(m, k.tag));
-      const modelsToTry = rawList.sort(
-        (a, b) => (hasAnyHealthyKeyForModel(a) ? 0 : 1) - (hasAnyHealthyKeyForModel(b) ? 0 : 1)
-      );
+      const modelsToTry = sortModelsByHealthAndCooldown(rawList, keyPool);
 
       let response: any;
       let lastErr: any;
@@ -451,26 +462,25 @@ export function createGeminiRoutes(): Router {
   });
 
   router.post(["/api/gemini/chat/stream", "/api/gemini/stream"], optionalApiKey, async (req, res) => {
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("X-Accel-Buffering", "no");
-    if (typeof (res as any).flushHeaders === "function") {
-      (res as any).flushHeaders();
-    }
+    initSseResponse(res);
 
+    const requestId = `stream_${crypto.randomBytes(6).toString("hex")}`;
+    const streamAbortCtrl = new AbortController();
     let isClientDisconnected = false;
+    let activeStreamIter: any = null;
     res.on("close", () => {
       if (!res.writableEnded) {
         isClientDisconnected = true;
+        streamAbortCtrl.abort();
+        try {
+          activeStreamIter?.return?.().catch?.(() => {});
+        } catch {}
       }
     });
 
     const sendSSE = (data: any) => {
       if (res.writableEnded || res.destroyed || isClientDisconnected) return;
-      res.write(`data: ${JSON.stringify(data)}\n\n`);
-      if (typeof (res as any).flush === "function") {
-        (res as any).flush();
-      }
+      sendSseEvent(res, data);
     };
 
     try {
@@ -484,9 +494,11 @@ export function createGeminiRoutes(): Router {
       } = req.body;
 
       if (!contents) {
-        sendSSE({ type: "error", error: "Missing contents in request" });
+        sendSSE({ type: "error", status: 400, error: "Missing contents in request" });
         return res.end();
       }
+
+      const telemetry = createRequestTelemetry(requestId, model);
 
       const keyPool = resolveGeminiKeyPool(req);
       if (keyPool.length === 0) {
@@ -496,13 +508,20 @@ export function createGeminiRoutes(): Router {
           systemInstruction: config?.systemInstruction,
           onChunk: (chunkText, puterModelName) => {
             if (!isClientDisconnected && !res.writableEnded) {
+              recordTelemetryChunk(telemetry, chunkText.length);
               sendSSE({ type: "chunk", text: chunkText, model: `puter:${puterModelName}` });
             }
           },
         });
         if (puterStreamed?.text) {
           sendSSE({ type: "switched", from: model, to: `puter:${puterStreamed.model}` });
-          sendSSE({ type: "done", model: `puter:${puterStreamed.model}`, finishReason: "STOP", truncated: false });
+          sendSSE({
+            type: "done",
+            model: `puter:${puterStreamed.model}`,
+            finishReason: "STOP",
+            truncated: false,
+            meta: buildTelemetrySummary(telemetry),
+          });
           return res.end();
         }
         sendSSE({
@@ -539,10 +558,7 @@ export function createGeminiRoutes(): Router {
           ...(strictFamilyOnly ? [] : ALL_ROBUST_FALLBACK_MODELS),
         ])
       ).filter((m) => m && m !== "gemini-flash-latest");
-      const hasAnyHealthyKeyForModel = (m: string) => keyPool.some((k) => !isModelExhausted(m, k.tag));
-      const modelsToTry = rawList.sort(
-        (a, b) => (hasAnyHealthyKeyForModel(a) ? 0 : 1) - (hasAnyHealthyKeyForModel(b) ? 0 : 1)
-      );
+      const modelsToTry = sortModelsByHealthAndCooldown(rawList, keyPool);
 
       let streamIterator: any = null;
       let firstChunk: any = null;
@@ -665,8 +681,13 @@ export function createGeminiRoutes(): Router {
         name === "gemini-3.7-flash" ||
         name === "gemini-3.8-flash";
 
+      const STREAM_WALL_CLOCK_BUDGET_MS = 48_000;
+      const streamWallClockAt = telemetry.startedAt;
+      let retryAfterHeaderMs: number | undefined;
+
       for (let i = 0; i < modelsToTry.length; i++) {
         if (isClientDisconnected || res.writableEnded || streamIterator) break;
+        if (Date.now() - streamWallClockAt > STREAM_WALL_CLOCK_BUDGET_MS) break;
         const m = modelsToTry[i];
         const isFinalModel = i === modelsToTry.length - 1;
         let restartOuterForLiveSearch = false;
@@ -674,43 +695,53 @@ export function createGeminiRoutes(): Router {
 
         for (let kIdx = 0; kIdx < keysForModel.length; kIdx++) {
           if (isClientDisconnected || res.writableEnded) break;
+          if (Date.now() - streamWallClockAt > STREAM_WALL_CLOCK_BUDGET_MS) break;
           const keyEntry = keysForModel[kIdx];
           const isFinalCandidate = isFinalModel && kIdx === keysForModel.length - 1;
           const hasRemainingFallback = !isFinalCandidate || rescueModelsAvailable.length > 0;
+          const attemptStartAt = Date.now();
           try {
             selectedModel = m;
             const currentConfig = normalizeConfigForModel(m, sanitizedConfig);
+            currentConfig.abortSignal = streamAbortCtrl.signal;
             if (droppedMaxOutputTokens && currentConfig.maxOutputTokens !== undefined) {
               delete currentConfig.maxOutputTokens;
             }
 
             const lvl = String(currentConfig.thinkingConfig?.thinkingLevel || "").toUpperCase();
             const isDeepThinking = lvl === "XHIGH" || lvl === "HIGH";
+            const isFlashLite = m.includes("flash-lite");
             const isFlashOrLite = m.includes("flash");
             const isVerified = isVerifiedFastModel(m);
             const firstChunkTimeoutMs = !hasRemainingFallback
               ? isDeepThinking
-                ? 22000
+                ? 20000
                 : hasGoogleSearch
-                ? 18000
-                : 14000
+                ? 15000
+                : 12000
+              : isFlashLite
+              ? isDeepThinking
+                ? 9500
+                : hasGoogleSearch
+                ? 6500
+                : 3800
               : isVerified
               ? isDeepThinking
-                ? 12000
+                ? 11000
                 : hasGoogleSearch
-                ? 9500
-                : 7500
+                ? 7500
+                : 4500
               : isFlashOrLite
               ? isDeepThinking
                 ? 6500
                 : hasGoogleSearch
-                ? 6000
-                : 4000
+                ? 5500
+                : 3600
               : isDeepThinking
-              ? 8500
+              ? 8000
               : hasGoogleSearch
-              ? 7500
-              : 5500;
+              ? 6500
+              : 4800;
             const firstChunkWaitHeartbeat = setInterval(() => {
               if (!isClientDisconnected && !res.writableEnded) {
                 sendSSE({ type: "heartbeat", model: m });
@@ -744,37 +775,45 @@ export function createGeminiRoutes(): Router {
               if (firstChunkTimeoutHandle) clearTimeout(firstChunkTimeoutHandle);
             }
 
+            if (isClientDisconnected) {
+              iterator?.return?.().catch?.(() => {});
+              break;
+            }
+
             streamIterator = iterator;
+            activeStreamIter = iterator;
             firstChunk = firstResult ? firstResult.value : null;
             isFirstChunkDone = !!(firstResult && firstResult.done);
             activeKeyEntry = keyEntry;
+            recordModelRuntimeOutcome(m, {
+              ok: true,
+              latencyMs: Date.now() - attemptStartAt,
+              statusCode: 200,
+            });
 
             if (m !== model) {
+              telemetry.failovers += 1;
+              telemetry.model = m;
               sendSSE({ type: "switched", from: model, to: m });
             }
             break;
           } catch (err: any) {
+            if (isClientDisconnected) break;
             lastError = err;
             if (keyEntry.source === "user") {
               userKeyErrorsByTag.set(keyEntry.tag, err);
             }
-            const errMessage = typeof err?.message === "string" ? err.message : JSON.stringify(err || "");
-            const isQuotaErr =
-              errMessage.includes("429") ||
-              errMessage.includes("RESOURCE_EXHAUSTED") ||
-              errMessage.includes("Quota exceeded") ||
-              errMessage.toLowerCase().includes("quota");
-            const is503Err =
-              errMessage.includes("503") ||
-              errMessage.includes("UNAVAILABLE") ||
-              /high demand|overloaded|spike/i.test(errMessage);
-            const isNotFoundErr = errMessage.includes("404") || errMessage.includes("NOT_FOUND");
+            const classified = classifyUpstreamError(err);
+            if (classified.retryAfterMs) retryAfterHeaderMs = classified.retryAfterMs;
+            const errMessage = classified.message;
+            const isQuotaErr = classified.category === "rate_limit_429";
+            const is503Err = classified.category === "unavailable_503";
+            const isNotFoundErr = classified.category === "not_found_404";
             const isAuthErr =
               isInvalidApiKeyError(err) ||
-              errMessage.includes("403") ||
-              errMessage.includes("PERMISSION_DENIED") ||
-              errMessage.includes("401");
-            const isTimeoutErr = errMessage.includes("Timeout");
+              classified.category === "auth_401" ||
+              classified.category === "permission_403";
+            const isTimeoutErr = classified.category === "timeout_408";
             const reasonTag: "quota" | "503" | "timeout" | "other" = isQuotaErr
               ? "quota"
               : is503Err || isNotFoundErr
@@ -783,6 +822,12 @@ export function createGeminiRoutes(): Router {
               ? "timeout"
               : "other";
             attemptFailureReasons.set(m, reasonTag);
+            recordModelRuntimeOutcome(m, {
+              ok: false,
+              latencyMs: Date.now() - attemptStartAt,
+              statusCode: classified.status,
+              errorCategory: classified.category,
+            });
 
             if (!isFinalCandidate) {
               console.info(
@@ -801,7 +846,7 @@ export function createGeminiRoutes(): Router {
             }
 
             const isQuotaOrTimeout =
-              isQuotaErr || errMessage.includes("403") || errMessage.includes("PERMISSION_DENIED") || isTimeoutErr;
+              isQuotaErr || classified.category === "permission_403" || isTimeoutErr;
             if (hasGoogleSearch && isQuotaOrTimeout && !switchedToLiveSearch) {
               markSearchQuotaExhausted();
               switchedToLiveSearch = true;
@@ -824,22 +869,16 @@ export function createGeminiRoutes(): Router {
             }
 
             const verifiedCooldown = isVerifiedFastModel(m) ? 20000 : 180000;
-            if (isQuotaErr) {
-              markModelExhausted(m, /limit:\s*0\b/i.test(errMessage) ? 43200000 : 300000, keyEntry.tag);
+            if (isQuotaErr || is503Err || isNotFoundErr || isTimeoutErr) {
+              markModelCooldownFromError(m, err, keyEntry.tag);
+            } else if (isAuthErr) {
+              markModelExhausted(m, 300000, keyEntry.tag);
             } else if (is503Err) {
               if (keyEntry.source === "env") {
                 for (const k of keyPool) {
                   if (k.source === "env") markModelExhausted(m, Math.max(verifiedCooldown, 60000), k.tag);
                 }
-              } else {
-                markModelExhausted(m, verifiedCooldown, keyEntry.tag);
               }
-            } else if (isNotFoundErr) {
-              for (const k of keyPool) markModelExhausted(m, MODEL_NOT_FOUND_COOLDOWN_MS, k.tag);
-            } else if (isAuthErr) {
-              markModelExhausted(m, 300000, keyEntry.tag);
-            } else if (isTimeoutErr) {
-              markModelExhausted(m, isVerifiedFastModel(m) ? 20000 : 120000, keyEntry.tag);
             }
 
             const isToolComboErr = /400|INVALID_ARGUMENT|tool|function|Search Grounding/i.test(errMessage);
@@ -856,7 +895,12 @@ export function createGeminiRoutes(): Router {
               continue;
             }
 
-            await new Promise((r) => setTimeout(r, 20));
+            // Fail fast on genuine 400 INVALID_ARGUMENT client payload errors (unless recovered by stripping tools above)
+            if (classified.category === "invalid_request_400") {
+              sendSSE({ type: "error", status: 400, nonRetryable: true, error: `400 INVALID_ARGUMENT: ${errMessage.slice(0, 320)}` });
+              return res.end();
+            }
+
             if ((isQuotaErr || isAuthErr || (is503Err && keyEntry.source === "user")) && kIdx + 1 < keysForModel.length) {
               continue;
             }
@@ -886,6 +930,7 @@ export function createGeminiRoutes(): Router {
         );
 
         for (let rIdx = 0; rIdx < fallbackPassModels.length; rIdx++) {
+          if (Date.now() - streamWallClockAt > STREAM_WALL_CLOCK_BUDGET_MS) break;
           const m = fallbackPassModels[rIdx];
           if (isClientDisconnected || res.writableEnded || streamIterator) break;
           const rescueKeys = getCandidateKeysForModel(m);
@@ -896,6 +941,7 @@ export function createGeminiRoutes(): Router {
             let rescueTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
             try {
               const currentConfig = normalizeConfigForModel(m, sanitizedConfig);
+              currentConfig.abortSignal = streamAbortCtrl.signal;
               if (droppedMaxOutputTokens && currentConfig.maxOutputTokens !== undefined) {
                 delete currentConfig.maxOutputTokens;
               }
@@ -920,14 +966,13 @@ export function createGeminiRoutes(): Router {
               }
               if (!rescueNotYetTried.includes(m)) {
                 sendSSE({ type: "heartbeat", model: m });
-                await new Promise((r) => setTimeout(r, 250));
               }
               const rescueFirstChunkMs =
                 rIdx === fallbackPassModels.length - 1 && rkIdx === rescueKeys.length - 1
-                  ? 16000
+                  ? 12000
                   : isVerifiedFastModel(m)
-                  ? 13500
-                  : 6000;
+                  ? 7500
+                  : 4500;
               rescueHeartbeat = setInterval(() => {
                 if (!isClientDisconnected && !res.writableEnded) {
                   sendSSE({ type: "heartbeat", model: m });
@@ -948,11 +993,14 @@ export function createGeminiRoutes(): Router {
               })();
               const resolvedRescue = (await Promise.race([rescueAttempt, rescueTimeoutPromise])) as any;
               streamIterator = resolvedRescue.iter;
+              activeStreamIter = resolvedRescue.iter;
               firstChunk = resolvedRescue.first ? resolvedRescue.first.value : null;
               isFirstChunkDone = !!(resolvedRescue.first && resolvedRescue.first.done);
               selectedModel = m;
               activeKeyEntry = keyEntry;
               if (m !== model) {
+                telemetry.failovers += 1;
+                telemetry.model = m;
                 sendSSE({ type: "switched", from: model, to: m });
               }
               break;
@@ -962,11 +1010,7 @@ export function createGeminiRoutes(): Router {
                 userKeyErrorsByTag.set(keyEntry.tag, e);
               }
               const fallbackReason = String(e?.message || "");
-              if (fallbackReason.includes("429") || fallbackReason.includes("RESOURCE_EXHAUSTED")) {
-                markModelExhausted(m, /limit:\s*0\b/i.test(fallbackReason) ? 43200000 : 300000, keyEntry.tag);
-              } else {
-                markModelExhausted(m, isVerifiedFastModel(m) ? 20000 : 90000, keyEntry.tag);
-              }
+              markModelCooldownFromError(m, e, keyEntry.tag);
               console.info(
                 `[server.ts chat/stream] Continuity rescue skipped for ${m} (${keyEntry.label}):`,
                 fallbackReason.slice(0, 100)
@@ -990,6 +1034,7 @@ export function createGeminiRoutes(): Router {
             sendSSE({
               type: "error",
               status: 401,
+              nonRetryable: true,
               error:
                 "Your custom Gemini API key(s) appear invalid or unauthorized. Please check or remove them in Settings → Adi Engine → Gemini.",
             });
@@ -1004,13 +1049,20 @@ export function createGeminiRoutes(): Router {
               systemInstruction: sanitizedConfig.systemInstruction,
               onChunk: (chunkText, puterModelName) => {
                 if (!isClientDisconnected && !res.writableEnded) {
+                  recordTelemetryChunk(telemetry, chunkText.length);
                   sendSSE({ type: "chunk", text: chunkText, model: `puter:${puterModelName}` });
                 }
               },
             });
             if (puterStreamed?.text) {
               sendSSE({ type: "switched", from: model, to: `puter:${puterStreamed.model}` });
-              sendSSE({ type: "done", model: `puter:${puterStreamed.model}`, finishReason: "STOP", truncated: false });
+              sendSSE({
+                type: "done",
+                model: `puter:${puterStreamed.model}`,
+                finishReason: "STOP",
+                truncated: false,
+                meta: buildTelemetrySummary(telemetry),
+              });
               return res.end();
             }
           }
@@ -1030,7 +1082,12 @@ export function createGeminiRoutes(): Router {
             ? `Upstream model error: ${rawLastMsg.slice(0, 320)}`
             : "502 BAD_GATEWAY: Unable to reach an available model endpoint.";
           const errorStatus = isBadRequest ? 400 : any503OrTimeout && !anyQuota ? 503 : anyQuota ? 429 : 502;
-          sendSSE({ type: "error", status: errorStatus, error: errorNotice });
+          sendSSE({
+            type: "error",
+            status: errorStatus,
+            ...(retryAfterHeaderMs ? { retryAfterMs: retryAfterHeaderMs } : {}),
+            error: errorNotice,
+          });
           return res.end();
         }
       }
@@ -1052,9 +1109,9 @@ export function createGeminiRoutes(): Router {
               lastKeepaliveAt = Date.now();
               sendSSE({ type: "heartbeat", model: activeModelName });
             }
-          }, 3000);
+          }, 2500);
           const stallPromise = new Promise((_, reject) => {
-            stallTimer = setTimeout(() => reject(new Error(`Mid-stream stall timeout for ${activeModelName}`)), 15000);
+            stallTimer = setTimeout(() => reject(new Error(`Mid-stream stall timeout for ${activeModelName}`)), 9500);
           });
           return await Promise.race([nextPromise, stallPromise]);
         } finally {
@@ -1063,10 +1120,17 @@ export function createGeminiRoutes(): Router {
         }
       };
 
-      const consumeStreamPass = async (iter: any, firstVal: any, firstDone: boolean, activeModelName: string) => {
+      const consumeStreamPass = async (
+        iter: any,
+        firstVal: any,
+        firstDone: boolean,
+        activeModelName: string,
+        isContinuationPass = false
+      ) => {
+        let dedupPending = isContinuationPass;
         const emitChunkIfNeeded = (val: any, extraGrounding?: any) => {
           if (!val || isClientDisconnected || res.writableEnded) return;
-          const text = extractChunkText(val);
+          let text = extractChunkText(val);
           const groundingMetadata = val.candidates?.[0]?.groundingMetadata || extraGrounding || null;
           const functionCalls = val.functionCalls || null;
           const rawParts = Array.isArray(val.candidates?.[0]?.content?.parts) ? val.candidates[0].content.parts : null;
@@ -1074,15 +1138,22 @@ export function createGeminiRoutes(): Router {
           const finishReason = val.candidates?.[0]?.finishReason;
           if (finishReason) lastFinishReason = finishReason;
           if (text) {
-            sentAnyText = true;
-            accumulatedStreamText += text;
+            if (dedupPending) {
+              text = mergeContinuationText(accumulatedStreamText, text);
+              if (text.length > 0) dedupPending = false;
+            }
+            if (text) {
+              sentAnyText = true;
+              accumulatedStreamText += text;
+              recordTelemetryChunk(telemetry, text.length);
+            }
           }
           if (functionCalls && functionCalls.length > 0) sentFunctionCall = true;
 
           if (!text && !groundingMetadata && !(functionCalls && functionCalls.length > 0) && !hasThoughtSig) {
-            if (Date.now() - lastKeepaliveAt >= 5000) {
+            if (Date.now() - lastKeepaliveAt >= 3000) {
               lastKeepaliveAt = Date.now();
-              sendSSE({ type: "heartbeat", model: activeModelName });
+              sendSseKeepalive(res, activeModelName);
             }
             return;
           }
@@ -1123,7 +1194,7 @@ export function createGeminiRoutes(): Router {
         }
       };
 
-      await consumeStreamPass(streamIterator, firstChunk, isFirstChunkDone, selectedModel);
+      await consumeStreamPass(streamIterator, firstChunk, isFirstChunkDone, selectedModel, false);
 
       let continuationAttempt = 0;
       let hadMidwayInterruption = false;
@@ -1134,7 +1205,8 @@ export function createGeminiRoutes(): Router {
         sentAnyText &&
         !sentFunctionCall &&
         (Boolean(streamIterError) || lastFinishReason === "MAX_TOKENS" || hasUnclosedServerCodeFence()) &&
-        continuationAttempt < 4
+        continuationAttempt < 4 &&
+        Date.now() - streamWallClockAt < STREAM_WALL_CLOCK_BUDGET_MS
       ) {
         continuationAttempt++;
         const failedMidway = Boolean(streamIterError);
@@ -1142,6 +1214,7 @@ export function createGeminiRoutes(): Router {
         const unclosedCode = hasUnclosedServerCodeFence();
         if (failedMidway && activeKeyEntry) {
           markModelExhausted(failedModel, 120000, activeKeyEntry.tag);
+          recordModelRuntimeOutcome(failedModel, { ok: false, statusCode: 503, errorCategory: "midstream_stall" });
         }
         streamIterError = null;
         lastFinishReason = undefined;
@@ -1185,6 +1258,7 @@ export function createGeminiRoutes(): Router {
             let contTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
             try {
               const contConfig = normalizeConfigForModel(cm, sanitizedConfig);
+              contConfig.abortSignal = streamAbortCtrl.signal;
               if (droppedMaxOutputTokens && contConfig.maxOutputTokens !== undefined) {
                 delete contConfig.maxOutputTokens;
               }
@@ -1203,8 +1277,8 @@ export function createGeminiRoutes(): Router {
                   lastKeepaliveAt = Date.now();
                   sendSSE({ type: "heartbeat", model: cm });
                 }
-              }, 3000);
-              const contTimeoutMs = cm.includes("flash") ? 10000 : 14000;
+              }, 2500);
+              const contTimeoutMs = cm.includes("flash") ? 7500 : 10000;
               const contAttempt = (async () => {
                 const contStreamObj = await getAIForKey(contKey.key).models.generateContentStream({
                   model: cm,
@@ -1227,16 +1301,20 @@ export function createGeminiRoutes(): Router {
                 clearTimeout(contTimeoutHandle);
                 contTimeoutHandle = null;
               }
+              activeStreamIter = resolvedCont.iter;
               activeKeyEntry = contKey;
               if (cm !== selectedModel) {
                 selectedModel = cm;
+                telemetry.failovers += 1;
+                telemetry.model = cm;
                 sendSSE({ type: "switched", from: failedModel, to: cm });
               }
               await consumeStreamPass(
                 resolvedCont.iter,
                 resolvedCont.first?.value || null,
                 Boolean(resolvedCont.first?.done),
-                cm
+                cm,
+                true
               );
               recoveredPass = true;
               break;
@@ -1271,6 +1349,7 @@ export function createGeminiRoutes(): Router {
             if (isClientDisconnected || res.writableEnded) break;
             try {
               const recoveryCfg = normalizeConfigForModel(rm, sanitizedConfig);
+              recoveryCfg.abortSignal = streamAbortCtrl.signal;
               if (droppedMaxOutputTokens && recoveryCfg.maxOutputTokens !== undefined) {
                 delete recoveryCfg.maxOutputTokens;
               }
@@ -1302,6 +1381,7 @@ export function createGeminiRoutes(): Router {
                   payload.modelParts = recoveryParts;
                   sentFunctionCall = true;
                 }
+                recordTelemetryChunk(telemetry, (recoveryText || "").length);
                 sendSSE(payload);
                 if (recoveryText) sentAnyText = true;
                 break;
@@ -1324,6 +1404,7 @@ export function createGeminiRoutes(): Router {
           model: selectedModel,
           finishReason: lastFinishReason || "STOP",
           truncated: Boolean(streamIterError || hadMidwayInterruption || lastFinishReason === "MAX_TOKENS"),
+          meta: buildTelemetrySummary(telemetry),
         });
         res.end();
       }

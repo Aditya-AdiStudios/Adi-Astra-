@@ -95,11 +95,59 @@ function adiVersionManifestPlugin(buildInfo: ReturnType<typeof loadBuildReleaseI
   };
 }
 
+function lucideDirectImportsPlugin(): Plugin {
+  const exportMap = new Map<string, string>();
+  try {
+    const lucideEntry = path.resolve(__dirname, 'node_modules/lucide-react/dist/esm/lucide-react.js');
+    const iconsDir = path.resolve(__dirname, 'node_modules/lucide-react/dist/esm/icons').replace(/\\/g, '/');
+    const content = fs.readFileSync(lucideEntry, 'utf8');
+    for (const line of content.split('\n')) {
+      const m = line.match(/^export \{(.+?)\} from '\.\/icons\/([^']+)';/);
+      if (!m) continue;
+      const target = `${iconsDir}/${m[2]}`;
+      for (const part of m[1].split(',')) {
+        const asMatch = part.trim().match(/^default as (\w+)$/);
+        if (asMatch) exportMap.set(asMatch[1], target);
+      }
+    }
+  } catch {}
+
+  return {
+    name: 'lucide-direct-imports',
+    enforce: 'pre',
+    transform(code, id) {
+      if (exportMap.size === 0 || id.includes('node_modules') || !code.includes('lucide-react')) {
+        return null;
+      }
+      let changed = false;
+      const transformed = code.replace(
+        /import\s*\{([^}]+)\}\s*from\s*['"]lucide-react['"];?/g,
+        (fullMatch, specifiers) => {
+          const lines: string[] = [];
+          for (const raw of specifiers.split(',')) {
+            const item = raw.trim();
+            if (!item || item.startsWith('type ')) continue;
+            const m = item.match(/^(\w+)(?:\s+as\s+(\w+))?$/);
+            if (!m) return fullMatch;
+            const iconPath = exportMap.get(m[1]);
+            if (!iconPath) return fullMatch;
+            lines.push(`import ${m[2] || m[1]} from ${JSON.stringify(iconPath)};`);
+          }
+          changed = true;
+          return lines.join('\n');
+        },
+      );
+      return changed ? { code: transformed, map: null } : null;
+    },
+  };
+}
+
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, '.', '');
   const buildInfo = loadBuildReleaseInfo();
   return {
     plugins: [
+      lucideDirectImportsPlugin(),
       react(),
       tailwindcss(),
       adiVersionManifestPlugin(buildInfo),
@@ -260,13 +308,41 @@ export default defineConfig(({mode}) => {
         maxParallelFileOps: 2,
         output: {
           manualChunks(id) {
-            if (!id.includes('node_modules')) return;
-            if (id.includes('@codesandbox/sandpack')) return 'vendor-sandpack';
-            if (id.includes('firebase')) return 'vendor-firebase';
-            if (id.includes('three') || id.includes('@react-three') || id.includes('@google/model-viewer')) return 'vendor-three';
-            if (id.includes('pdfjs-dist') || id.includes('jspdf') || id.includes('html2pdf') || id.includes('mammoth')) return 'vendor-docs';
-            if (id.includes('katex') || id.includes('react-markdown') || id.includes('react-syntax-highlighter')) return 'vendor-markdown';
-            if (id.includes('motion')) return 'vendor-motion';
+            const normalized = id.replace(/\\/g, '/');
+            const nmIdx = normalized.lastIndexOf('/node_modules/');
+            if (nmIdx === -1) return;
+            const sub = normalized.slice(nmIdx + '/node_modules/'.length);
+            const pkg = sub.startsWith('@')
+              ? sub.split('/').slice(0, 2).join('/')
+              : sub.split('/')[0];
+
+            if (pkg === 'three' || pkg.startsWith('@react-three/') || pkg === '@google/model-viewer') {
+              return 'vendor-three';
+            }
+            if (pkg === 'pdfjs-dist') return 'vendor-pdf';
+            if (pkg === 'exceljs') return 'vendor-excel';
+            if (pkg === 'mammoth') return 'vendor-docx';
+            if (pkg === 'jspdf' || pkg === 'html2pdf.js' || pkg === 'html2canvas' || pkg === 'docx') {
+              return 'vendor-export';
+            }
+            if (pkg === 'firebase' || pkg.startsWith('@firebase/')) return 'vendor-firebase';
+            if (pkg.startsWith('@supabase/')) return 'vendor-supabase';
+            if (
+              pkg === 'react-syntax-highlighter' ||
+              pkg === 'refractor' ||
+              pkg === 'prismjs'
+            ) {
+              return 'vendor-highlight';
+            }
+            if (pkg.startsWith('@codesandbox/sandpack')) return 'vendor-sandpack';
+            if (
+              pkg === 'katex' ||
+              pkg === 'react-markdown' ||
+              pkg.startsWith('remark-') ||
+              pkg.startsWith('rehype-')
+            ) {
+              return 'vendor-markdown';
+            }
           },
         },
       },

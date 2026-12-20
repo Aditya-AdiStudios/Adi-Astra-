@@ -1,4 +1,5 @@
 import express from "express";
+import { flushSseResponse, initSseResponse, sendSseKeepalive } from "../core/streamHelpers.js";
 import { resolveCallerIdentity } from "../security/firebaseAuth.js";
 import { listPublicAgentProfiles } from "./agents.js";
 import { cancelAmaiRun, getAmaiRunRecord } from "./runStore.js";
@@ -81,12 +82,7 @@ export function createAmaiRoutes(deps: { authAdmin: any }) {
       return res.status(400).json({ error: "prompt is required." });
     }
 
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("X-Accel-Buffering", "no");
-    if (typeof (res as any).flushHeaders === "function") {
-      (res as any).flushHeaders();
-    }
+    initSseResponse(res);
 
     let closed = false;
     res.on("close", () => {
@@ -95,9 +91,7 @@ export function createAmaiRoutes(deps: { authAdmin: any }) {
 
     const keepaliveTimer = setInterval(() => {
       if (closed || res.writableEnded) return;
-      try {
-        res.write(": keepalive\n\n");
-      } catch {}
+      sendSseKeepalive(res, "keepalive");
     }, 3000);
 
     const sendEvent = (eventName: string, payload: any) => {
@@ -105,6 +99,7 @@ export function createAmaiRoutes(deps: { authAdmin: any }) {
       try {
         res.write(`event: ${eventName}\n`);
         res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        flushSseResponse(res);
       } catch {}
     };
 

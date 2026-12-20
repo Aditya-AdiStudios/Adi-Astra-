@@ -5,8 +5,7 @@ import {
   X, MoreVertical, Code2, Play, Download, Copy, Check, 
   Smartphone, Monitor, Tablet, RefreshCw, Loader2 
 } from "lucide-react";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { vscDarkPlus, vs } from "react-syntax-highlighter/dist/cjs/styles/prism";
+import { SyntaxHighlighter, vscDarkPlus, vs } from "./CodeSyntaxHighlighter";
 
 export type CanvasFileLanguage =
   | "html"

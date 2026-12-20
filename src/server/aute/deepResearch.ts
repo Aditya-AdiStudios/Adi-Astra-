@@ -222,7 +222,10 @@ export async function runDeepResearch(input: DeepResearchInput): Promise<DeepRes
   const searchEv = tracker.start({
     stateLabel: "Searching sources",
     title: "Searching sources",
+    toolId: "web_search",
+    toolName: "web_search",
     description: `Running ${subtopics.length + 1} multi-angle search queries`,
+    details: { args: { query: input.topic, queries: subtopics } },
   });
   const firstSearch = await advancedWebSearch({
     query: input.topic,
@@ -232,7 +235,10 @@ export async function runDeepResearch(input: DeepResearchInput): Promise<DeepRes
   });
   let allHits: SearchHit[] = [...firstSearch.results];
   const queriesExecuted = [...firstSearch.queriesExecuted];
-  tracker.complete(searchEv.id, { details: { hitsFound: allHits.length, queriesExecuted } });
+  tracker.complete(searchEv.id, {
+    resultSummary: `Found ${allHits.length} sources across ${queriesExecuted.length} queries`,
+    details: { hitsFound: allHits.length, queriesExecuted },
+  });
 
   if (input.signal?.aborted) throw new Error("Deep Research aborted by user.");
 
@@ -240,7 +246,10 @@ export async function runDeepResearch(input: DeepResearchInput): Promise<DeepRes
   const openEv = tracker.start({
     stateLabel: "Opening websites",
     title: "Opening websites",
+    toolId: "open_webpage",
+    toolName: "open_webpage",
     description: `Opening up to ${maxToRead} candidate webpages`,
+    details: { args: { urls: allHits.slice(0, maxToRead).map((h) => h.canonicalUrl) } },
   });
   const candidatesToOpen = allHits.slice(0, maxToRead);
   const openedPages: ExtractedWebPage[] = [];
@@ -262,7 +271,8 @@ export async function runDeepResearch(input: DeepResearchInput): Promise<DeepRes
     }
   }
   tracker.complete(openEv.id, {
-    details: { opened: openedPages.length, failed: failedPageUrls.length },
+    resultSummary: `Opened ${openedPages.length} page(s)${failedPageUrls.length ? ` (${failedPageUrls.length} failed)` : ""}`,
+    details: { opened: openedPages.length, failed: failedPageUrls.length, urls: openedPages.map((p) => p.canonicalUrl) },
   });
 
   // 4. Reading information

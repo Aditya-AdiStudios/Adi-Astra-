@@ -25,6 +25,16 @@ import {
 } from "./apiKeyService.js";
 import { createUserScopedRegistry, ToolExecutionEngine } from "./aute/index.js";
 import type { AuteToolContext } from "../types/aute.js";
+import {
+  recordModelRuntimeOutcome,
+  sortModelsByHealthAndCooldown,
+} from "./core/aiClients.js";
+import {
+  classifyUpstreamError,
+  flushSseResponse,
+  initSseResponse,
+  sendSseKeepalive,
+} from "./core/streamHelpers.js";
 
 export interface ApiGatewayDeps {
   getAI: () => GoogleGenAI;
@@ -731,33 +741,89 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
         return cfg;
       };
 
+      // Rank candidates dynamically by live runtime health without altering family ordering when healthy
+      const sortedProviderModels = sortModelsByHealthAndCooldown(
+        candidatePairs.map((p) => p.providerModel),
+        []
+      );
+      candidatePairs = sortedProviderModels
+        .map((pm) => candidatePairs.find((p) => p.providerModel === pm)!)
+        .filter(Boolean);
+
       const executedPublicModelStart = candidatePairs[0]?.publicModel || requestedModelStr;
 
       if (stream) {
-        res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-        res.setHeader("Cache-Control", "no-cache, no-transform");
-        res.setHeader("X-Accel-Buffering", "no");
-        if (typeof (res as any).flushHeaders === "function") {
-          (res as any).flushHeaders();
-        }
+        initSseResponse(res);
+        let clientAborted = false;
+        const streamAbortCtrl = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) {
+            clientAborted = true;
+            streamAbortCtrl.abort();
+          }
+        });
 
         let responseStream: any;
         let lastStreamError: any;
         let executedPublicModel = executedPublicModelStart;
 
-        for (const pair of candidatePairs) {
+        for (let idx = 0; idx < candidatePairs.length; idx++) {
+          if (clientAborted || res.writableEnded) break;
+          const pair = candidatePairs[idx];
+          const isFinal = idx === candidatePairs.length - 1;
+          const startAttemptAt = Date.now();
+          let firstChunkWaitTimer: ReturnType<typeof setInterval> | null = null;
+          let connectTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
           try {
-            responseStream = await deps.getAI().models.generateContentStream({
-              model: pair.providerModel,
-              contents,
-              config: buildV1ModelConfig(pair.providerModel),
-            });
+            const cfg = buildV1ModelConfig(pair.providerModel);
+            cfg.abortSignal = streamAbortCtrl.signal;
+            const connectTimeoutMs = isFinal ? 14000 : pair.providerModel.includes("flash") ? 5500 : 8000;
+            firstChunkWaitTimer = setInterval(() => {
+              if (!clientAborted && !res.writableEnded) sendSseKeepalive(res, "keepalive");
+            }, 2500);
+            const streamAttempt = (async () => {
+              const s = await deps.getAI().models.generateContentStream({
+                model: pair.providerModel,
+                contents,
+                config: cfg,
+              });
+              const iter = s[Symbol.asyncIterator]();
+              const first = await iter.next();
+              return { iter, first };
+            })();
+            const resolved = await Promise.race([
+              streamAttempt,
+              new Promise<never>((_, reject) => {
+                connectTimeoutHandle = setTimeout(
+                  () => reject(new Error(`Timeout waiting for ${pair.providerModel}`)),
+                  connectTimeoutMs
+                );
+              }),
+            ]);
+            responseStream = resolved;
             executedPublicModel = pair.publicModel;
+            recordModelRuntimeOutcome(pair.providerModel, {
+              ok: true,
+              latencyMs: Date.now() - startAttemptAt,
+              statusCode: 200,
+            });
             break;
           } catch (e: any) {
             lastStreamError = e;
+            const classified = classifyUpstreamError(e);
+            recordModelRuntimeOutcome(pair.providerModel, {
+              ok: false,
+              latencyMs: Date.now() - startAttemptAt,
+              statusCode: classified.status,
+              errorCategory: classified.category,
+            });
+            if (classified.failFast) break;
+          } finally {
+            if (firstChunkWaitTimer) clearInterval(firstChunkWaitTimer);
+            if (connectTimeoutHandle) clearTimeout(connectTimeoutHandle);
           }
         }
+        if (clientAborted || res.writableEnded) return;
         if (!responseStream) throw lastStreamError || new Error("All same-family model candidates are unavailable");
 
         const chatId = "chatcmpl-" + crypto.randomBytes(10).toString("hex");
@@ -765,13 +831,15 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
         let streamOutputTokens = 0;
         let streamCharCount = 0;
 
-        for await (const chunk of responseStream) {
+        const emitGatewayDelta = (chunk: any) => {
+          if (!chunk || clientAborted || res.writableEnded) return;
           const textPiece = chunk?.text || "";
           streamCharCount += textPiece.length;
           if (chunk?.usageMetadata) {
             streamPromptTokens = chunk.usageMetadata.promptTokenCount || streamPromptTokens;
             streamOutputTokens = chunk.usageMetadata.candidatesTokenCount || streamOutputTokens;
           }
+          if (!textPiece) return;
           const chunkData = {
             id: chatId,
             object: "chat.completion.chunk",
@@ -786,6 +854,20 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
             ],
           };
           res.write(`data: ${JSON.stringify(chunkData)}\n\n`);
+          flushSseResponse(res);
+        };
+
+        if (responseStream.first?.value) emitGatewayDelta(responseStream.first.value);
+        if (!responseStream.first?.done && responseStream.iter) {
+          while (!clientAborted && !res.writableEnded) {
+            const next = await responseStream.iter.next();
+            if (next.done) break;
+            emitGatewayDelta(next.value);
+          }
+        }
+        if (clientAborted) {
+          responseStream.iter?.return?.().catch(() => {});
+          return;
         }
 
         const estOutTokens = streamOutputTokens || Math.max(1, Math.ceil(streamCharCount / 4));
@@ -801,6 +883,7 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
           })}\n\n`
         );
         res.write("data: [DONE]\n\n");
+        flushSseResponse(res);
         return res.end();
       }
 
@@ -809,6 +892,7 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
       let executedPublicModel = executedPublicModelStart;
 
       for (const pair of candidatePairs) {
+        const startAttemptAt = Date.now();
         try {
           response = await deps.getAI().models.generateContent({
             model: pair.providerModel,
@@ -816,9 +900,22 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
             config: buildV1ModelConfig(pair.providerModel),
           });
           executedPublicModel = pair.publicModel;
+          recordModelRuntimeOutcome(pair.providerModel, {
+            ok: true,
+            latencyMs: Date.now() - startAttemptAt,
+            statusCode: 200,
+          });
           break;
         } catch (e: any) {
           lastExecError = e;
+          const classified = classifyUpstreamError(e);
+          recordModelRuntimeOutcome(pair.providerModel, {
+            ok: false,
+            latencyMs: Date.now() - startAttemptAt,
+            statusCode: classified.status,
+            errorCategory: classified.category,
+          });
+          if (classified.failFast) break;
         }
       }
       if (!response) throw lastExecError || new Error("All same-family model candidates are unavailable");

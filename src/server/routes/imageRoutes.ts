@@ -12,6 +12,12 @@ import {
   getCloudflareFlux2Status,
   type CloudflareFlux2InputImage,
 } from "../services/cloudflareFlux2.js";
+import {
+  PollinationsImageServiceError,
+  discoverPollinationsModels,
+  generatePollinationsImage,
+  getPollinationsStatus,
+} from "../services/pollinationsImage.js";
 
 let providerStatusCache: any = null;
 let providerStatusCacheTime = 0;
@@ -140,6 +146,66 @@ export function createImageRoutes(): Router {
             success: false,
             error: cf2Err?.message || "Cloudflare FLUX.2 Klein 4B image generation failed.",
             code: "CLOUDFLARE_API_ERROR",
+            noFallback: true,
+          });
+        }
+      }
+
+      const isPollinationsSanaReq =
+        requestedProvider === "pollinations-sana" || requestedProvider === "sana";
+
+      if (isPollinationsSanaReq) {
+        const promptStr = typeof prompt === "string" ? prompt.trim() : "";
+        if (
+          /\baditya\s+kushwaha\b/i.test(promptStr) ||
+          /\b(?:adi\s*ai|astra|your)\s+(?:developer|creator|founder|maker)\b/i.test(promptStr) ||
+          /\b(?:developer|creator|founder)(?:'s|s)?\s+(?:image|photo|picture|portrait|face|avatar|selfie)\b/i.test(promptStr)
+        ) {
+          return res.status(403).json({
+            success: false,
+            error: "I don't have access to my developer's image, and I can't create or show an image of my developer.",
+            noFallback: true,
+          });
+        }
+
+        const userPollKey =
+          typeof req.headers["x-pollinations-api-key"] === "string"
+            ? req.headers["x-pollinations-api-key"]
+            : undefined;
+
+        try {
+          const pollResult = await generatePollinationsImage({
+            prompt,
+            model: typeof req.body?.model === "string" ? req.body.model : "sana",
+            aspectRatio: typeof aspectRatio === "string" ? aspectRatio : undefined,
+            width: typeof reqWidth === "number" ? reqWidth : undefined,
+            height: typeof reqHeight === "number" ? reqHeight : undefined,
+            resolution: typeof req.body?.resolution === "string" ? req.body.resolution : undefined,
+            seed: typeof req.body?.seed === "number" ? req.body.seed : undefined,
+            userApiKey: userPollKey,
+            isEditing: Boolean(req.body?.isEditing || (useLastUploadedImage !== false && lastUploadedImgBase64)),
+            hasReferenceImage: Boolean(req.body?.hasReferenceImage || req.body?.sourceImageUrl || (useLastUploadedImage !== false && lastUploadedImgBase64)),
+            allowPaidModel: Boolean(req.body?.allowPaidModel),
+          });
+          return res.json(pollResult);
+        } catch (pollErr: any) {
+          if (pollErr instanceof PollinationsImageServiceError) {
+            if (pollErr.retryAfterSeconds && pollErr.retryAfterSeconds > 0) {
+              res.setHeader("Retry-After", String(pollErr.retryAfterSeconds));
+            }
+            return res.status(pollErr.statusCode).json({
+              success: false,
+              error: pollErr.message,
+              code: pollErr.code,
+              noFallback: true,
+              ...(pollErr.retryAfterSeconds ? { retryAfterSeconds: pollErr.retryAfterSeconds } : {}),
+              ...(pollErr.fixUrl ? { fixUrl: pollErr.fixUrl } : {}),
+            });
+          }
+          return res.status(502).json({
+            success: false,
+            error: pollErr?.message || "Pollinations AI image generation failed.",
+            code: "UPSTREAM_ERROR",
             noFallback: true,
           });
         }
@@ -842,14 +908,120 @@ CRITICAL REQUIREMENTS:
     }
   });
 
+  router.get("/api/image/pollinations/status", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const userPollKey =
+      typeof req.headers["x-pollinations-api-key"] === "string"
+        ? req.headers["x-pollinations-api-key"]
+        : undefined;
+    return res.json(getPollinationsStatus(userPollKey));
+  });
+
+  router.get("/api/image/pollinations/models", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
+    const userPollKey =
+      typeof req.headers["x-pollinations-api-key"] === "string"
+        ? req.headers["x-pollinations-api-key"]
+        : undefined;
+    try {
+      const catalog = await discoverPollinationsModels({ forceRefresh, userApiKey: userPollKey });
+      return res.json(catalog);
+    } catch (err: any) {
+      return res.status(502).json({
+        success: false,
+        error: err?.message || "Could not load Pollinations model catalogue.",
+      });
+    }
+  });
+
+  router.post("/api/image/pollinations/generate", optionalApiKey, async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const {
+      prompt,
+      model,
+      aspectRatio,
+      width,
+      height,
+      resolution,
+      seed,
+      isEditing,
+      hasReferenceImage,
+      useLastUploadedImage,
+      lastUploadedImgBase64,
+      sourceImageUrl,
+      allowPaidModel,
+    } = req.body || {};
+
+    const promptStr = typeof prompt === "string" ? prompt.trim() : "";
+    if (
+      promptStr &&
+      (
+        /\baditya\s+kushwaha\b/i.test(promptStr) ||
+        /\b(?:adi\s*ai|astra|your)\s+(?:developer|creator|founder|maker)\b/i.test(promptStr) ||
+        /\b(?:developer|creator|founder)(?:'s|s)?\s+(?:image|photo|picture|portrait|face|avatar|selfie)\b/i.test(promptStr)
+      )
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: "I don't have access to my developer's image, and I can't create or show an image of my developer.",
+        noFallback: true,
+      });
+    }
+
+    const userPollKey =
+      typeof req.headers["x-pollinations-api-key"] === "string"
+        ? req.headers["x-pollinations-api-key"]
+        : undefined;
+
+    try {
+      const result = await generatePollinationsImage({
+        prompt,
+        model: typeof model === "string" ? model : "sana",
+        aspectRatio: typeof aspectRatio === "string" ? aspectRatio : undefined,
+        width: typeof width === "number" ? width : undefined,
+        height: typeof height === "number" ? height : undefined,
+        resolution: typeof resolution === "string" ? resolution : undefined,
+        seed: typeof seed === "number" ? seed : undefined,
+        userApiKey: userPollKey,
+        isEditing: Boolean(isEditing || (useLastUploadedImage !== false && lastUploadedImgBase64)),
+        hasReferenceImage: Boolean(hasReferenceImage || sourceImageUrl || (useLastUploadedImage !== false && lastUploadedImgBase64)),
+        allowPaidModel: Boolean(allowPaidModel),
+      });
+      return res.json(result);
+    } catch (err: any) {
+      if (err instanceof PollinationsImageServiceError) {
+        if (err.retryAfterSeconds && err.retryAfterSeconds > 0) {
+          res.setHeader("Retry-After", String(err.retryAfterSeconds));
+        }
+        return res.status(err.statusCode).json({
+          success: false,
+          error: err.message,
+          code: err.code,
+          noFallback: true,
+          ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
+          ...(err.fixUrl ? { fixUrl: err.fixUrl } : {}),
+        });
+      }
+      return res.status(502).json({
+        success: false,
+        error: err?.message || "Pollinations AI image generation failed.",
+        code: "UPSTREAM_ERROR",
+        noFallback: true,
+      });
+    }
+  });
+
   router.get("/api/image/providers/status", async (_req, res) => {
     const cfStatus = getCloudflareFluxStatus();
     const cf2Status = getCloudflareFlux2Status();
+    const pollSanaStatus = getPollinationsStatus();
     if (providerStatusCache && Date.now() - providerStatusCacheTime < 30000) {
       return res.json({
         ...providerStatusCache,
         "cloudflare-flux": cfStatus.statusText,
         "cloudflare-flux-2-klein-4b": cf2Status.statusText,
+        "pollinations-sana": pollSanaStatus.statusText,
       });
     }
 
@@ -863,6 +1035,7 @@ CRITICAL REQUIREMENTS:
       "cloudflare-flux-2-klein-4b": cf2Status.statusText,
       adi_imagen_1: "✅ Working (Adi Imagen 1)",
       pollinations: "✅ Working (Free Flux)",
+      "pollinations-sana": pollSanaStatus.statusText,
     };
 
     providerStatusCache = status;
