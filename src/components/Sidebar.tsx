@@ -21,6 +21,8 @@ import {
   Image as ImageIcon,
   Bot,
   Box,
+  Archive,
+  ArchiveRestore,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { ChatSession, SavedAnswer, AdiPersona } from "../types";
@@ -42,6 +44,8 @@ interface SidebarProps {
   onDeleteSession: (id: string) => void;
   onRenameSession?: (id: string, newTitle: string) => void;
   onTogglePinSession?: (id: string) => void;
+  onArchiveSession?: (id: string) => void;
+  onUnarchiveSession?: (id: string) => void;
   onOpenSettings: () => void;
   onOpenApiKey?: () => void;
   currentTheme?: "dark" | "light" | "system";
@@ -65,6 +69,74 @@ interface SidebarProps {
   onOpenImageStudio?: () => void;
 }
 
+const ANON_USER_TAG_KEY = "adi_anon_user_tag";
+
+function getOrCreateAnonTag(): string {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const existing = window.localStorage.getItem(ANON_USER_TAG_KEY);
+      if (existing && /^[a-z0-9]{6}$/i.test(existing)) {
+        return existing;
+      }
+      let generated = "";
+      if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+        const bytes = new Uint8Array(6);
+        crypto.getRandomValues(bytes);
+        const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+        for (let i = 0; i < 6; i++) {
+          generated += alphabet[bytes[i] % alphabet.length];
+        }
+      } else {
+        generated = Math.random().toString(36).slice(2, 8).padEnd(6, "0");
+      }
+      window.localStorage.setItem(ANON_USER_TAG_KEY, generated);
+      return generated;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "1a5hj6";
+}
+
+function getGuestOrUserDisplayName(user: any, anonTag: string): string {
+  const displayName = typeof user?.displayName === "string" ? user.displayName.trim() : "";
+  if (displayName) return displayName;
+  if (user?.uid) {
+    const shortUid = String(user.uid).replace(/[^a-z0-9]/gi, "").slice(0, 6) || anonTag;
+    return `Adi AI user ${shortUid}...`;
+  }
+  return `Adi AI user ${anonTag}...`;
+}
+
+function computeSessionDisplayTitle(session: ChatSession): string {
+  if (
+    session.title &&
+    session.title !== "New Chat" &&
+    session.title !== "New Conversation" &&
+    session.title !== "Untitled Chat"
+  ) {
+    return session.title;
+  }
+  const firstUserMsg = (session.messages || []).find(
+    (m) =>
+      m.role === "user" &&
+      ((m.content && m.content.trim()) ||
+        (m.attachments && m.attachments.length > 0))
+  );
+  if (firstUserMsg && firstUserMsg.content && firstUserMsg.content.trim()) {
+    const text = firstUserMsg.content.trim();
+    return text.length > 28 ? text.slice(0, 28) + "..." : text;
+  }
+  if (
+    firstUserMsg &&
+    firstUserMsg.attachments &&
+    firstUserMsg.attachments.length > 0
+  ) {
+    return "Media Conversation";
+  }
+  return "Conversation";
+}
+
 function Sidebar({
   isOpen,
   isLargeScreen,
@@ -78,6 +150,8 @@ function Sidebar({
   onDeleteSession,
   onRenameSession,
   onTogglePinSession,
+  onArchiveSession,
+  onUnarchiveSession,
   onOpenSettings,
   onEnterCodex,
   isDarkMode = false,
@@ -117,10 +191,12 @@ function Sidebar({
   const [isSearching, setIsSearching] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Long press / Action popup state
+  // Long press / Action popup & Archive modal state
   const [actionSession, setActionSession] = useState<ChatSession | null>(null);
   const [renamingSession, setRenamingSession] = useState<ChatSession | null>(null);
   const [renameInput, setRenameInput] = useState("");
+  const [showArchivedModal, setShowArchivedModal] = useState(false);
+  const [isDrawerMoving, setIsDrawerMoving] = useState(false);
   const longPressTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isLongPressTriggeredRef = useRef(false);
 
@@ -166,13 +242,20 @@ function Sidebar({
     setRenameInput("");
   };
 
-  // Filter & sort visible sessions with high-performance light scan
+  // Stable anonymous tag for signed-out display name
+  const anonTag = useMemo(() => getOrCreateAnonTag(), []);
+  const accountDisplayName = useMemo(
+    () => getGuestOrUserDisplayName(user, anonTag),
+    [user, anonTag]
+  );
+
+  // Filter & sort visible sessions with high-performance light scan and precomputed titles
   const visibleSessions = useMemo(() => {
     if (!sessions || sessions.length === 0) return [];
 
     const q = searchQuery.toLowerCase().trim();
     const list = sessions.filter(
-      (s) => s && !s.isTemporary && s.messages && s.messages.length > 0
+      (s) => s && !s.isTemporary && !s.isArchived && s.messages && s.messages.length > 0
     );
 
     const filtered = q
@@ -192,52 +275,45 @@ function Sidebar({
       return timeB - timeA;
     });
 
-    // Limit to top 50 recent items for instant render performance
-    return sorted.slice(0, 50);
+    // Limit to top 50 recent items and precompute titles once per sessions/search change
+    return sorted.slice(0, 50).map((session) => ({
+      session,
+      title: computeSessionDisplayTitle(session),
+    }));
   }, [sessions, searchQuery]);
 
-  const getSessionDisplayTitle = (session: ChatSession) => {
-    if (
-      session.title &&
-      session.title !== "New Chat" &&
-      session.title !== "New Conversation" &&
-      session.title !== "Untitled Chat"
-    ) {
-      return session.title;
-    }
-    const firstUserMsg = (session.messages || []).find(
-      (m) =>
-        m.role === "user" &&
-        ((m.content && m.content.trim()) ||
-          (m.attachments && m.attachments.length > 0))
-    );
-    if (firstUserMsg && firstUserMsg.content && firstUserMsg.content.trim()) {
-      const text = firstUserMsg.content.trim();
-      return text.length > 28 ? text.slice(0, 28) + "..." : text;
-    }
-    if (
-      firstUserMsg &&
-      firstUserMsg.attachments &&
-      firstUserMsg.attachments.length > 0
-    ) {
-      return "Media Conversation";
-    }
-    return "Conversation";
-  };
+  // Archived sessions for ChatGPT-style Archive manager
+  const archivedSessions = useMemo(() => {
+    if (!sessions || sessions.length === 0) return [];
+    return sessions
+      .filter((s) => s && !s.isTemporary && Boolean(s.isArchived))
+      .sort((a, b) => {
+        const timeA = typeof a.updatedAt === "number" ? a.updatedAt : (a.updatedAt ? new Date(a.updatedAt).getTime() : 0);
+        const timeB = typeof b.updatedAt === "number" ? b.updatedAt : (b.updatedAt ? new Date(b.updatedAt).getTime() : 0);
+        return timeB - timeA;
+      })
+      .map((session) => ({
+        session,
+        title: computeSessionDisplayTitle(session),
+      }));
+  }, [sessions]);
+
+  const getSessionDisplayTitle = computeSessionDisplayTitle;
 
   // Close on Escape
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen && !showArchivedModal) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (actionSession) setActionSession(null);
         else if (renamingSession) setRenamingSession(null);
+        else if (showArchivedModal) setShowArchivedModal(false);
         else onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose, actionSession, renamingSession]);
+  }, [isOpen, onClose, actionSession, renamingSession, showArchivedModal]);
 
   return (
     <>
@@ -248,8 +324,9 @@ function Sidebar({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             onClick={onClose}
+            style={{ willChange: "opacity" }}
             className="fixed inset-0 bg-black/55 z-40 lg:hidden"
           >
             {/* Close 'X' button visible on the dark backdrop area at top right like in screenshot */}
@@ -284,15 +361,20 @@ function Sidebar({
         }}
         transition={{
           type: dragOffset !== undefined ? false : "tween",
-          ease: [0.16, 1, 0.3, 1],
-          duration: 0.22,
+          ease: [0.22, 1, 0.36, 1],
+          duration: 0.24,
         }}
+        onAnimationStart={() => setIsDrawerMoving(true)}
+        onAnimationComplete={() => setIsDrawerMoving(false)}
         transformTemplate={(_latest, generated) =>
-          generated === "translateX(0px)" || generated === "translateX(0px) translateZ(0)" || generated === "none"
+          isOpen && !isDrawerMoving && dragOffset === undefined
             ? "none"
             : generated
         }
-        className="fixed inset-y-0 left-0 z-50 flex flex-col justify-between w-[82vw] sm:w-[360px] max-w-[385px] bg-[#fbfbfe] dark:bg-[#12141a] rounded-r-[32px] sm:rounded-r-[36px] shadow-[0_10px_40px_rgba(0,0,0,0.35)] border-r border-gray-200/60 dark:border-gray-800/80 overflow-hidden select-none"
+        style={{
+          willChange: isDrawerMoving || dragOffset !== undefined ? "transform" : "auto",
+        }}
+        className="fixed inset-y-0 left-0 z-50 flex flex-col justify-between w-[82vw] sm:w-[360px] max-w-[385px] bg-[#fbfbfe] dark:bg-[#12141a] rounded-r-[32px] sm:rounded-r-[36px] shadow-[0_10px_40px_rgba(0,0,0,0.35)] border-r border-gray-200/60 dark:border-gray-800/80 overflow-hidden select-none antialiased"
       >
         {/* Top Header with fluid pastel rainbow watercolor background */}
         <div
@@ -307,7 +389,7 @@ function Sidebar({
 
           <div className="relative z-10 flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-12 h-12 flex items-center justify-center shrink-0 drop-shadow-md">
+              <div className="w-12 h-12 flex items-center justify-center shrink-0">
                 <AdiLogo state="full" className="w-full h-full object-contain" />
               </div>
               <div className="flex flex-col">
@@ -642,9 +724,8 @@ function Sidebar({
                 {searchQuery ? "No matching chats found" : "No recent chats yet"}
               </div>
             ) : (
-              visibleSessions.map((session) => {
+              visibleSessions.map(({ session, title }) => {
                 const isActive = activeSessionId === session.id;
-                const title = getSessionDisplayTitle(session);
 
                 return (
                   <div
@@ -660,6 +741,7 @@ function Sidebar({
                     onMouseDown={() => handleStartPress(session)}
                     onMouseUp={handleEndPress}
                     onMouseLeave={handleEndPress}
+                    style={{ contentVisibility: "auto", containIntrinsicSize: "40px" }}
                     className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl transition-colors cursor-pointer select-none group ${
                       isActive
                         ? "bg-blue-500/10 text-blue-600 dark:text-blue-400 font-semibold"
@@ -682,6 +764,25 @@ function Sidebar({
               })
             )}
           </div>
+
+          {/* Archived Chats row (visible when user has archived conversations) */}
+          {archivedSessions.length > 0 && (
+            <div className="pt-2 px-1">
+              <button
+                type="button"
+                onClick={() => setShowArchivedModal(true)}
+                className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-gray-600 dark:text-gray-300 hover:bg-gray-200/50 dark:hover:bg-gray-800/60 transition-colors cursor-pointer group"
+              >
+                <Archive className="w-4 h-4 text-gray-500 dark:text-gray-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 shrink-0" />
+                <span className="text-[14px] font-medium flex-1 text-left">
+                  Archived Chats
+                </span>
+                <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-gray-200/80 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
+                  {archivedSessions.length}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Bottom Area: Adi Codex option + User profile with settings icon */}
@@ -748,7 +849,7 @@ function Sidebar({
                 </div>
                 <div className="flex flex-col min-w-0">
                   <span className="text-[15px] font-bold text-gray-900 dark:text-gray-100 truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                    {user?.displayName || "Aditya Kushwaha"}
+                    {accountDisplayName}
                   </span>
                 </div>
               </div>
@@ -845,6 +946,33 @@ function Sidebar({
                   </button>
                 )}
 
+                {/* Archive / Unarchive */}
+                {actionSession.isArchived
+                  ? onUnarchiveSession && (
+                      <button
+                        onClick={() => {
+                          onUnarchiveSession(actionSession.id);
+                          setActionSession(null);
+                        }}
+                        className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700/60 text-sm font-semibold text-gray-700 dark:text-gray-200 transition-colors text-left"
+                      >
+                        <ArchiveRestore className="w-4 h-4 text-indigo-500 shrink-0" />
+                        <span>Unarchive</span>
+                      </button>
+                    )
+                  : onArchiveSession && (
+                      <button
+                        onClick={() => {
+                          onArchiveSession(actionSession.id);
+                          setActionSession(null);
+                        }}
+                        className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700/60 text-sm font-semibold text-gray-700 dark:text-gray-200 transition-colors text-left"
+                      >
+                        <Archive className="w-4 h-4 text-indigo-500 shrink-0" />
+                        <span>Archive</span>
+                      </button>
+                    )}
+
                 <div className="h-px bg-gray-100 dark:bg-gray-700 my-1" />
 
                 {/* Delete */}
@@ -906,6 +1034,96 @@ function Sidebar({
                   </button>
                 </div>
               </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+      {/* Archived Chats Modal (ChatGPT-style manager) */}
+      <AnimatePresence>
+        {showArchivedModal && (
+          <div
+            className="fixed inset-0 z-[115] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setShowArchivedModal(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white dark:bg-[#161922] rounded-3xl p-5 max-w-md w-full max-h-[80vh] flex flex-col shadow-2xl border border-gray-200/80 dark:border-gray-700/80"
+            >
+              <div className="flex items-center justify-between pb-3 mb-3 border-b border-gray-100 dark:border-gray-800">
+                <div className="flex items-center gap-2.5">
+                  <Archive className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                  <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                    Archived Chats
+                  </h3>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
+                    {archivedSessions.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedModal(false)}
+                  className="p-1.5 rounded-xl text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                  aria-label="Close archived chats"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto chat-scroll space-y-1.5 pr-1">
+                {archivedSessions.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-gray-500 dark:text-gray-400">
+                    No archived conversations
+                  </div>
+                ) : (
+                  archivedSessions.map(({ session, title }) => (
+                    <div
+                      key={session.id}
+                      className="flex items-center gap-2 px-3 py-2.5 rounded-2xl border border-gray-100 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-900/50 hover:bg-gray-100/90 dark:hover:bg-gray-800/70 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectSession(session.id);
+                          setShowArchivedModal(false);
+                          if (!isLargeScreen) onClose();
+                        }}
+                        className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+                      >
+                        <MessageSquare className="w-4 h-4 text-gray-500 dark:text-gray-400 shrink-0" />
+                        <span className="text-sm font-medium text-gray-800 dark:text-gray-100 truncate">
+                          {title}
+                        </span>
+                      </button>
+
+                      {onUnarchiveSession && (
+                        <button
+                          type="button"
+                          onClick={() => onUnarchiveSession(session.id)}
+                          title="Unarchive conversation"
+                          aria-label="Unarchive conversation"
+                          className="p-2 rounded-xl text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition-colors cursor-pointer shrink-0"
+                        >
+                          <ArchiveRestore className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSession(session.id)}
+                        title="Delete conversation"
+                        aria-label="Delete conversation"
+                        className="p-2 rounded-xl text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
             </motion.div>
           </div>
         )}

@@ -65,7 +65,7 @@ import { ArtifactCard } from "./ArtifactCard";
 import { CanvasAppCard } from "./CanvasAppCard";
 import { CanvasFullScreenModal } from "./CanvasFullScreenModal";
 import { fileEventEmitter, createTextFile } from "../services/fileEngine";
-import { AdiLogo } from "./AdiLogo";
+import { AstraInfinitySwirl, type AstraInfinitySwirlState } from "./AstraInfinitySwirl";
 import { ToolExecutionTimeline } from "./ToolExecutionTimeline";
 
 interface MessageBubbleProps {
@@ -1504,8 +1504,26 @@ const MessageBubble = ({
     (isTyping || isCatchingUp || ((Boolean(isLoading && isLatestMessage) || Boolean(message.isGenerating)) && !message.isError))
   );
 
-  // State 3: Completion State (AI finishes responding, only middle spark visible)
+  // State 3: Completion State (AI finishes responding, only spark logo visible)
   const isIdle = !isUser && !isAnalyzing && !isGenerating;
+  const hasSentToModel =
+    Boolean(message.content) ||
+    Boolean(
+      message.agentEvents?.some(
+        (ev) => ev.type === "MODEL_CALL" || ev.source === "tool"
+      )
+    );
+  const swirlState: AstraInfinitySwirlState = message.isError
+    ? "error"
+    : isIdle
+    ? "completed"
+    : isGenerating
+    ? "generating"
+    : isAnalyzing && hasSentToModel
+    ? "processing"
+    : isAnalyzing
+    ? "thinking"
+    : "completed";
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editedText, setEditedText] = useState(() => isUser ? (message.content || "").replace(/^\[(?:Canvas App Creation Request|Deep Research & Multi-Step Browsing Request|Deep Research & Reasoning Request|Music Track Generation|Video Generation Request|Web Search Active:[^\]]*|Deep Think Active:[^\]]*)\]:\s*/i, "").trim() : message.content);
@@ -2769,16 +2787,15 @@ const MessageBubble = ({
           </div>
         ) : (
           <div className="flex items-center gap-3 w-full mb-1">
-            <div className="w-8 h-8 md:w-9 md:h-9 flex-shrink-0 flex items-center justify-center relative select-none">
-              <AdiLogo
-                isAnalyzing={isAnalyzing}
-                isGenerating={isGenerating}
-                isIdle={isIdle}
-                className="w-full h-full object-contain drop-shadow-sm"
+            <div className="w-10 h-10 md:w-11 md:h-11 flex-shrink-0 flex items-center justify-center relative select-none">
+              <AstraInfinitySwirl
+                state={swirlState}
+                isDarkMode={Boolean(isDarkMode)}
+                className="w-full h-full"
               />
             </div>
 
-            {isAnalyzing && (
+            {isAnalyzing && hasSentToModel && (
               <div className="flex items-center min-w-0">
                 <TypingStatus
                   modelType={modelType}
@@ -3025,7 +3042,12 @@ const MessageBubble = ({
                 )
               ) : (
                 <div className="flex flex-col w-full min-w-0 max-w-full">
-                  {message.agentEvents && message.agentEvents.length > 0 && (
+                  {message.agentEvents &&
+                    message.agentEvents.length > 0 &&
+                    (Boolean(message.content) ||
+                      message.agentEvents.some(
+                        (ev) => ev.type === "MODEL_CALL" || ev.source === "tool"
+                      )) && (
                     <ToolExecutionTimeline
                       events={message.agentEvents}
                       isGenerating={Boolean(isLoading && isLatestMessage)}

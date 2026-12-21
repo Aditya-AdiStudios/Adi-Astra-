@@ -21,6 +21,7 @@ import type {
   PluginProvenanceSource,
   WebSource,
 } from "../../types.js";
+import { resolveAdiAstraPublicByProviderModel } from "../../config/adiAstraRegistry.js";
 import { ToolExecutionEngine } from "../aute/executionEngine.js";
 import { createUserScopedRegistry } from "../aute/index.js";
 import { hydrateUserCustomTools } from "../aute/customTools.js";
@@ -1758,14 +1759,38 @@ async function streamSynthesisText(params: {
   fallbackText: string;
   signal?: AbortSignal;
   onTextDelta?: (delta: string, fullText: string) => void;
+  onModelEvent?: (ev: {
+    id: string;
+    status: "running" | "completed" | "failed";
+    modelId: string;
+    initialModelId: string;
+    fallbackUsed: boolean;
+    startTime: number;
+    endTime?: number;
+    error?: string;
+  }) => void;
 }): Promise<string> {
-  const { ai, promptText, fallbackText, signal, onTextDelta } = params;
+  const { ai, promptText, fallbackText, signal, onTextDelta, onModelEvent } = params;
   if (!ai) {
     if (fallbackText) onTextDelta?.(fallbackText, fallbackText);
     return fallbackText;
   }
 
-  for (const model of getHealthyPlannerModels()) {
+  const models = getHealthyPlannerModels();
+  const initialModelId = models[0] || "gemini-3.1-flash-lite";
+  const callId = `model_synth_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+  const startTime = Date.now();
+  onModelEvent?.({
+    id: callId,
+    status: "running",
+    modelId: initialModelId,
+    initialModelId,
+    fallbackUsed: false,
+    startTime,
+  });
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
     if (signal?.aborted) break;
     try {
       const stream = await withTimeout(
@@ -1785,13 +1810,46 @@ async function streamSynthesisText(params: {
           onTextDelta?.(delta, fullText);
         }
       }
-      if (fullText.trim()) return fullText.trim();
+      if (fullText.trim()) {
+        onModelEvent?.({
+          id: callId,
+          status: "completed",
+          modelId: model,
+          initialModelId,
+          fallbackUsed: i > 0,
+          startTime,
+          endTime: Date.now(),
+        });
+        return fullText.trim();
+      }
     } catch (err: any) {
       markPlannerModelCooldown(model, err?.message || String(err));
+      if (i === models.length - 1) {
+        onModelEvent?.({
+          id: callId,
+          status: "failed",
+          modelId: model,
+          initialModelId,
+          fallbackUsed: i > 0,
+          startTime,
+          endTime: Date.now(),
+          error: err?.message || String(err),
+        });
+      }
       continue;
     }
   }
 
+  onModelEvent?.({
+    id: callId,
+    status: "failed",
+    modelId: initialModelId,
+    initialModelId,
+    fallbackUsed: models.length > 1,
+    startTime,
+    endTime: Date.now(),
+    error: "Model returned no text",
+  });
   if (fallbackText) onTextDelta?.(fallbackText, fallbackText);
   return fallbackText;
 }
@@ -1895,7 +1953,34 @@ export async function runAmaiOrchestration(params: {
         ]);
       }
 
+      const attStart = Date.now();
+      const rawAtts = Array.isArray(params.request.attachments) ? params.request.attachments : [];
       const ingestedAttachments = await ingestRunAttachments(userId, isAuthenticated, params.request.attachments);
+      if (rawAtts.length > 0) {
+        const attEnd = Date.now();
+        for (let i = 0; i < ingestedAttachments.length; i++) {
+          const att = ingestedAttachments[i];
+          const isImg = String(att.type || "").startsWith("image/");
+          const isDoc = /pdf|word|text|csv|json/i.test(String(att.type || att.name || ""));
+          emitCard({
+            id: `att_${runId}_${i}`,
+            type: "ATTACHMENT_PROCESSING",
+            cardType: "file_reading",
+            source: "system",
+            agentName: "Attachment Pipeline",
+            title: isImg ? "Analysed image" : isDoc ? "Read document" : "Processed attachment",
+            handlerExecuted: Boolean(att.fileId || att.dataUrl),
+            hasResult: Boolean(att.fileId || att.dataUrl),
+            argsSummary: { fileName: att.name, mimeType: att.type },
+            resultSummary: att.fileId ? "Stored in workspace" : "Sent to model",
+            status: "completed",
+            timestamp: attEnd,
+            startTime: attStart,
+            endTime: attEnd,
+            durationMs: Math.max(1, attEnd - attStart),
+          });
+        }
+      }
       const request: AmaiRunRequest = {
         ...params.request,
         attachments: ingestedAttachments,
@@ -1914,6 +1999,7 @@ export async function runAmaiOrchestration(params: {
         .map((t) => `- ${t.name} [${t.sourceType}:${t.availability.status}]: ${t.description.slice(0, 90)}`)
         .join("\n");
 
+      const memStart = Date.now();
       const memContext = buildRelevantMemoryContext(userId, request.prompt, {
         memoriesEnabled: request.memoriesEnabled,
         isTemporaryChat: request.isTemporaryChat,
@@ -1921,6 +2007,89 @@ export async function runAmaiOrchestration(params: {
         projectId: request.projectId,
         limit: 6,
       });
+      const isFirstTurnInChat =
+        !Array.isArray(request.history) ||
+        request.history.filter((m) => m.role === "user").length === 0;
+      if (memContext.enabled && isFirstTurnInChat && !request.isUnpersonalized) {
+        const memEnd = Date.now();
+        const memCount = Array.isArray(memContext.memories) ? memContext.memories.length : 0;
+        const memLabel = memCount > 0 ? "Recalled memories" : "Checked memories";
+        emitCard({
+          id: `mem_${runId}`,
+          type: "MEMORY_RETRIEVAL",
+          cardType: "tool_execution",
+          source: "system",
+          agentName: "Memory Engine",
+          title: memLabel,
+          handlerExecuted: true,
+          hasResult: true,
+          resultSummary: memLabel,
+          status: "completed",
+          timestamp: memEnd,
+          startTime: memStart,
+          endTime: memEnd,
+          durationMs: Math.max(1, memEnd - memStart),
+        });
+      }
+
+      const emitSynthModelEvent = (ev: {
+        id: string;
+        status: "running" | "completed" | "failed";
+        modelId: string;
+        initialModelId: string;
+        fallbackUsed: boolean;
+        startTime: number;
+        endTime?: number;
+        error?: string;
+      }) => {
+        const usedAstra = resolveAdiAstraPublicByProviderModel(ev.modelId);
+        const initAstra = resolveAdiAstraPublicByProviderModel(ev.initialModelId);
+        const displayName = usedAstra?.displayName || "Adi Astra";
+        const publicId = usedAstra?.publicId || "adi-astra-flux";
+        const initPublicId = initAstra?.publicId || publicId;
+        emitCard({
+          id: ev.id,
+          type: "MODEL_CALL",
+          cardType: ev.status === "failed" ? "error" : "tool_execution",
+          source: "system",
+          agentName: "Model Router",
+          title: displayName,
+          handlerExecuted: ev.status !== "running",
+          hasResult: ev.status !== "running",
+          argsSummary: {
+            modelId: publicId,
+            modelPublicId: publicId,
+            displayName,
+            initialModelId: initPublicId,
+            engine: "adi_ai",
+            fallbackUsed: ev.fallbackUsed,
+            thinkingMode: request.mode === "agent" ? "deep" : "auto",
+            isDeepThinking: request.mode === "agent",
+          },
+          details: {
+            modelId: publicId,
+            modelPublicId: publicId,
+            displayName,
+            initialModelId: initPublicId,
+            engine: "adi_ai",
+            fallbackUsed: ev.fallbackUsed,
+            thinkingMode: request.mode === "agent" ? "deep" : "auto",
+            isDeepThinking: request.mode === "agent",
+          },
+          resultSummary:
+            ev.status === "completed"
+              ? ev.fallbackUsed
+                ? `${displayName} (fallback)`
+                : displayName
+              : ev.error,
+          status: ev.status,
+          timestamp: ev.endTime || ev.startTime,
+          startTime: ev.startTime,
+          endTime: ev.endTime,
+          durationMs: ev.endTime ? Math.max(1, ev.endTime - ev.startTime) : undefined,
+          error: ev.error,
+        });
+      };
 
       await persistProgress("running");
 
@@ -1976,6 +2145,7 @@ export async function runAmaiOrchestration(params: {
           promptText: directPrompt,
           fallbackText: "I am ready to help. Please clarify or provide details for your request.",
           signal: effectiveSignal,
+          onModelEvent: emitSynthModelEvent,
           onTextDelta: (delta, full) => {
             streamedText = full;
             params.onTextDelta?.(delta, full);
@@ -2216,6 +2386,7 @@ ${allPendingConfirmations.length > 0 ? `\nPending Confirmations: ${JSON.stringif
         promptText: synthPrompt,
         fallbackText: deterministicFallback,
         signal: effectiveSignal,
+        onModelEvent: emitSynthModelEvent,
         onTextDelta: (delta, full) => {
           streamedText = full;
           params.onTextDelta?.(delta, full);

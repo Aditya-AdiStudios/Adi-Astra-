@@ -813,6 +813,8 @@ export default function App() {
   const [renameModalSession, setRenameModalSession] = useState<ChatSession | null>(null);
   const [renameModalInput, setRenameModalInput] = useState("");
   const [isTemporaryChat, setIsTemporaryChat] = useState(false);
+  const isTemporaryChatRef = useRef(false);
+  isTemporaryChatRef.current = isTemporaryChat;
   const [tempChatMode, setTempChatMode] = useState<'personalized' | 'unpersonalized'>('unpersonalized');
   const [isTempChatSettingsOpen, setIsTempChatSettingsOpen] = useState(false);
 
@@ -912,14 +914,16 @@ export default function App() {
 
   useEffect(() => {
     if (activeSession) {
-      if (activeSession.isTemporary !== undefined) {
-        setIsTemporaryChat(!!activeSession.isTemporary);
+      if (activeSession.isTemporary !== undefined && activeSession.messages && activeSession.messages.length > 0) {
+        const nextTemp = !!activeSession.isTemporary;
+        isTemporaryChatRef.current = nextTemp;
+        setIsTemporaryChat(nextTemp);
       }
       if (activeSession.tempChatMode) {
         setTempChatMode(activeSession.tempChatMode);
       }
     }
-  }, [activeSession?.id, activeSession?.isTemporary, activeSession?.tempChatMode]);
+  }, [activeSession?.id, activeSession?.isTemporary, activeSession?.tempChatMode, activeSession?.messages?.length]);
 
   useEffect(() => {
     const saved = localStorage.getItem("adi_settings");
@@ -1371,6 +1375,7 @@ export default function App() {
 
   const handleNewChat = useCallback(() => {
     window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 1440, duration: 4 } }));
+    isTemporaryChatRef.current = false;
     setIsTemporaryChat(false);
     const newId = crypto.randomUUID();
     activeSessionIdRef.current = newId;
@@ -1393,6 +1398,7 @@ export default function App() {
 
   const handleStartTemporaryChat = useCallback(() => {
     window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 1440, duration: 4 } }));
+    isTemporaryChatRef.current = true;
     setIsTemporaryChat(true);
     const newId = crypto.randomUUID();
     activeSessionIdRef.current = newId;
@@ -1416,18 +1422,61 @@ export default function App() {
 
   const toggleTemporaryChat = useCallback(() => {
     window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
-    setIsTemporaryChat((prev) => {
-      const nextVal = !prev;
-      setSessions((curr) =>
-        curr.map((s) =>
-          s.id === (activeSessionIdRef.current || activeSessionId)
-            ? { ...s, isTemporary: nextVal, tempChatMode: tempChatMode }
-            : s
-        )
+    const nextVal = !isTemporaryChatRef.current;
+    isTemporaryChatRef.current = nextVal;
+    setIsTemporaryChat(nextVal);
+
+    const existingId = activeSessionIdRef.current || activeSessionId;
+    const existingSession = existingId ? sessionsRef.current.find((s) => s.id === existingId) : undefined;
+    const hasExistingMessages = Boolean(existingSession && existingSession.messages && existingSession.messages.length > 0);
+
+    if (!existingId || !existingSession || hasExistingMessages) {
+      const newId = crypto.randomUUID();
+      activeSessionIdRef.current = newId;
+      initialFreshSessionId.current = newId;
+      setActiveSessionId(newId);
+      setSessions((curr) => {
+        const started = curr.filter(isSessionStarted);
+        const fresh: ChatSession = {
+          id: newId,
+          title: nextVal ? "Temporary Chat" : "New Chat",
+          messages: [],
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          isTemporary: nextVal,
+          tempChatMode: tempChatMode,
+        };
+        return [fresh, ...started];
+      });
+      return;
+    }
+
+    setSessions((curr) => {
+      const idx = curr.findIndex((s) => s.id === existingId);
+      if (idx === -1) {
+        const fresh: ChatSession = {
+          id: existingId,
+          title: nextVal ? "Temporary Chat" : "New Chat",
+          messages: [],
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          isTemporary: nextVal,
+          tempChatMode: tempChatMode,
+        };
+        return [fresh, ...curr];
+      }
+      return curr.map((s) =>
+        s.id === existingId
+          ? {
+              ...s,
+              isTemporary: nextVal,
+              title: nextVal ? "Temporary Chat" : "New Chat",
+              tempChatMode: tempChatMode,
+            }
+          : s
       );
-      return nextVal;
     });
-  }, [activeSessionId, tempChatMode]);
+  }, [activeSessionId, setActiveSessionId, tempChatMode]);
 
   const upsertLiveMessage = useCallback((msg: Message, options?: { finalize?: boolean }) => {
     const targetId = activeSessionIdRef.current || activeSessionId || initialFreshSessionId.current;
@@ -1470,13 +1519,17 @@ export default function App() {
           messages: [msg],
           createdAt: new Date(),
           updatedAt: new Date(),
-          isTemporary: isTemporaryChat,
+          isTemporary: isTemporaryChatRef.current || isTemporaryChat,
           tempChatMode,
         };
         return [freshSession, ...prev];
       }
 
       const existing = prev[idx];
+      const existingIsEmpty = !existing.messages || existing.messages.length === 0;
+      const isTemp = existingIsEmpty
+        ? Boolean(isTemporaryChatRef.current || isTemporaryChat || existing.isTemporary)
+        : Boolean(existing.isTemporary);
       const msgIdx = existing.messages.findIndex((m) => m.id === msg.id);
       const nextMessages =
         msgIdx >= 0
@@ -1489,7 +1542,9 @@ export default function App() {
         existing.title === "New Conversation" ||
         existing.title === "Temporary Chat";
       let nextTitle = existing.title;
-      if (isUntitled && msg.role === "user" && msg.content.trim()) {
+      if (isTemp) {
+        nextTitle = isUntitled ? "Temporary Chat" : existing.title;
+      } else if (isUntitled && msg.role === "user" && msg.content.trim()) {
         const clean = msg.content.trim().replace(/\s+/g, " ");
         nextTitle = clean.slice(0, 30) + (clean.length > 30 ? "..." : "");
       }
@@ -1499,8 +1554,8 @@ export default function App() {
         messages: nextMessages,
         title: nextTitle,
         updatedAt: new Date(),
-        isTemporary: existing.isTemporary !== undefined ? existing.isTemporary : isTemporaryChat,
-        tempChatMode: existing.tempChatMode !== undefined ? existing.tempChatMode : tempChatMode,
+        isTemporary: isTemp,
+        tempChatMode: existingIsEmpty ? tempChatMode : (existing.tempChatMode !== undefined ? existing.tempChatMode : tempChatMode),
       };
 
       const next = [...prev];
@@ -1513,7 +1568,13 @@ export default function App() {
       return next;
     });
 
-    if (titleCandidateMessages && titleCandidateMessages.length > 0 && !existingBefore?.isTemporary && !isTemporaryChat) {
+    if (
+      titleCandidateMessages &&
+      titleCandidateMessages.length > 0 &&
+      !existingBefore?.isTemporary &&
+      !isTemporaryChatRef.current &&
+      !isTemporaryChat
+    ) {
       import("./services/gemini")
         .then(({ generateSmartChatTitle }) => generateSmartChatTitle(titleCandidateMessages!))
         .then((res) => {
@@ -1563,7 +1624,25 @@ export default function App() {
     }
 
     const isFirstMessage = !targetSession || targetSession.messages.length === 0;
-    const needsTitleUpdate = isFirstMessage || (targetSession && (targetSession.title === "New Conversation" || targetSession.title === "New Chat"));
+    const effectiveIsTemp = Boolean(
+      isTemporaryChatRef.current ||
+      isTemporaryChat ||
+      targetSession?.isTemporary
+    );
+    const needsTitleUpdate =
+      !effectiveIsTemp &&
+      (isFirstMessage || (targetSession && (targetSession.title === "New Conversation" || targetSession.title === "New Chat")));
+
+    // If the user toggled Temporary Chat while viewing a session that somehow already has messages,
+    // route the message into a fresh temporary session rather than leaking it into a normal conversation.
+    if (isTemporaryChatRef.current && targetSession && !targetSession.isTemporary && targetSession.messages.length > 0) {
+      const freshTempId = crypto.randomUUID();
+      currentSessionId = freshTempId;
+      targetSession = undefined;
+      activeSessionIdRef.current = freshTempId;
+      initialFreshSessionId.current = freshTempId;
+      setActiveSessionId(freshTempId);
+    }
 
     // Atomically insert the user message and anchor the thread to currentSessionId
     setSessions((prev) => {
@@ -1571,26 +1650,33 @@ export default function App() {
       if (sessionIndex === -1) {
         const freshSession: ChatSession = {
           id: currentSessionId!,
-          title: content.slice(0, 30) + (content.length > 30 ? "..." : ""),
+          title: effectiveIsTemp
+            ? "Temporary Chat"
+            : content.slice(0, 30) + (content.length > 30 ? "..." : ""),
           messages: [userMessage],
           createdAt: new Date(),
           updatedAt: new Date(),
-          isTemporary: isTemporaryChat,
+          isTemporary: effectiveIsTemp,
           tempChatMode: tempChatMode,
         };
         return [freshSession, ...prev];
       }
 
       const existing = prev[sessionIndex];
+      const existingIsEmpty = !existing.messages || existing.messages.length === 0;
+      const resolvedIsTemp = existingIsEmpty
+        ? effectiveIsTemp
+        : Boolean(existing.isTemporary);
       const updatedSession: ChatSession = {
         ...existing,
         messages: [...existing.messages, userMessage],
-        title: existing.title === "New Chat" || existing.title === "New Conversation" || existing.title === "Temporary Chat"
-          ? (content.slice(0, 30) + (content.length > 30 ? "..." : ""))
-          : existing.title,
+        title:
+          existing.title === "New Chat" || existing.title === "New Conversation" || existing.title === "Temporary Chat"
+            ? (resolvedIsTemp ? "Temporary Chat" : content.slice(0, 30) + (content.length > 30 ? "..." : ""))
+            : existing.title,
         updatedAt: new Date(),
-        isTemporary: existing.isTemporary !== undefined ? existing.isTemporary : isTemporaryChat,
-        tempChatMode: existing.tempChatMode !== undefined ? existing.tempChatMode : tempChatMode,
+        isTemporary: resolvedIsTemp,
+        tempChatMode: existingIsEmpty ? tempChatMode : (existing.tempChatMode !== undefined ? existing.tempChatMode : tempChatMode),
       };
 
       const newSessions = [...prev];
@@ -1710,8 +1796,8 @@ export default function App() {
         
       const abortSignal = abortControllerRef.current.signal;
 
-      const sessionInState = sessions.find((s) => s.id === currentSessionId);
-      const isSessionTemp = isTemporaryChat || !!sessionInState?.isTemporary;
+      const sessionInState = sessionsRef.current.find((s) => s.id === currentSessionId) || targetSession;
+      const isSessionTemp = Boolean(effectiveIsTemp || isTemporaryChatRef.current || isTemporaryChat || sessionInState?.isTemporary);
       const effectiveTempMode = sessionInState?.tempChatMode || tempChatMode || 'unpersonalized';
       const isUnpersonalized = isSessionTemp && effectiveTempMode === 'unpersonalized';
 
@@ -2461,6 +2547,7 @@ export default function App() {
 
     if (isDeletingActive) {
       if (wasTemporary) {
+        isTemporaryChatRef.current = false;
         setIsTemporaryChat(false);
       }
       const nextFreshId = crypto.randomUUID();
@@ -2519,6 +2606,7 @@ export default function App() {
       updatedAt: new Date(),
     };
 
+    isTemporaryChatRef.current = false;
     setIsTemporaryChat(false);
     setSessions((prev) => prev.map((s) => (s.id === savedSession.id ? savedSession : s)));
 
@@ -2601,25 +2689,67 @@ export default function App() {
   }, [user, sessions]);
 
   const handleArchiveSession = useCallback(async (id: string) => {
-    setSessions((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, isArchived: true } : s))
+    const target = sessionsRef.current.find((s) => s.id === id) || sessions.find((s) => s.id === id);
+    if (!target) return;
+    if (target.isTemporary) {
+      setShortcutToast("Temporary chats can't be archived");
+      return;
+    }
+    const updatedTarget = { ...target, isArchived: true, updatedAt: new Date() };
+    const nextSessions = sessionsRef.current.map((s) =>
+      s.id === id ? updatedTarget : s
     );
-    const sessionToSave = sessions.find((s) => s.id === id);
-    if (user && sessionToSave) {
-      const updated = { ...sessionToSave, isArchived: true, updatedAt: new Date() };
+    setSessions(nextSessions);
+    saveSessionsLocally(
+      nextSessions.filter((s) => !s.isTemporary),
+      user?.uid,
+      { immediate: true }
+    );
+    setShortcutToast("Chat archived");
+    if (user) {
       try {
         await Promise.allSettled([
-          saveSessionToFirebase(user.uid, updated),
+          saveSessionToFirebase(user.uid, updatedTarget),
           import("./services/supabase").then(({ saveSessionToSupabase }) =>
-            saveSessionToSupabase(updated, user.uid)
+            saveSessionToSupabase(updatedTarget, user.uid)
           ),
         ]);
       } catch (error) {
         console.warn("Failed to archive session", error);
       }
     }
-    handleNewChat();
-  }, [user, sessions, handleNewChat]);
+    if (activeSessionId === id) {
+      handleNewChat();
+    }
+  }, [user, sessions, activeSessionId, handleNewChat]);
+
+  const handleUnarchiveSession = useCallback(async (id: string) => {
+    const target = sessionsRef.current.find((s) => s.id === id) || sessions.find((s) => s.id === id);
+    if (!target) return;
+    const updatedTarget = { ...target, isArchived: false, updatedAt: new Date() };
+    const nextSessions = sessionsRef.current.map((s) =>
+      s.id === id ? updatedTarget : s
+    );
+    setSessions(nextSessions);
+    saveSessionsLocally(
+      nextSessions.filter((s) => !s.isTemporary),
+      user?.uid,
+      { immediate: true }
+    );
+    setShortcutToast("Chat restored from archive");
+    if (user) {
+      try {
+        await Promise.allSettled([
+          saveSessionToFirebase(user.uid, updatedTarget),
+          import("./services/supabase").then(({ saveSessionToSupabase }) =>
+            saveSessionToSupabase(updatedTarget, user.uid)
+          ),
+        ]);
+      } catch (error) {
+        console.warn("Failed to unarchive session", error);
+      }
+    }
+  }, [user, sessions]);
 
   const handleShare = async () => {
     if (!activeSession) return;
@@ -2880,6 +3010,43 @@ export default function App() {
     });
   }, []);
 
+  const handleCloseSidebar = useCallback(() => setIsSidebarOpen(false), []);
+  const handleSelectSessionFromSidebar = useCallback((id: string) => {
+    window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 1440, duration: 4 } }));
+    setActiveSessionId(id);
+    if (window.innerWidth < 1024) setIsSidebarOpen(false);
+  }, []);
+  const handleOpenSettingsFromSidebar = useCallback(() => setIsSettingsOpen(true), []);
+  const handleOpenApiKeyFromSidebar = useCallback(() => setIsApiKeyScreenOpen(true), []);
+  const handleEnterCodexFromSidebar = useCallback(() => setIsCodexMode(true), []);
+  const handleOpenDeveloperModeFromSidebar = useCallback(() => setIsDeveloperModeOpen(true), []);
+  const handleOpenPluginsFromSidebar = useCallback(() => setIsPluginsOpen(true), []);
+  const handleOpenProfileFromSidebar = useCallback(() => setIsProfileMenuOpen(true), []);
+  const handleShareSessionFromSidebar = useCallback((session: ChatSession) => {
+    const shareText = `Check out my conversation with Adi AI: ${session.title}`;
+    const shareUrl = `${window.location.origin}?session=${session.id}&_v=${Date.now()}`;
+    if (navigator.share) {
+      navigator.share({ title: session.title, text: shareText, url: shareUrl }).catch(() => {});
+    } else {
+      navigator.clipboard?.writeText(`${shareText} - ${shareUrl}`);
+      setShortcutToast('Link copied to clipboard!');
+    }
+  }, []);
+  const handleTemporaryChatFromSidebar = useCallback(() => {
+    handleStartTemporaryChat();
+  }, [handleStartTemporaryChat]);
+  const handleOpenPersonaStudioFromSidebar = useCallback(() => setIsPersonaStudioOpen(true), []);
+  const handleOpenGalleryFromSidebar = useCallback(() => setIsGalleryOpen(true), []);
+  const handleOpenAgentsHubFromSidebar = useCallback(() => setIsAgentsHubOpen(true), []);
+  const handleOpenThreeDStudioFromSidebar = useCallback(() => {
+    setThreeDStudioContext(null);
+    setIsThreeDStudioOpen(true);
+  }, []);
+  const handleOpenImageStudioFromSidebar = useCallback(() => {
+    setImageStudioContext(null);
+    setIsImageStudioOpen(true);
+  }, []);
+
   return (
     <>
       <AnimatePresence>
@@ -2891,56 +3058,37 @@ export default function App() {
             isOpen={isSidebarOpen}
             dragOffset={sidebarDragOffset}
             isLargeScreen={isLargeScreen}
-            onClose={() => setIsSidebarOpen(false)}
+            onClose={handleCloseSidebar}
             sessions={sessions}
             savedAnswers={savedAnswers}
             onNewChat={handleNewChat}
-            onSelectSession={(id) => {
-              window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 1440, duration: 4 } }));
-              setActiveSessionId(id);
-              if (window.innerWidth < 1024) setIsSidebarOpen(false);
-            }}
+            onSelectSession={handleSelectSessionFromSidebar}
             activeSessionId={activeSessionId}
             onDeleteSession={deleteSession}
             onRenameSession={renameSession}
             onTogglePinSession={togglePinSession}
-            onOpenSettings={() => setIsSettingsOpen(true)}
-            onOpenApiKey={() => setIsApiKeyScreenOpen(true)}
+            onArchiveSession={handleArchiveSession}
+            onUnarchiveSession={handleUnarchiveSession}
+            onOpenSettings={handleOpenSettingsFromSidebar}
+            onOpenApiKey={handleOpenApiKeyFromSidebar}
             currentTheme={theme}
             onThemeChange={setTheme}
             model={model}
             onModelChange={setModel}
-            onEnterCodex={() => setIsCodexMode(true)}
+            onEnterCodex={handleEnterCodexFromSidebar}
             isDeveloper={isDeveloper}
-            onOpenDeveloperMode={() => setIsDeveloperModeOpen(true)}
+            onOpenDeveloperMode={handleOpenDeveloperModeFromSidebar}
             isDarkMode={isDarkMode}
-            onOpenPlugins={() => setIsPluginsOpen(true)}
+            onOpenPlugins={handleOpenPluginsFromSidebar}
             user={user}
-            onOpenProfile={() => setIsProfileMenuOpen(true)}
-            onShareSession={(session) => {
-              const shareText = `Check out my conversation with Adi AI: ${session.title}`;
-              const shareUrl = `${window.location.origin}?session=${session.id}&_v=${Date.now()}`;
-              if (navigator.share) {
-                navigator.share({ title: session.title, text: shareText, url: shareUrl }).catch(() => {});
-              } else {
-                navigator.clipboard?.writeText(`${shareText} - ${shareUrl}`);
-                setShortcutToast('Link copied to clipboard!');
-              }
-            }}
-            onTemporaryChat={() => {
-              handleStartTemporaryChat();
-            }}
-            onOpenPersonaStudio={() => setIsPersonaStudioOpen(true)}
-            onOpenGallery={() => setIsGalleryOpen(true)}
-            onOpenAgentsHub={() => setIsAgentsHubOpen(true)}
-            onOpenThreeDStudio={() => {
-              setThreeDStudioContext(null);
-              setIsThreeDStudioOpen(true);
-            }}
-            onOpenImageStudio={() => {
-              setImageStudioContext(null);
-              setIsImageStudioOpen(true);
-            }}
+            onOpenProfile={handleOpenProfileFromSidebar}
+            onShareSession={handleShareSessionFromSidebar}
+            onTemporaryChat={handleTemporaryChatFromSidebar}
+            onOpenPersonaStudio={handleOpenPersonaStudioFromSidebar}
+            onOpenGallery={handleOpenGalleryFromSidebar}
+            onOpenAgentsHub={handleOpenAgentsHubFromSidebar}
+            onOpenThreeDStudio={handleOpenThreeDStudioFromSidebar}
+            onOpenImageStudio={handleOpenImageStudioFromSidebar}
           />
         </div>
 
@@ -3470,7 +3618,10 @@ export default function App() {
                             <button
                               onClick={() => {
                                 setIsHeaderChatMenuOpen(false);
-                                if (activeSession) {
+                                if (!activeSession) return;
+                                if (activeSession.isArchived) {
+                                  handleUnarchiveSession(activeSession.id);
+                                } else {
                                   handleArchiveSession(activeSession.id);
                                 }
                               }}
@@ -3479,7 +3630,7 @@ export default function App() {
                               }`}
                             >
                               <Archive className={`w-5 h-5 shrink-0 ${isDarkMode ? "text-gray-300" : "text-gray-700"}`} />
-                              <span>Archive</span>
+                              <span>{activeSession?.isArchived ? "Unarchive" : "Archive"}</span>
                             </button>
 
                             {/* Delete */}
@@ -4405,7 +4556,15 @@ export default function App() {
               <div className="space-y-4">
                 {/* Personalized option */}
                 <div
-                  onClick={() => setTempChatMode("personalized")}
+                  onClick={() => {
+                    setTempChatMode("personalized");
+                    const targetId = activeSessionIdRef.current || activeSessionId;
+                    if (targetId) {
+                      setSessions((curr) =>
+                        curr.map((s) => (s.id === targetId ? { ...s, tempChatMode: "personalized" } : s))
+                      );
+                    }
+                  }}
                   className="flex items-start gap-4 p-3 rounded-2xl cursor-pointer hover:bg-gray-50 dark:hover:bg-zinc-800/50 transition-colors select-none"
                 >
                   <div
@@ -4431,7 +4590,15 @@ export default function App() {
 
                 {/* Unpersonalized option */}
                 <div
-                  onClick={() => setTempChatMode("unpersonalized")}
+                  onClick={() => {
+                    setTempChatMode("unpersonalized");
+                    const targetId = activeSessionIdRef.current || activeSessionId;
+                    if (targetId) {
+                      setSessions((curr) =>
+                        curr.map((s) => (s.id === targetId ? { ...s, tempChatMode: "unpersonalized" } : s))
+                      );
+                    }
+                  }}
                   className="flex items-start gap-4 p-3 rounded-2xl cursor-pointer hover:bg-gray-50 dark:hover:bg-zinc-800/50 transition-colors select-none"
                 >
                   <div

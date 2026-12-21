@@ -36,6 +36,93 @@ import {
 } from "../core/webSearch.js";
 import { MODEL_NOT_FOUND_COOLDOWN_MS } from "../config/limits.js";
 
+interface ContentsMediaInfo {
+  hasVideo: boolean;
+  hasImage: boolean;
+  hasAudio: boolean;
+  hasFile: boolean;
+  hasAnyMedia: boolean;
+}
+
+function inspectContentsMedia(contents: any): ContentsMediaInfo {
+  const info: ContentsMediaInfo = {
+    hasVideo: false,
+    hasImage: false,
+    hasAudio: false,
+    hasFile: false,
+    hasAnyMedia: false,
+  };
+  if (!contents) return info;
+
+  const visitParts = (parts: any) => {
+    if (!Array.isArray(parts)) return;
+    for (const part of parts) {
+      if (!part || typeof part !== "object") continue;
+      const mime = String(
+        part.inlineData?.mimeType || part.fileData?.mimeType || ""
+      ).toLowerCase();
+      if (!mime) {
+        if (part.inlineData || part.fileData) {
+          info.hasFile = true;
+          info.hasAnyMedia = true;
+        }
+        continue;
+      }
+      if (mime.startsWith("video/")) {
+        info.hasVideo = true;
+        info.hasAnyMedia = true;
+      } else if (mime.startsWith("image/")) {
+        info.hasImage = true;
+        info.hasAnyMedia = true;
+      } else if (mime.startsWith("audio/")) {
+        info.hasAudio = true;
+        info.hasAnyMedia = true;
+      } else {
+        info.hasFile = true;
+        info.hasAnyMedia = true;
+      }
+    }
+  };
+
+  if (Array.isArray(contents)) {
+    for (const item of contents) {
+      if (item && typeof item === "object" && Array.isArray(item.parts)) {
+        visitParts(item.parts);
+      } else if (item && typeof item === "object" && (item.inlineData || item.fileData)) {
+        visitParts([item]);
+      }
+    }
+  } else if (typeof contents === "object" && Array.isArray(contents.parts)) {
+    visitParts(contents.parts);
+  }
+
+  return info;
+}
+
+function createLinkedAbortController(parentSignal?: AbortSignal): {
+  controller: AbortController;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  if (!parentSignal) {
+    return { controller, cleanup: () => {} };
+  }
+  if (parentSignal.aborted) {
+    controller.abort(parentSignal.reason);
+    return { controller, cleanup: () => {} };
+  }
+  const onParentAbort = () => {
+    if (!controller.signal.aborted) {
+      controller.abort(parentSignal.reason);
+    }
+  };
+  parentSignal.addEventListener("abort", onParentAbort, { once: true });
+  return {
+    controller,
+    cleanup: () => parentSignal.removeEventListener("abort", onParentAbort),
+  };
+}
+
 export function createGeminiRoutes(): Router {
   const router = Router();
 
@@ -126,7 +213,13 @@ export function createGeminiRoutes(): Router {
           fallbackChain = strictFamilyOnly
             ? ["gemini-3-flash-preview", "gemini-3.5-flash-lite"]
             : ["gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
-      } else if (reqModel.includes("flux") || reqModel === "flash" || reqModel.includes("3.1-flash-lite")) {
+      } else if (reqModel.includes("flux")) {
+        targetModel = "gemini-3.8-flash";
+        if (!candidateModels)
+          fallbackChain = strictFamilyOnly
+            ? ["gemini-3.7-flash", "gemini-3-flash-preview"]
+            : ["gemini-3.7-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+      } else if (reqModel === "flash" || reqModel.includes("3.1-flash-lite")) {
         targetModel = "gemini-3.1-flash-lite";
         if (!candidateModels)
           fallbackChain = strictFamilyOnly
@@ -229,8 +322,17 @@ export function createGeminiRoutes(): Router {
         const isPlusOrPro = m.includes("gemini-4") || m.includes("pro-preview");
         const genLvl = String(currentConfig.thinkingConfig?.thinkingLevel || "").toUpperCase();
         const isGenDeep = genLvl === "XHIGH" || genLvl === "HIGH" || genLvl === "MEDIUM";
+        const requestMedia = inspectContentsMedia(requestContents);
         const perModelTimeoutMs = isLegacyFlashAlias
           ? 4500
+          : requestMedia.hasVideo
+          ? isFastVerified
+            ? 32000
+            : 38000
+          : requestMedia.hasImage || requestMedia.hasAudio || requestMedia.hasFile
+          ? isFastVerified
+            ? 20000
+            : 24000
           : hasSearch
           ? isPlusOrPro
             ? 16000
@@ -247,16 +349,21 @@ export function createGeminiRoutes(): Router {
         const keysForModel = getCandidateKeysForModel(m);
         for (let kIdx = 0; kIdx < keysForModel.length; kIdx++) {
           const keyEntry = keysForModel[kIdx];
+          const attemptAbort = new AbortController();
+          let attemptTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
           try {
             response = await Promise.race([
               getAIForKey(keyEntry.key).models.generateContent({
                 model: m,
                 contents: requestContents,
-                config: currentConfig,
+                config: { ...currentConfig, abortSignal: attemptAbort.signal },
               }),
-              new Promise((_, reject) =>
-                setTimeout(() => reject(new Error(`Timeout after ${perModelTimeoutMs}ms`)), perModelTimeoutMs)
-              ),
+              new Promise((_, reject) => {
+                attemptTimeoutHandle = setTimeout(() => {
+                  attemptAbort.abort();
+                  reject(new Error(`Timeout after ${perModelTimeoutMs}ms`));
+                }, perModelTimeoutMs);
+              }),
             ]);
             targetModel = m;
             break;
@@ -346,6 +453,8 @@ export function createGeminiRoutes(): Router {
               continue;
             }
             break;
+          } finally {
+            if (attemptTimeoutHandle) clearTimeout(attemptTimeoutHandle);
           }
         }
         if (response) break;
@@ -356,10 +465,11 @@ export function createGeminiRoutes(): Router {
       }
 
       if (!response) {
-        const rescueSet = CONTINUITY_RESCUE_MODELS.filter(
+        const rescuePool = strictFamilyOnly ? modelsToTry : CONTINUITY_RESCUE_MODELS;
+        const rescueSet = rescuePool.filter(
           (rm) => !modelsToTry.includes(rm) || attemptErrors.some((ae) => ae.model === rm && !ae.error.includes("429"))
         );
-        for (const rm of Array.from(new Set([...rescueSet, ...CONTINUITY_RESCUE_MODELS]))) {
+        for (const rm of Array.from(new Set([...rescueSet, ...rescuePool]))) {
           const rescueCfg: any = { ...reqConfig };
           delete rescueCfg.rescueThinkingLevel;
           if (Array.isArray(rescueCfg.tools)) {
@@ -673,7 +783,9 @@ export function createGeminiRoutes(): Router {
 
       let droppedMaxOutputTokens = false;
       const attemptFailureReasons = new Map<string, "quota" | "503" | "timeout" | "other">();
-      const rescueModelsAvailable = CONTINUITY_RESCUE_MODELS.filter((rm) => !modelsToTry.includes(rm));
+      const rescueModelsAvailable = strictFamilyOnly
+        ? []
+        : CONTINUITY_RESCUE_MODELS.filter((rm) => !modelsToTry.includes(rm));
       const isVerifiedFastModel = (name: string) =>
         name === "gemini-3.1-flash-lite" ||
         name === "gemini-3.5-flash-lite" ||
@@ -681,7 +793,8 @@ export function createGeminiRoutes(): Router {
         name === "gemini-3.7-flash" ||
         name === "gemini-3.8-flash";
 
-      const STREAM_WALL_CLOCK_BUDGET_MS = 48_000;
+      const streamMedia = inspectContentsMedia(effectiveContents);
+      const STREAM_WALL_CLOCK_BUDGET_MS = streamMedia.hasVideo ? 60_000 : 48_000;
       const streamWallClockAt = telemetry.startedAt;
       let retryAfterHeaderMs: number | undefined;
 
@@ -700,10 +813,14 @@ export function createGeminiRoutes(): Router {
           const isFinalCandidate = isFinalModel && kIdx === keysForModel.length - 1;
           const hasRemainingFallback = !isFinalCandidate || rescueModelsAvailable.length > 0;
           const attemptStartAt = Date.now();
+          const { controller: attemptAbortCtrl, cleanup: cleanupAttemptAbort } =
+            createLinkedAbortController(streamAbortCtrl.signal);
+          let firstChunkWaitHeartbeat: ReturnType<typeof setInterval> | null = null;
+          let firstChunkTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
           try {
             selectedModel = m;
             const currentConfig = normalizeConfigForModel(m, sanitizedConfig);
-            currentConfig.abortSignal = streamAbortCtrl.signal;
+            currentConfig.abortSignal = attemptAbortCtrl.signal;
             if (droppedMaxOutputTokens && currentConfig.maxOutputTokens !== undefined) {
               delete currentConfig.maxOutputTokens;
             }
@@ -713,7 +830,17 @@ export function createGeminiRoutes(): Router {
             const isFlashLite = m.includes("flash-lite");
             const isFlashOrLite = m.includes("flash");
             const isVerified = isVerifiedFastModel(m);
-            const firstChunkTimeoutMs = !hasRemainingFallback
+            const firstChunkTimeoutMs = streamMedia.hasVideo
+              ? !hasRemainingFallback
+                ? 28000
+                : 22000
+              : streamMedia.hasImage || streamMedia.hasAudio || streamMedia.hasFile
+              ? !hasRemainingFallback
+                ? 15000
+                : isDeepThinking
+                ? 15000
+                : 11000
+              : !hasRemainingFallback
               ? isDeepThinking
                 ? 20000
                 : hasGoogleSearch
@@ -742,17 +869,16 @@ export function createGeminiRoutes(): Router {
               : hasGoogleSearch
               ? 6500
               : 4800;
-            const firstChunkWaitHeartbeat = setInterval(() => {
+            firstChunkWaitHeartbeat = setInterval(() => {
               if (!isClientDisconnected && !res.writableEnded) {
                 sendSSE({ type: "heartbeat", model: m });
               }
             }, 2500);
-            let firstChunkTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
             const firstChunkTimeout = new Promise<never>((_, reject) => {
-              firstChunkTimeoutHandle = setTimeout(
-                () => reject(new Error(`Timeout waiting for model ${m}`)),
-                firstChunkTimeoutMs
-              );
+              firstChunkTimeoutHandle = setTimeout(() => {
+                attemptAbortCtrl.abort();
+                reject(new Error(`Timeout waiting for model ${m}`));
+              }, firstChunkTimeoutMs);
             });
             let iterator: any;
             let firstResult: any;
@@ -771,11 +897,19 @@ export function createGeminiRoutes(): Router {
               iterator = resolved.iter;
               firstResult = resolved.first;
             } finally {
-              clearInterval(firstChunkWaitHeartbeat);
-              if (firstChunkTimeoutHandle) clearTimeout(firstChunkTimeoutHandle);
+              if (firstChunkWaitHeartbeat) {
+                clearInterval(firstChunkWaitHeartbeat);
+                firstChunkWaitHeartbeat = null;
+              }
+              if (firstChunkTimeoutHandle) {
+                clearTimeout(firstChunkTimeoutHandle);
+                firstChunkTimeoutHandle = null;
+              }
             }
 
             if (isClientDisconnected) {
+              attemptAbortCtrl.abort();
+              cleanupAttemptAbort();
               iterator?.return?.().catch?.(() => {});
               break;
             }
@@ -905,6 +1039,10 @@ export function createGeminiRoutes(): Router {
               continue;
             }
             break;
+          } finally {
+            if (firstChunkWaitHeartbeat) clearInterval(firstChunkWaitHeartbeat);
+            if (firstChunkTimeoutHandle) clearTimeout(firstChunkTimeoutHandle);
+            cleanupAttemptAbort();
           }
         }
         if (streamIterator) break;
@@ -921,8 +1059,10 @@ export function createGeminiRoutes(): Router {
           return r !== "quota" && r !== "timeout" && r !== "503";
         });
         const transient503 = modelsToTry.filter((cand) => attemptFailureReasons.get(cand) === "503").slice(0, 1);
-        const rescueNotYetTried = CONTINUITY_RESCUE_MODELS.filter((rm) => !modelsToTry.includes(rm));
-        const retryableHealthy = CONTINUITY_RESCUE_MODELS.filter(
+        const rescueNotYetTried = strictFamilyOnly
+          ? []
+          : CONTINUITY_RESCUE_MODELS.filter((rm) => !modelsToTry.includes(rm));
+        const retryableHealthy = (strictFamilyOnly ? modelsToTry : CONTINUITY_RESCUE_MODELS).filter(
           (rm) => modelsToTry.includes(rm) && attemptFailureReasons.get(rm) !== "quota"
         );
         const fallbackPassModels = Array.from(
@@ -937,11 +1077,13 @@ export function createGeminiRoutes(): Router {
           for (let rkIdx = 0; rkIdx < rescueKeys.length; rkIdx++) {
             const keyEntry = rescueKeys[rkIdx];
             if (isClientDisconnected || res.writableEnded) break;
+            const { controller: rescueAbortCtrl, cleanup: cleanupRescueAbort } =
+              createLinkedAbortController(streamAbortCtrl.signal);
             let rescueHeartbeat: ReturnType<typeof setInterval> | null = null;
             let rescueTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
             try {
               const currentConfig = normalizeConfigForModel(m, sanitizedConfig);
-              currentConfig.abortSignal = streamAbortCtrl.signal;
+              currentConfig.abortSignal = rescueAbortCtrl.signal;
               if (droppedMaxOutputTokens && currentConfig.maxOutputTokens !== undefined) {
                 delete currentConfig.maxOutputTokens;
               }
@@ -967,19 +1109,25 @@ export function createGeminiRoutes(): Router {
               if (!rescueNotYetTried.includes(m)) {
                 sendSSE({ type: "heartbeat", model: m });
               }
-              const rescueFirstChunkMs =
-                rIdx === fallbackPassModels.length - 1 && rkIdx === rescueKeys.length - 1
-                  ? 12000
-                  : isVerifiedFastModel(m)
-                  ? 7500
-                  : 4500;
+              const rescueFirstChunkMs = streamMedia.hasVideo
+                ? 24000
+                : streamMedia.hasImage || streamMedia.hasAudio || streamMedia.hasFile
+                ? 14000
+                : rIdx === fallbackPassModels.length - 1 && rkIdx === rescueKeys.length - 1
+                ? 12000
+                : isVerifiedFastModel(m)
+                ? 7500
+                : 4500;
               rescueHeartbeat = setInterval(() => {
                 if (!isClientDisconnected && !res.writableEnded) {
                   sendSSE({ type: "heartbeat", model: m });
                 }
               }, 2500);
               const rescueTimeoutPromise = new Promise<never>((_, reject) => {
-                rescueTimeoutHandle = setTimeout(() => reject(new Error(`Rescue stream timeout for ${m}`)), rescueFirstChunkMs);
+                rescueTimeoutHandle = setTimeout(() => {
+                  rescueAbortCtrl.abort();
+                  reject(new Error(`Rescue stream timeout for ${m}`));
+                }, rescueFirstChunkMs);
               });
               const rescueAttempt = (async () => {
                 const streamObj = await getAIForKey(keyEntry.key).models.generateContentStream({
@@ -1021,6 +1169,7 @@ export function createGeminiRoutes(): Router {
             } finally {
               if (rescueHeartbeat) clearInterval(rescueHeartbeat);
               if (rescueTimeoutHandle) clearTimeout(rescueTimeoutHandle);
+              cleanupRescueAbort();
             }
           }
           if (streamIterator) break;
@@ -1238,7 +1387,9 @@ export function createGeminiRoutes(): Router {
           },
         ];
 
-        const healthyContPool = Array.from(new Set([...modelsToTry, ...CONTINUITY_RESCUE_MODELS]));
+        const healthyContPool = strictFamilyOnly
+          ? Array.from(new Set(modelsToTry))
+          : Array.from(new Set([...modelsToTry, ...CONTINUITY_RESCUE_MODELS]));
         const hasAnyHealthyContKey = (m: string) => keyPool.some((k) => !isModelExhausted(m, k.tag));
         const contCandidates = failedMidway
           ? [

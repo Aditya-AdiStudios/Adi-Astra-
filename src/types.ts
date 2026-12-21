@@ -39,7 +39,15 @@ export type AgentEventType =
   | 'KNOWLEDGE_RETRIEVAL'
   | 'VERIFICATION'
   | 'FINALIZING'
-  | 'file_generation';
+  | 'file_generation'
+  | 'ATTACHMENT_PROCESSING'
+  | 'MEMORY_RETRIEVAL'
+  | 'MODEL_CALL'
+  | 'STORAGE_UPLOAD'
+  | 'IMAGE_GENERATION'
+  | 'VIDEO_GENERATION'
+  | 'MUSIC_GENERATION'
+  | 'THREE_D_GENERATION';
 
 export type AgentCardCategory =
   | 'agent_planning'
@@ -57,7 +65,7 @@ export type AgentCardCategory =
   | 'verification'
   | 'error';
 
-export type AgentEventSource = "tool" | "model";
+export type AgentEventSource = "tool" | "system" | "model";
 
 export interface AgentEvent {
   id: string;

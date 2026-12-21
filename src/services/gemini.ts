@@ -32,7 +32,7 @@ export const HarmBlockThreshold = {
   BLOCK_ONLY_HIGH: "BLOCK_ONLY_HIGH",
   BLOCK_NONE: "BLOCK_NONE",
 } as const;
-import { Message, MediaMetadata, AgentEvent, AgentEventType, AgentEventStatus, WebSource, PluginProvenanceSource, PluginConfirmationRequest, FileArtifact } from "../types";
+import { Message, MediaMetadata, AgentEvent, AgentEventType, AgentEventStatus, AgentEventSource, WebSource, PluginProvenanceSource, PluginConfirmationRequest, FileArtifact } from "../types";
 import { ImageGenerationService, ImageProviderParams } from "./imageProviders";
 import { apiFetch, resolveApiUrl } from "../config/api";
 import {
@@ -1016,11 +1016,11 @@ class AgentActivityManager {
     metadata?: any,
     action?: string,
     customId?: string,
-    source?: "tool" | "model"
+    source?: AgentEventSource
   ) {
     const id = customId || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 15));
     const now = Date.now();
-    const resolvedSource: "tool" | "model" = source || metadata?.source || "model";
+    const resolvedSource: AgentEventSource = source || metadata?.source || "model";
     
     // Check if an existing event has this ID or matches the action & filename to update it in-place
     const existingIndex = this.events.findIndex(e => 
@@ -1038,12 +1038,18 @@ class AgentActivityManager {
           : status === 'completed' || status === 'failed'
           ? Boolean(prev.hasResult || metadata?.output !== undefined || metadata?.details?.stdout !== undefined)
           : prev.hasResult;
+      const handlerExecuted =
+        metadata?.handlerExecuted !== undefined
+          ? Boolean(metadata.handlerExecuted)
+          : prev.handlerExecuted;
       this.events[existingIndex] = {
         ...prev,
         title,
         source: source || metadata?.source || prev.source || "model",
         hasResult,
+        handlerExecuted,
         output: metadata?.output !== undefined ? metadata.output : prev.output,
+        resultSummary: metadata?.resultSummary !== undefined ? metadata.resultSummary : prev.resultSummary,
         stateLabel: metadata?.stateLabel || mapEventTypeToStateLabel(type, title, status),
         description: description !== undefined ? description : prev.description,
         status,
@@ -1072,7 +1078,9 @@ class AgentActivityManager {
       type,
       source: resolvedSource,
       hasResult,
+      ...(metadata?.handlerExecuted !== undefined ? { handlerExecuted: Boolean(metadata.handlerExecuted) } : {}),
       output: metadata?.output,
+      ...(metadata?.resultSummary !== undefined ? { resultSummary: metadata.resultSummary } : {}),
       title,
       stateLabel: metadata?.stateLabel || mapEventTypeToStateLabel(type, title, status),
       description,
@@ -1174,12 +1182,14 @@ class AgentActivityManager {
       event.status = status;
       event.stateLabel = metadata?.stateLabel || mapEventTypeToStateLabel(event.type, event.title, status);
       if (metadata?.source) event.source = metadata.source;
+      if (metadata?.title) event.title = metadata.title;
       if (metadata?.toolName) event.toolName = metadata.toolName;
       if (metadata?.toolId) event.toolId = metadata.toolId;
       if (metadata?.argsSummary) event.argsSummary = metadata.argsSummary;
       if (metadata?.details) event.details = { ...(event.details || {}), ...metadata.details };
       if (metadata?.output !== undefined) event.output = metadata.output;
       if (metadata?.resultSummary !== undefined) event.resultSummary = metadata.resultSummary;
+      if (metadata?.handlerExecuted !== undefined) event.handlerExecuted = Boolean(metadata.handlerExecuted);
       if (metadata?.hasResult !== undefined) {
         event.hasResult = Boolean(metadata.hasResult);
       } else if (status === 'completed' || status === 'failed') {
@@ -1202,8 +1212,8 @@ class AgentActivityManager {
     const now = Date.now();
     for (const event of this.events) {
       if (event.status === 'running' || event.status === 'pending') {
-        // Never fabricate a real result for a tool call that ended without returning one
-        if (event.source === 'tool') {
+        // Never fabricate a real result for a tool or system step that ended without returning one
+        if (event.source === 'tool' || event.source === 'system') {
           event.hasResult = false;
           event.status = 'completed';
           event.endTime = now;
@@ -1430,7 +1440,12 @@ async function extractTextFromDocxBase64(base64: string): Promise<string | null>
   }
 }
 
-async function extractPdfContentFromBase64(base64: string): Promise<{ text?: string; pageImages?: Array<{ mimeType: string; data: string }> }> {
+async function extractPdfContentFromBase64(base64: string): Promise<{
+  text?: string;
+  pageImages?: Array<{ mimeType: string; data: string }>;
+  pageCount?: number;
+  extractedPages?: number;
+}> {
   try {
     const bytes = base64ToUint8Array(base64);
     const pdfjsLib = await import("pdfjs-dist");
@@ -1438,25 +1453,28 @@ async function extractPdfContentFromBase64(base64: string): Promise<{ text?: str
       pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
     }
     const doc = await pdfjsLib.getDocument({ data: bytes }).promise;
+    const totalPages = doc.numPages;
     let fullText = "";
-    const maxPages = Math.min(doc.numPages, 15);
+    const maxPages = Math.min(totalPages, 15);
+    let extractedPages = 0;
     for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
       const page = await doc.getPage(pageNum);
       const content = await page.getTextContent();
       const pageStr = content.items.map((item: any) => item.str || "").join(" ").trim();
       if (pageStr) {
         fullText += `\n--- Page ${pageNum} ---\n${pageStr}`;
+        extractedPages++;
       }
     }
 
     if (fullText.trim().length > 0) {
-      return { text: fullText.trim() };
+      return { text: fullText.trim(), pageCount: totalPages, extractedPages };
     }
 
     // Scanned / image-only PDF fallback: render first 2 pages as JPEG for Vision models
     if (typeof document !== "undefined") {
       const pageImages: Array<{ mimeType: string; data: string }> = [];
-      const renderCount = Math.min(doc.numPages, 2);
+      const renderCount = Math.min(totalPages, 2);
       for (let p = 1; p <= renderCount; p++) {
         try {
           const page = await doc.getPage(p);
@@ -1475,10 +1493,10 @@ async function extractPdfContentFromBase64(base64: string): Promise<{ text?: str
         } catch {}
       }
       if (pageImages.length > 0) {
-        return { pageImages };
+        return { pageImages, pageCount: totalPages, extractedPages: pageImages.length };
       }
     }
-    return {};
+    return { pageCount: totalPages, extractedPages: 0 };
   } catch (err) {
     console.warn("[Attachment] PDF extraction notice:", err);
     return {};
@@ -1499,6 +1517,7 @@ export async function buildAdiSystemInstruction(options: {
   hasPlugins?: boolean;
   hasWebSearch?: boolean;
   compactMode?: boolean;
+  onMemoryEvent?: (phase: "start" | "done", info?: { count: number; hasProfile: boolean }) => void;
 }): Promise<string> {
   const {
     modelType,
@@ -1514,6 +1533,7 @@ export async function buildAdiSystemInstruction(options: {
     hasPlugins,
     hasWebSearch,
     compactMode,
+    onMemoryEvent,
   } = options;
 
   let deviceType: "Mobile Device" | "Desktop/Laptop PC" | undefined;
@@ -1563,15 +1583,19 @@ export async function buildAdiSystemInstruction(options: {
         // Safe display name ONLY — never pass email or UID into model-visible prompts
         userDisplayName = auth.currentUser.displayName || undefined;
 
+        if (memoriesEnabled && onMemoryEvent) {
+          onMemoryEvent("start");
+        }
+
         const memPromise = memoriesEnabled
           ? getUserMemory(uid).catch(() => "")
           : Promise.resolve("");
 
         const v2CtxPromise = memoriesEnabled
-          ? (async () => {
+          ? (async (): Promise<{ text: string; count: number }> => {
               try {
                 const idTok = await auth.currentUser?.getIdToken();
-                if (!idTok) return "";
+                if (!idTok) return { text: "", count: 0 };
                 const ctxRes = await Promise.race([
                   apiFetch("/api/memory/context", {
                     method: "POST",
@@ -1591,12 +1615,19 @@ export async function buildAdiSystemInstruction(options: {
                 ]);
                 if (ctxRes && "ok" in ctxRes && ctxRes.ok) {
                   const ctxJson = await ctxRes.json();
-                  return ctxJson?.contextText ? String(ctxJson.contextText) : "";
+                  const rawText = ctxJson?.contextBlock || ctxJson?.contextText || "";
+                  const text = rawText ? String(rawText) : "";
+                  const count = Array.isArray(ctxJson?.memories)
+                    ? ctxJson.memories.length
+                    : text
+                    ? text.split(/\r?\n/).filter((l) => /^\s*[-•*]/.test(l)).length
+                    : 0;
+                  return { text, count };
                 }
               } catch {}
-              return "";
+              return { text: "", count: 0 };
             })()
-          : Promise.resolve("");
+          : Promise.resolve({ text: "", count: 0 });
 
         const lpCached = learningProfileCache.get(uid);
         const lpPromise =
@@ -1610,10 +1641,10 @@ export async function buildAdiSystemInstruction(options: {
                 new Promise<null>((resolve) => setTimeout(() => resolve(null), memoryContextTimeoutMs)),
               ]).catch(() => null);
 
-        const [memVal, v2CtxVal, profile] = await Promise.all([memPromise, v2CtxPromise, lpPromise]);
+        const [memVal, v2CtxRes, profile] = await Promise.all([memPromise, v2CtxPromise, lpPromise]);
         if (memVal) userMemory = memVal;
-        if (v2CtxVal) {
-          userMemory = userMemory ? `${userMemory}\n\n${v2CtxVal}` : v2CtxVal;
+        if (v2CtxRes.text) {
+          userMemory = userMemory ? `${userMemory}\n\n${v2CtxRes.text}` : v2CtxRes.text;
         }
         if (profile) {
           try {
@@ -1622,6 +1653,18 @@ export async function buildAdiSystemInstruction(options: {
               topicPerformances: JSON.parse(profile.topicPerformances || "{}"),
             };
           } catch {}
+        }
+        if (memoriesEnabled && onMemoryEvent) {
+          const v1Count = memVal
+            ? memVal
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter((l) => l.length > 0 && !l.startsWith("#")).length
+            : 0;
+          onMemoryEvent("done", {
+            count: v1Count + v2CtxRes.count,
+            hasProfile: Boolean(profile),
+          });
         }
       }
     } catch (e) {
@@ -1911,16 +1954,24 @@ export async function chatWithAdi(
   });
 
   // Pre-process attachments in parallel to convert unsupported formats like SVG to WebP
+  const convertedSvgSet = new Set<string>();
+  const skippedSvgItems: Array<{ fileName?: string; mimeType: string; size?: number }> = [];
   await Promise.all(
     trimmedMessages.map(async (msg) => {
       if (msg.attachments && msg.attachments.length > 0) {
         const convertedList = await Promise.all(
-          msg.attachments.map(async (data) => {
+          msg.attachments.map(async (data, attIdx) => {
             const mime = data.match(/data:(.*?);/)?.[1] || "";
             if (mime.includes("svg")) {
               const converted = await compressImageBase64(data, 0.9, 1024);
-              if (!converted.includes("svg")) return converted;
+              if (!converted.includes("svg")) {
+                convertedSvgSet.add(converted);
+                return converted;
+              }
               console.warn("Skipped unsupported SVG attachment.");
+              const meta = msg.mediaItems?.[attIdx];
+              const approxSize = data.includes(",") ? Math.floor((data.split(",")[1].length * 3) / 4) : undefined;
+              skippedSvgItems.push({ fileName: meta?.fileName || "attachment.svg", mimeType: mime, size: approxSize });
               return null;
             }
             return data;
@@ -1931,12 +1982,32 @@ export async function chatWithAdi(
     })
   );
 
-
-  let readingFileEventId: string | undefined = undefined;
-  if (messages[messages.length - 1]?.attachments?.length) {
-      const numFiles = messages[messages.length - 1].attachments.length;
-      const desc = numFiles > 1 ? `Reading ${numFiles} files...` : undefined;
-      readingFileEventId = activityManager.addEvent('FILE_READING', 'Reading the provided file', 'running', desc);
+  for (const skipped of skippedSvgItems) {
+    activityManager.addEvent(
+      'ATTACHMENT_PROCESSING',
+      skipped.fileName || 'Unsupported attachment',
+      'completed',
+      'Unsupported type, skipped',
+      {
+        handlerExecuted: true,
+        hasResult: true,
+        resultSummary: 'Unsupported type, skipped',
+        argsSummary: {
+          fileName: skipped.fileName,
+          mimeType: skipped.mimeType,
+          ...(skipped.size ? { size: skipped.size } : {}),
+        },
+        details: {
+          fileName: skipped.fileName,
+          mimeType: skipped.mimeType,
+          ...(skipped.size ? { size: skipped.size } : {}),
+          outcome: 'Unsupported type, skipped',
+        },
+      },
+      undefined,
+      undefined,
+      'system'
+    );
   }
 
   const lastUserMsgContent = messages[messages.length - 1]?.content || "";
@@ -1980,25 +2051,200 @@ export async function chatWithAdi(
     }
   }
 
+  type AttachmentCategory = "image" | "video" | "audio" | "document";
+  const getAttachmentCategory = (
+    mime?: string,
+    fileName?: string,
+    mediaType?: string
+  ): AttachmentCategory => {
+    const m = String(mime || "").toLowerCase();
+    const n = String(fileName || "").toLowerCase();
+    const t = String(mediaType || "").toLowerCase();
+    if (m.startsWith("video/") || t === "video" || /\.(mp4|webm|mov|mkv|avi|m4v|3gp)$/i.test(n)) {
+      return "video";
+    }
+    if (m.startsWith("audio/") || t === "audio" || /\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i.test(n)) {
+      return "audio";
+    }
+    if (m.startsWith("image/") || t === "image" || /\.(png|jpe?g|webp|gif|svg|bmp|heic)$/i.test(n)) {
+      return "image";
+    }
+    return "document";
+  };
+
+  const getAttachmentActionTitle = (
+    cat: AttachmentCategory,
+    phase: "running" | "completed" | "failed"
+  ): string => {
+    if (cat === "video") {
+      return phase === "running"
+        ? "Analysing video"
+        : phase === "failed"
+        ? "Video analysis failed"
+        : "Analysed video";
+    }
+    if (cat === "audio") {
+      return phase === "running"
+        ? "Analysing audio"
+        : phase === "failed"
+        ? "Audio analysis failed"
+        : "Analysed audio";
+    }
+    if (cat === "image") {
+      return phase === "running"
+        ? "Analysing image"
+        : phase === "failed"
+        ? "Image analysis failed"
+        : "Analysed image";
+    }
+    return phase === "running"
+      ? "Reading document"
+      : phase === "failed"
+      ? "Could not read document"
+      : "Read document";
+  };
+
+  type PendingInlineAttachment = {
+    eventId: string;
+    category: AttachmentCategory;
+    fileName?: string;
+    mimeType: string;
+    size: number;
+    pageCount?: number;
+    outcomeSummary: string;
+  };
+  const inlineAttachmentTasks: PendingInlineAttachment[] = [];
+  let inlineAttachmentsFinalized = false;
+  const finalizeInlineAttachments = (
+    status: "completed" | "failed",
+    errorMsg?: string
+  ) => {
+    if (inlineAttachmentsFinalized || inlineAttachmentTasks.length === 0) return;
+    inlineAttachmentsFinalized = true;
+    for (const task of inlineAttachmentTasks) {
+      const doneSummary =
+        status === "completed"
+          ? task.outcomeSummary
+          : errorMsg || getAttachmentActionTitle(task.category, "failed");
+      activityManager.updateEvent(task.eventId, status, doneSummary, {
+        title: getAttachmentActionTitle(task.category, status),
+        handlerExecuted: true,
+        hasResult: status === "completed",
+        resultSummary: doneSummary,
+        ...(status === "failed" ? { error: errorMsg || doneSummary } : {}),
+        argsSummary: {
+          ...(task.fileName ? { fileName: task.fileName } : {}),
+          mimeType: task.mimeType,
+          size: task.size,
+          category: task.category,
+          ...(typeof task.pageCount === "number" ? { pageCount: task.pageCount } : {}),
+        },
+        details: {
+          ...(task.fileName ? { fileName: task.fileName } : {}),
+          mimeType: task.mimeType,
+          size: task.size,
+          category: task.category,
+          isImage: task.category === "image",
+          isVideo: task.category === "video",
+          isAudio: task.category === "audio",
+          ...(typeof task.pageCount === "number" ? { pageCount: task.pageCount } : {}),
+          outcome: doneSummary,
+        },
+      });
+    }
+  };
+
   if (uniqueAttTasks.length > 0) {
     const { getMediaBase64ForGemini } = await import("./mediaStorage");
     await Promise.all(
       uniqueAttTasks.map(async ({ att, mediaMeta, fileName }) => {
+        const initialMime = inferMimeFromUrlOrMeta(att, mediaMeta?.mimeType || "", mediaMeta);
+        const initialCat = getAttachmentCategory(
+          initialMime,
+          fileName,
+          att.startsWith("data:video/")
+            ? "video"
+            : att.startsWith("data:audio/")
+            ? "audio"
+            : att.startsWith("data:image/")
+            ? "image"
+            : mediaMeta?.type
+        );
+        const initialLabel = getAttachmentActionTitle(initialCat, "running");
+        const initialSize = mediaMeta?.size;
+        const attEvId = activityManager.addEvent(
+          'ATTACHMENT_PROCESSING',
+          initialLabel,
+          'running',
+          fileName || undefined,
+          {
+            handlerExecuted: false,
+            argsSummary: {
+              ...(fileName ? { fileName } : {}),
+              ...(initialMime ? { mimeType: initialMime } : {}),
+              ...(typeof initialSize === "number" ? { size: initialSize } : {}),
+              category: initialCat,
+            },
+            details: {
+              ...(fileName ? { fileName } : {}),
+              ...(initialMime ? { mimeType: initialMime } : {}),
+              ...(typeof initialSize === "number" ? { size: initialSize } : {}),
+              category: initialCat,
+              isImage: initialCat === "image",
+              isVideo: initialCat === "video",
+              isAudio: initialCat === "audio",
+            },
+          },
+          undefined,
+          undefined,
+          'system'
+        );
+
         try {
           const res = await getMediaBase64ForGemini(att);
           if (res && res.data) {
             const normalizedMime = inferMimeFromUrlOrMeta(att, res.mimeType, mediaMeta);
+            const resolvedCat = getAttachmentCategory(normalizedMime, fileName, mediaMeta?.type);
+            const approxBytes = initialSize ?? Math.floor((res.data.length * 3) / 4);
             let extractedText: string | undefined;
             let pdfPageImages: Array<{ mimeType: string; data: string }> | undefined;
+            let didClientExtract = false;
+            let outcomeSummary = convertedSvgSet.has(att)
+              ? "Converted SVG and analysed"
+              : resolvedCat === "video"
+              ? "Analysed video"
+              : resolvedCat === "audio"
+              ? "Analysed audio"
+              : resolvedCat === "image"
+              ? "Analysed image"
+              : "Analysed document";
+            let pageCount: number | undefined;
 
             if (isDocxAttachment(normalizedMime, fileName)) {
+              didClientExtract = true;
               extractedText = (await extractTextFromDocxBase64(res.data)) || undefined;
+              outcomeSummary = extractedText
+                ? `Extracted ${extractedText.length.toLocaleString()} chars of text`
+                : "No extractable text found";
             } else if (isTextLikeAttachment(normalizedMime, fileName)) {
+              didClientExtract = true;
               extractedText = decodeBase64ToUtf8(res.data) || undefined;
+              outcomeSummary = extractedText
+                ? `Extracted ${extractedText.length.toLocaleString()} chars of text`
+                : "No extractable text found";
             } else if (isPdfAttachment(normalizedMime, fileName) && activeEngine === "puter") {
+              didClientExtract = true;
               const pdfRes = await extractPdfContentFromBase64(res.data);
               extractedText = pdfRes.text;
               pdfPageImages = pdfRes.pageImages;
+              pageCount = pdfRes.pageCount;
+              if (extractedText && pdfRes.extractedPages) {
+                outcomeSummary = `Extracted ${pdfRes.extractedPages} ${pdfRes.extractedPages === 1 ? "page" : "pages"} of text`;
+              } else if (pdfPageImages && pdfPageImages.length > 0) {
+                outcomeSummary = `Rendered ${pdfPageImages.length} scanned ${pdfPageImages.length === 1 ? "page" : "pages"} for vision`;
+              } else {
+                outcomeSummary = "No extractable text found";
+              }
             }
 
             resolvedAttachmentsMap.set(att, {
@@ -2008,9 +2254,84 @@ export async function chatWithAdi(
               extractedText,
               pdfPageImages,
             });
+
+            if (didClientExtract) {
+              activityManager.updateEvent(attEvId, 'completed', outcomeSummary, {
+                title: getAttachmentActionTitle(resolvedCat, "completed"),
+                handlerExecuted: true,
+                hasResult: true,
+                resultSummary: outcomeSummary,
+                argsSummary: {
+                  ...(fileName ? { fileName } : {}),
+                  mimeType: normalizedMime,
+                  size: approxBytes,
+                  category: resolvedCat,
+                  ...(typeof pageCount === "number" ? { pageCount } : {}),
+                },
+                details: {
+                  ...(fileName ? { fileName } : {}),
+                  mimeType: normalizedMime,
+                  size: approxBytes,
+                  category: resolvedCat,
+                  isImage: resolvedCat === "image",
+                  isVideo: resolvedCat === "video",
+                  isAudio: resolvedCat === "audio",
+                  ...(typeof pageCount === "number" ? { pageCount } : {}),
+                  outcome: outcomeSummary,
+                },
+              });
+            } else {
+              // Keep inline media (video, image, audio, native PDF) running until the model call completes/fails
+              // so the duration reflects real multimodal analysis rather than base64 decoding.
+              inlineAttachmentTasks.push({
+                eventId: attEvId,
+                category: resolvedCat,
+                fileName,
+                mimeType: normalizedMime,
+                size: approxBytes,
+                pageCount,
+                outcomeSummary,
+              });
+              activityManager.updateEvent(attEvId, 'running', fileName || undefined, {
+                title: getAttachmentActionTitle(resolvedCat, "running"),
+                handlerExecuted: false,
+                argsSummary: {
+                  ...(fileName ? { fileName } : {}),
+                  mimeType: normalizedMime,
+                  size: approxBytes,
+                  category: resolvedCat,
+                  ...(typeof pageCount === "number" ? { pageCount } : {}),
+                },
+                details: {
+                  ...(fileName ? { fileName } : {}),
+                  mimeType: normalizedMime,
+                  size: approxBytes,
+                  category: resolvedCat,
+                  isImage: resolvedCat === "image",
+                  isVideo: resolvedCat === "video",
+                  isAudio: resolvedCat === "audio",
+                  ...(typeof pageCount === "number" ? { pageCount } : {}),
+                },
+              });
+            }
+          } else {
+            activityManager.updateEvent(attEvId, 'failed', 'Could not read attachment', {
+              title: getAttachmentActionTitle(initialCat, "failed"),
+              handlerExecuted: true,
+              hasResult: true,
+              resultSummary: 'Could not read attachment',
+              error: 'Attachment data was empty or unavailable',
+            });
           }
-        } catch (attErr) {
+        } catch (attErr: any) {
           console.warn("[Attachment Resolve Notice]:", attErr);
+          activityManager.updateEvent(attEvId, 'failed', attErr?.message || 'Could not process attachment', {
+            title: getAttachmentActionTitle(initialCat, "failed"),
+            handlerExecuted: true,
+            hasResult: true,
+            resultSummary: 'Could not process attachment',
+            error: attErr?.message || 'Could not process attachment',
+          });
         }
       })
     );
@@ -2173,6 +2494,52 @@ export async function chatWithAdi(
     predictedPuterModel = (modelType === "flash" || modelType === "standard") ? "gpt-4o-mini" : "deepseek-chat";
   }
   const astraPrimarySpec = activeEngine === "adi_ai" ? getAdiAstraFamilyChain(astraFamily)[0] : undefined;
+  const formatModelCallMeta = (
+    rawModelId: string,
+    engineUsed: 'adi_ai' | 'gemini' | 'puter',
+    fallbackUsed: boolean
+  ): {
+    modelId: string;
+    displayName: string;
+    modelPublicId?: string;
+    engine: 'adi_ai' | 'gemini' | 'puter';
+    fallbackUsed: boolean;
+  } => {
+    if (engineUsed === "adi_ai") {
+      if (adiType === "codex" || modelType === "codex") {
+        return {
+          modelId: "adi-astra-2.0-codex",
+          displayName: "Adi Codex 2.0",
+          modelPublicId: "adi-astra-2.0-codex",
+          engine: "adi_ai",
+          fallbackUsed,
+        };
+      }
+      const astraSpec =
+        resolveAdiAstraPublicByProviderModel(rawModelId, astraFamily) ||
+        astraPrimarySpec ||
+        getAdiAstraFamilyChain(astraFamily)[0];
+      const displayName =
+        astraSpec?.displayName ||
+        ADI_ASTRA_CHAT_FAMILIES[astraFamily]?.label ||
+        "Adi Astra";
+      const publicId = astraSpec?.publicId || `adi-astra-${astraFamily}`;
+      return {
+        modelId: publicId,
+        displayName,
+        modelPublicId: publicId,
+        engine: "adi_ai",
+        fallbackUsed,
+      };
+    }
+    return {
+      modelId: rawModelId,
+      displayName: rawModelId,
+      engine: engineUsed,
+      fallbackUsed,
+    };
+  };
+  const isNewChatFirstTurn = normalizedMessages.filter((m) => m.role === "user").length <= 1;
   const predictedGeminiPrimary =
     activeEngine === "adi_ai"
       ? (modelType === "codex" || adiType === "codex"
@@ -2208,6 +2575,7 @@ export async function chatWithAdi(
   );
 
   // Build unified Adi AI system instructions with accurate engine & model context
+  let memoryEventId: string | undefined;
   let dynamicInstruction = await buildAdiSystemInstruction({
     modelType,
     adiType,
@@ -2222,6 +2590,37 @@ export async function chatWithAdi(
     hasPlugins: hasConnectedPlugins,
     hasWebSearch: shouldSearchWebIntent,
     compactMode: isSimpleConversationalTurn,
+    onMemoryEvent: (phase, info) => {
+      // Only show memory retrieval in the timeline on the first turn of a new personalized chat
+      if (isUnpersonalized || !isNewChatFirstTurn) return;
+      if (phase === "start") {
+        memoryEventId = activityManager.addEvent(
+          "MEMORY_RETRIEVAL",
+          "Recalling memories",
+          "running",
+          undefined,
+          { handlerExecuted: false },
+          undefined,
+          undefined,
+          "system"
+        );
+      } else if (phase === "done" && memoryEventId) {
+        const count = info?.count ?? 0;
+        const summary =
+          count > 0
+            ? "Recalled memories"
+            : info?.hasProfile
+            ? "Loaded learning profile"
+            : "Checked memories";
+        activityManager.updateEvent(memoryEventId, "completed", summary, {
+          title: summary,
+          handlerExecuted: true,
+          hasResult: true,
+          resultSummary: summary,
+          details: { hasProfile: Boolean(info?.hasProfile) },
+        });
+      }
+    },
   });
 
   // Discover server-side AUTE tools without blocking simple conversational Lite turns
@@ -2330,7 +2729,6 @@ export async function chatWithAdi(
 
       if (activityManager) {
         activityManager.updateEvent(analysisEventId, 'completed', 'Request analysed (Puter Engine)');
-        if (readingFileEventId) activityManager.updateEvent(readingFileEventId, 'completed', 'Finished reading');
         activityManager.addEvent('PLANNING', 'Thinking...', 'running');
         if (puterHasSearchIntent) {
           puterWebEventId = activityManager.addEvent(
@@ -2338,7 +2736,7 @@ export async function chatWithAdi(
             'Searching the web...',
             'running',
             undefined,
-            { toolName: 'web_search', argsSummary: { query: currentLastUserMsgForEvents.replace(/\[web search active[^\]]*\]/gi, "").trim() } },
+            { toolName: 'web_search', handlerExecuted: false, argsSummary: { query: currentLastUserMsgForEvents.replace(/\[web search active[^\]]*\]/gi, "").trim() } },
             undefined,
             undefined,
             'tool'
@@ -2375,6 +2773,7 @@ export async function chatWithAdi(
                 'completed',
                 extracted.length > 0 ? `Found ${extracted.length} sources` : 'Search complete',
                 {
+                  handlerExecuted: true,
                   hasResult: true,
                   resultSummary: extracted.length > 0 ? `Found ${extracted.length} sources` : 'No sources returned',
                   details: { args: { query: cleanedSearchQuery }, sourceCount: extracted.length },
@@ -2386,12 +2785,12 @@ export async function chatWithAdi(
         } catch (puterSearchErr: any) {
           console.warn("[Puter Live Search Grounding Notice]:", puterSearchErr?.message?.slice(0, 120));
           if (puterWebEventId) {
-            activityManager.updateEvent(puterWebEventId, 'failed', puterSearchErr?.message || 'Web search failed', { hasResult: true });
+            activityManager.updateEvent(puterWebEventId, 'failed', puterSearchErr?.message || 'Web search failed', { handlerExecuted: true, hasResult: true });
             puterWebEventId = undefined;
           }
         } finally {
           if (puterWebEventId) {
-            activityManager.updateEvent(puterWebEventId, 'completed', undefined, { hasResult: false });
+            activityManager.updateEvent(puterWebEventId, 'completed', undefined, { handlerExecuted: false, hasResult: false });
             puterWebEventId = undefined;
           }
         }
@@ -2526,6 +2925,34 @@ export async function chatWithAdi(
         switchNotice?: string;
       };
 
+      const puterModelEvId = activityManager.addEvent(
+        "MODEL_CALL",
+        `Calling ${puterModel}`,
+        "running",
+        undefined,
+        {
+          handlerExecuted: false,
+          argsSummary: {
+            modelId: puterModel,
+            initialModelId: puterModel,
+            engine: "puter",
+            thinkingMode: actualThinkingUsed,
+            isDeepThinking: actualThinkingUsed === "deep",
+          },
+          details: {
+            modelId: puterModel,
+            initialModelId: puterModel,
+            engine: "puter",
+            fallbackUsed: false,
+            thinkingMode: actualThinkingUsed,
+            isDeepThinking: actualThinkingUsed === "deep",
+          },
+        },
+        undefined,
+        undefined,
+        "system"
+      );
+
       if (puterAvailableTools.length > 0 && !isCanvasMode) {
         puterRes = await streamPuterChatWithTools({
           messages: puterMessages,
@@ -2534,7 +2961,7 @@ export async function chatWithAdi(
           onChunk: (chunkText) => {
             accumulatedText = chunkText;
             if (puterWebEventId) {
-              activityManager.updateEvent(puterWebEventId, "completed", "Search complete");
+              activityManager.updateEvent(puterWebEventId, "completed", "Search complete", { handlerExecuted: false, hasResult: false });
               puterWebEventId = undefined;
             }
             if (streamCallback) {
@@ -2558,6 +2985,7 @@ export async function chatWithAdi(
               undefined,
               {
                 toolName,
+                handlerExecuted: false,
                 argsSummary: args,
                 stateLabel: toolName.includes("open_webpage") ? "Opening website" : toolName === "run_command" ? "Running command" : "Executing tool",
                 details: { args },
@@ -2577,6 +3005,7 @@ export async function chatWithAdi(
                 );
                 if (res.provenance) collectedPuterPluginSources.push(res.provenance);
                 activityManager.updateEvent(evId, res.success ? "completed" : "failed", res.success ? `Completed ${toolName}` : res.error, {
+                  handlerExecuted: true,
                   hasResult: true,
                   resultSummary: res.success ? `Completed ${toolName}` : res.error,
                   details: { args, result: res.data },
@@ -2606,7 +3035,7 @@ export async function chatWithAdi(
                     })
                   : false;
                 if (!approved) {
-                  activityManager.updateEvent(evId, "cancelled", "User denied tool confirmation", { hasResult: true });
+                  activityManager.updateEvent(evId, "cancelled", "User denied tool confirmation", { handlerExecuted: false, hasResult: true });
                   return { success: false, error: "User denied confirmation for this action." };
                 }
                 execRes = await executeAuteTool({
@@ -2658,6 +3087,7 @@ export async function chatWithAdi(
                 execRes.success ? "completed" : "failed",
                 execRes.success ? (execRes.data?.stdout ? String(execRes.data.stdout).split("\n")[0].slice(0, 80) : `Completed ${toolName}`) : execRes.error,
                 {
+                  handlerExecuted: Boolean((execRes as any).handlerExecuted ?? true),
                   hasResult: true,
                   ...(execOutput !== undefined ? { output: execOutput } : {}),
                   details: {
@@ -2679,7 +3109,7 @@ export async function chatWithAdi(
                 artifacts: newArtifacts,
               };
             } catch (toolErr: any) {
-              activityManager.updateEvent(evId, "failed", toolErr?.message || "Tool error", { hasResult: true });
+              activityManager.updateEvent(evId, "failed", toolErr?.message || "Tool error", { handlerExecuted: true, hasResult: true });
               return { success: false, error: toolErr?.message || "Tool execution failed" };
             }
           },
@@ -2693,7 +3123,7 @@ export async function chatWithAdi(
           (chunkText) => {
             accumulatedText = chunkText;
             if (puterWebEventId) {
-              activityManager.updateEvent(puterWebEventId, 'completed', 'Search complete');
+              activityManager.updateEvent(puterWebEventId, 'completed', 'Search complete', { handlerExecuted: false, hasResult: false });
               puterWebEventId = undefined;
             }
             if (streamCallback) {
@@ -2710,6 +3140,35 @@ export async function chatWithAdi(
           abortSignal
         );
       }
+
+      const resolvedPuterModel = puterRes.actualModelUsed || puterModel;
+      const puterFallbackUsed = Boolean(puterRes.fallbackTriggered || resolvedPuterModel !== puterModel);
+      activityManager.updateEvent(
+        puterModelEvId,
+        "completed",
+        puterFallbackUsed ? `Fallback from ${puterModel}` : undefined,
+        {
+          handlerExecuted: true,
+          hasResult: true,
+          resultSummary: puterFallbackUsed ? `${resolvedPuterModel} (fallback)` : resolvedPuterModel,
+          argsSummary: {
+            modelId: resolvedPuterModel,
+            initialModelId: puterModel,
+            engine: puterRes.actualEngine || "puter",
+            thinkingMode: actualThinkingUsed,
+            isDeepThinking: actualThinkingUsed === "deep",
+          },
+          details: {
+            modelId: resolvedPuterModel,
+            initialModelId: puterModel,
+            engine: puterRes.actualEngine || "puter",
+            fallbackUsed: puterFallbackUsed,
+            thinkingMode: actualThinkingUsed,
+            isDeepThinking: actualThinkingUsed === "deep",
+          },
+        }
+      );
+      finalizeInlineAttachments("completed");
 
       let finalResponseText = puterRes.text || accumulatedText;
 
@@ -2821,7 +3280,22 @@ export async function chatWithAdi(
               : hasExplicitUserImgApi
               ? imageApiModel
               : "puter";
-            const { result: imgResult } = await imgService.generate(selectedImageModel, {
+            const puterImgEvId = activityManager.addEvent(
+              'IMAGE_GENERATION',
+              'Generating image',
+              'running',
+              undefined,
+              {
+                toolName: 'generateImage',
+                handlerExecuted: false,
+                argsSummary: { prompt: String(prompt || '').slice(0, 120), model: selectedImageModel },
+                details: { args: { prompt: String(prompt || '').slice(0, 240), model: selectedImageModel, aspectRatio: requestedRatio } },
+              },
+              undefined,
+              undefined,
+              'tool'
+            );
+            const { result: imgResult, providerName: puterImgProvider } = await imgService.generate(selectedImageModel, {
               prompt,
               aspectRatio: requestedRatio,
               useLastUploadedImage: Boolean(isEditing && lastUploadedImgBase64),
@@ -2831,6 +3305,17 @@ export async function chatWithAdi(
 
             if (imgResult && imgResult.imageUrl) {
               generatedImagesArr.push(imgResult.imageUrl);
+              activityManager.updateEvent(puterImgEvId, 'completed', puterImgProvider || 'Image generated', {
+                handlerExecuted: true,
+                hasResult: true,
+                resultSummary: puterImgProvider ? `Generated via ${puterImgProvider}` : 'Generated image',
+              });
+            } else {
+              activityManager.updateEvent(puterImgEvId, 'failed', 'Image generation produced no result', {
+                handlerExecuted: true,
+                hasResult: true,
+                resultSummary: 'No image returned',
+              });
             }
             finalResponseText = finalResponseText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, "\n\n").trim();
             if (!finalResponseText && generatedImagesArr.length > 0) {
@@ -2903,38 +3388,93 @@ export async function chatWithAdi(
             const requestedDuration = extractRequestedVideoDuration(`${currentLastUserMsg} ${prompt}`.trim());
             const { MediaGenerationManager } = await import('../providers/MediaGenerationManager');
             const manager = new MediaGenerationManager();
-            const { url, provider } = await manager.generateVideo(
-              { prompt, aspectRatio: requestedVidRatio, duration: requestedDuration, referenceImage: refImageForVid },
-              videoApiModel
+            const puterVidEvId = activityManager.addEvent(
+              'VIDEO_GENERATION',
+              'Generating video',
+              'running',
+              undefined,
+              {
+                toolName: 'generateVideo',
+                handlerExecuted: false,
+                argsSummary: { prompt: String(prompt || '').slice(0, 120), aspectRatio: requestedVidRatio },
+                details: { args: { prompt: String(prompt || '').slice(0, 240), aspectRatio: requestedVidRatio, duration: requestedDuration } },
+              },
+              undefined,
+              undefined,
+              'tool'
             );
-            if (url) {
-              let persistentVideoUrl = url;
-              try {
-                if (url.startsWith("blob:")) {
-                  const vidResp = await fetch(url);
-                  const vidBlob = await vidResp.blob();
-                  if (vidBlob.size > 0) {
-                    const { uploadMediaFile } = await import("./mediaStorage");
-                    const vidMeta = await uploadMediaFile(vidBlob, { type: "video", fileName: `video_${Date.now()}.mp4` });
-                    if (vidMeta?.downloadURL && vidMeta.downloadURL.startsWith("http")) {
-                      persistentVideoUrl = vidMeta.downloadURL;
+            let puterVidCompleted = false;
+            try {
+              const { url, provider } = await manager.generateVideo(
+                { prompt, aspectRatio: requestedVidRatio, duration: requestedDuration, referenceImage: refImageForVid },
+                videoApiModel
+              );
+              puterVidCompleted = Boolean(url);
+              activityManager.updateEvent(
+                puterVidEvId,
+                url ? 'completed' : 'failed',
+                url ? `Generated via ${provider}` : 'No video returned',
+                { handlerExecuted: true, hasResult: true, resultSummary: url ? `Generated via ${provider}` : 'No video returned' }
+              );
+              if (url) {
+                let persistentVideoUrl = url;
+                if (url.startsWith("blob:") || url.startsWith("data:")) {
+                  const vidUploadEvId = activityManager.addEvent(
+                    'STORAGE_UPLOAD',
+                    'Uploading video',
+                    'running',
+                    undefined,
+                    { handlerExecuted: false, argsSummary: { type: 'video' } },
+                    undefined,
+                    undefined,
+                    'system'
+                  );
+                  try {
+                    if (url.startsWith("blob:")) {
+                      const vidResp = await fetch(url);
+                      const vidBlob = await vidResp.blob();
+                      if (vidBlob.size > 0) {
+                        const { uploadMediaFile } = await import("./mediaStorage");
+                        const vidMeta = await uploadMediaFile(vidBlob, { type: "video", fileName: `video_${Date.now()}.mp4` });
+                        if (vidMeta?.downloadURL && vidMeta.downloadURL.startsWith("http")) {
+                          persistentVideoUrl = vidMeta.downloadURL;
+                        }
+                      }
+                    } else if (url.startsWith("data:")) {
+                      const { uploadBase64Media } = await import("./mediaStorage");
+                      const vidMeta = await uploadBase64Media(url, { type: "video", fileName: `video_${Date.now()}.mp4` });
+                      if (vidMeta?.downloadURL && vidMeta.downloadURL.startsWith("http")) {
+                        persistentVideoUrl = vidMeta.downloadURL;
+                      }
                     }
-                  }
-                } else if (url.startsWith("data:")) {
-                  const { uploadBase64Media } = await import("./mediaStorage");
-                  const vidMeta = await uploadBase64Media(url, { type: "video", fileName: `video_${Date.now()}.mp4` });
-                  if (vidMeta?.downloadURL && vidMeta.downloadURL.startsWith("http")) {
-                    persistentVideoUrl = vidMeta.downloadURL;
+                    activityManager.updateEvent(vidUploadEvId, 'completed', 'Uploaded video to storage', {
+                      handlerExecuted: true,
+                      hasResult: true,
+                      resultSummary: persistentVideoUrl.startsWith("http") ? 'Saved to cloud storage' : 'Kept locally',
+                    });
+                  } catch (upErr: any) {
+                    activityManager.updateEvent(vidUploadEvId, 'failed', upErr?.message || 'Storage upload failed', {
+                      handlerExecuted: true,
+                      hasResult: true,
+                    });
                   }
                 }
-              } catch {}
 
-              generatedVideosArr.push(persistentVideoUrl);
-              const videoMarkdown = `\n\n<adi-video src="${persistentVideoUrl}" data-prompt="${encodeURIComponent(prompt)}" data-provider="${encodeURIComponent(provider)}"></adi-video>\n\n`;
-              finalResponseText = finalResponseText.replace(videoTagRegex, videoMarkdown);
-              if (!finalResponseText.includes("<adi-video")) {
-                finalResponseText += videoMarkdown;
+                generatedVideosArr.push(persistentVideoUrl);
+                const videoMarkdown = `\n\n<adi-video src="${persistentVideoUrl}" data-prompt="${encodeURIComponent(prompt)}" data-provider="${encodeURIComponent(provider)}"></adi-video>\n\n`;
+                finalResponseText = finalResponseText.replace(videoTagRegex, videoMarkdown);
+                if (!finalResponseText.includes("<adi-video")) {
+                  finalResponseText += videoMarkdown;
+                }
               }
+            } catch (innerVidErr: any) {
+              if (!puterVidCompleted) {
+                activityManager.updateEvent(puterVidEvId, 'failed', innerVidErr?.message || 'Video generation failed', {
+                  handlerExecuted: true,
+                  hasResult: true,
+                });
+              }
+              throw innerVidErr;
             }
           } catch (vidErr: any) {
             console.warn("[Puter Video Gen Notice]:", vidErr.message);
@@ -2968,39 +3508,94 @@ export async function chatWithAdi(
             checkAndApplyMusicLimits();
             const { MediaGenerationManager } = await import('../providers/MediaGenerationManager');
             const manager = new MediaGenerationManager();
-            const { url: audioUrl, mimeType } = await manager.generateMusic(
-              { prompt: musicPrompt, length: musicLength },
-              videoApiModel
+            const puterMusicEvId = activityManager.addEvent(
+              'MUSIC_GENERATION',
+              'Generating music',
+              'running',
+              undefined,
+              {
+                toolName: 'generateMusic',
+                handlerExecuted: false,
+                argsSummary: { prompt: String(musicPrompt || '').slice(0, 120), length: musicLength },
+                details: { args: { prompt: String(musicPrompt || '').slice(0, 240), length: musicLength } },
+              },
+              undefined,
+              undefined,
+              'tool'
             );
-            if (audioUrl) {
-              let persistentAudioUrl = audioUrl;
-              try {
-                const ext = mimeType?.includes("wav") ? "wav" : mimeType?.includes("ogg") ? "ogg" : "mp3";
-                if (audioUrl.startsWith("data:")) {
-                  const { uploadBase64Media } = await import("./mediaStorage");
-                  const audioMeta = await uploadBase64Media(audioUrl, {
-                    type: "audio",
-                    fileName: `music_${Date.now()}.${ext}`
-                  });
-                  if (audioMeta?.downloadURL) persistentAudioUrl = audioMeta.downloadURL;
-                } else if (audioUrl.startsWith("blob:")) {
-                  const audResp = await fetch(audioUrl);
-                  const audBlob = await audResp.blob();
-                  if (audBlob.size > 0) {
-                    const { uploadMediaFile } = await import("./mediaStorage");
-                    const audioMeta = await uploadMediaFile(audBlob, {
-                      type: "audio",
-                      fileName: `music_${Date.now()}.${ext}`
+            let puterMusicCompleted = false;
+            try {
+              const { url: audioUrl, mimeType } = await manager.generateMusic(
+                { prompt: musicPrompt, length: musicLength },
+                videoApiModel
+              );
+              puterMusicCompleted = Boolean(audioUrl);
+              activityManager.updateEvent(
+                puterMusicEvId,
+                audioUrl ? 'completed' : 'failed',
+                audioUrl ? 'Generated music track' : 'No music generated',
+                { handlerExecuted: true, hasResult: true, resultSummary: audioUrl ? 'Generated music track' : 'No music generated' }
+              );
+              if (audioUrl) {
+                let persistentAudioUrl = audioUrl;
+                if (audioUrl.startsWith("data:") || audioUrl.startsWith("blob:")) {
+                  const audUploadEvId = activityManager.addEvent(
+                    'STORAGE_UPLOAD',
+                    'Uploading audio',
+                    'running',
+                    undefined,
+                    { handlerExecuted: false, argsSummary: { type: 'audio' } },
+                    undefined,
+                    undefined,
+                    'system'
+                  );
+                  try {
+                    const ext = mimeType?.includes("wav") ? "wav" : mimeType?.includes("ogg") ? "ogg" : "mp3";
+                    if (audioUrl.startsWith("data:")) {
+                      const { uploadBase64Media } = await import("./mediaStorage");
+                      const audioMeta = await uploadBase64Media(audioUrl, {
+                        type: "audio",
+                        fileName: `music_${Date.now()}.${ext}`
+                      });
+                      if (audioMeta?.downloadURL) persistentAudioUrl = audioMeta.downloadURL;
+                    } else if (audioUrl.startsWith("blob:")) {
+                      const audResp = await fetch(audioUrl);
+                      const audBlob = await audResp.blob();
+                      if (audBlob.size > 0) {
+                        const { uploadMediaFile } = await import("./mediaStorage");
+                        const audioMeta = await uploadMediaFile(audBlob, {
+                          type: "audio",
+                          fileName: `music_${Date.now()}.${ext}`
+                        });
+                        if (audioMeta?.downloadURL) persistentAudioUrl = audioMeta.downloadURL;
+                      }
+                    }
+                    activityManager.updateEvent(audUploadEvId, 'completed', 'Uploaded audio to storage', {
+                      handlerExecuted: true,
+                      hasResult: true,
+                      resultSummary: persistentAudioUrl.startsWith("http") ? 'Saved to cloud storage' : 'Kept locally',
                     });
-                    if (audioMeta?.downloadURL) persistentAudioUrl = audioMeta.downloadURL;
+                  } catch (upErr: any) {
+                    activityManager.updateEvent(audUploadEvId, 'failed', upErr?.message || 'Storage upload failed', {
+                      handlerExecuted: true,
+                      hasResult: true,
+                    });
                   }
                 }
-              } catch {}
-              generatedAudiosArr.push(persistentAudioUrl);
-              finalResponseText = finalResponseText.replace(musicTagRegex, "\n\n").trim();
-              if (!finalResponseText) {
-                finalResponseText = "Here is your generated music track:";
+                generatedAudiosArr.push(persistentAudioUrl);
+                finalResponseText = finalResponseText.replace(musicTagRegex, "\n\n").trim();
+                if (!finalResponseText) {
+                  finalResponseText = "Here is your generated music track:";
+                }
               }
+            } catch (innerMusicErr: any) {
+              if (!puterMusicCompleted) {
+                activityManager.updateEvent(puterMusicEvId, 'failed', innerMusicErr?.message || 'Music generation failed', {
+                  handlerExecuted: true,
+                  hasResult: true,
+                });
+              }
+              throw innerMusicErr;
             }
           } catch (musicErr: any) {
             console.warn("[Puter Music Gen Notice]:", musicErr?.message);
@@ -3205,16 +3800,16 @@ export async function chatWithAdi(
             ? ThinkingLevel.HIGH
             : (isSimpleTask ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW);
         } else if (family === "flux") {
-          // Flux order: 2.8 Flux > 2.5 Flux > 2.2 Flux -> fast 3.1 Flash Lite rescue (adaptive MEDIUM/HIGH/XHIGH)
-          resolvedModels = Array.from(new Set([...familyModels, "gemini-3.1-flash-lite"]));
+          // Strict Flux isolation: 2.8 Flux -> 2.5 Flux -> 2.2 Flux (never cross into Lite/Pro)
+          resolvedModels = familyModels;
           temp = 0.7;
           // Prioritize snappy Flux latency by default (LOW thinking); reserve MEDIUM for complex tasks and HIGH for Deep Thinking
           thinkingLvlEnum = isDeepSelected
             ? ThinkingLevel.HIGH
             : (isHardTask ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW);
         } else {
-          // Pro order: 3.5 Pro > 3.1 Pro -> fast 3.1 Flash Lite rescue (adaptive HIGH/XHIGH)
-          resolvedModels = Array.from(new Set([...familyModels, "gemini-3.1-flash-lite"]));
+          // Strict Pro isolation: 3.5 Pro -> 3.1 Pro (never cross into Lite/Flux)
+          resolvedModels = familyModels;
           temp = 0.8;
           thinkingLvlEnum = isDeepSelected
             ? ThinkingLevel.HIGH
@@ -3224,7 +3819,7 @@ export async function chatWithAdi(
       }
 
       if (currentModelType === "flash" || currentModelType === "flux") {
-        resolvedModels = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-4-hydrogen"];
+        resolvedModels = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-4-hydrogen"];
         temp = 0.7;
         thinkingLvlEnum = isDeepSelected
           ? (isSimpleTask ? ThinkingLevel.MEDIUM : ThinkingLevel.HIGH)
@@ -3559,9 +4154,9 @@ export async function chatWithAdi(
           ]
         };
         
+      let modelCallEvId: string | undefined;
       try {
         activityManager.updateEvent(analysisEventId, 'completed', 'Identified the main concepts');
-        if (readingFileEventId) activityManager.updateEvent(readingFileEventId, 'completed', 'Finished reading');
         activityManager.addEvent('PLANNING', 'Thinking...', 'running');
         if (shouldSearchWeb && !activeWebSearchEventId) {
           activeWebSearchEventId = activityManager.addEvent('WEB_SEARCH', 'Searching the web...', 'running');
@@ -3598,6 +4193,39 @@ export async function chatWithAdi(
         let initialRequestedModel = targetModels[0];
         let lastFailureReasonType: "demand" | "quota" | "error" = "demand";
         let attempt = 0;
+
+        const initialModelMeta = formatModelCallMeta(initialRequestedModel, activeEngine, false);
+        modelCallEvId = activityManager.addEvent(
+          "MODEL_CALL",
+          `Calling ${initialModelMeta.displayName}`,
+          "running",
+          undefined,
+          {
+            handlerExecuted: false,
+            argsSummary: {
+              modelId: initialModelMeta.modelId,
+              displayName: initialModelMeta.displayName,
+              ...(initialModelMeta.modelPublicId ? { modelPublicId: initialModelMeta.modelPublicId } : {}),
+              initialModelId: initialModelMeta.modelId,
+              engine: initialModelMeta.engine,
+              thinkingMode: actualThinkingUsed,
+              isDeepThinking: actualThinkingUsed === "deep",
+            },
+            details: {
+              modelId: initialModelMeta.modelId,
+              displayName: initialModelMeta.displayName,
+              ...(initialModelMeta.modelPublicId ? { modelPublicId: initialModelMeta.modelPublicId } : {}),
+              initialModelId: initialModelMeta.modelId,
+              engine: initialModelMeta.engine,
+              fallbackUsed: false,
+              thinkingMode: actualThinkingUsed,
+              isDeepThinking: actualThinkingUsed === "deep",
+            },
+          },
+          undefined,
+          undefined,
+          "system"
+        );
 
         for (; attempt < targetModels.length && !streamEstablished; attempt++) {
             targetModel = targetModels[attempt];
@@ -3777,6 +4405,43 @@ export async function chatWithAdi(
           console.warn(`[Adi AI Switch] ${switchNotice}`);
         }
 
+        if (streamEstablished && modelCallEvId) {
+          const usedFallback = Boolean(fallbackTriggered || attempt > 0 || targetModel !== initialRequestedModel);
+          const initMeta = formatModelCallMeta(initialRequestedModel, activeEngine, false);
+          const usedMeta = formatModelCallMeta(targetModel, activeEngine, usedFallback);
+          activityManager.updateEvent(
+            modelCallEvId,
+            "running",
+            usedFallback && initMeta.displayName !== usedMeta.displayName
+              ? `Fallback from ${initMeta.displayName}`
+              : undefined,
+            {
+              title: `Calling ${usedMeta.displayName}`,
+              handlerExecuted: false,
+              argsSummary: {
+                modelId: usedMeta.modelId,
+                displayName: usedMeta.displayName,
+                ...(usedMeta.modelPublicId ? { modelPublicId: usedMeta.modelPublicId } : {}),
+                initialModelId: initMeta.modelId,
+                engine: usedMeta.engine,
+                fallbackUsed: usedFallback,
+                thinkingMode: actualThinkingUsed,
+                isDeepThinking: actualThinkingUsed === "deep",
+              },
+              details: {
+                modelId: usedMeta.modelId,
+                displayName: usedMeta.displayName,
+                ...(usedMeta.modelPublicId ? { modelPublicId: usedMeta.modelPublicId } : {}),
+                initialModelId: initMeta.modelId,
+                engine: usedMeta.engine,
+                fallbackUsed: usedFallback,
+                thinkingMode: actualThinkingUsed,
+                isDeepThinking: actualThinkingUsed === "deep",
+              },
+            }
+          );
+        }
+
         let hasSearchedWeb = false;
         let isFirstIteration = true;
         while (true) {
@@ -3876,6 +4541,7 @@ export async function chatWithAdi(
                     {
                       source: 'tool',
                       toolName: 'google_search',
+                      handlerExecuted: true,
                       hasResult: true,
                       resultSummary: `Found ${collectedWebSources.length} sources`,
                       details: { sourceCount: collectedWebSources.length },
@@ -3889,6 +4555,7 @@ export async function chatWithAdi(
                     `Found ${collectedWebSources.length} sources`,
                     {
                       toolName: 'google_search',
+                      handlerExecuted: true,
                       hasResult: true,
                       resultSummary: `Found ${collectedWebSources.length} sources`,
                       details: { sourceCount: collectedWebSources.length },
@@ -3913,12 +4580,13 @@ export async function chatWithAdi(
               continue;
             }
             const imgEvId = activityManager.addEvent(
-              'IMAGE_ANALYSIS',
-              'generateImage',
+              'IMAGE_GENERATION',
+              'Generating image',
               'running',
               undefined,
               {
                 toolName: 'generateImage',
+                handlerExecuted: false,
                 argsSummary: { prompt: String((call.args as any)?.prompt || '').slice(0, 120) },
                 details: { args: { prompt: String((call.args as any)?.prompt || '').slice(0, 240) } },
               },
@@ -4176,6 +4844,11 @@ export async function chatWithAdi(
 
                 // Instantly display the image to the user without watermark delays
                 generatedImagesArr.push(finalImgUrl);
+                activityManager.updateEvent(imgEvId, 'completed', providerName || 'Image generated', {
+                  handlerExecuted: true,
+                  hasResult: true,
+                  resultSummary: providerName ? `Generated via ${providerName}` : 'Generated image',
+                });
                 // Remove the generating placeholder completely
                 fullText = fullText.replace(/<adi-generating-image[\s\S]*?(?:<\/adi-generating-image>|\/?>)/gi, "\n\n");
                 if (result.aspectRatioNote) {
@@ -4185,6 +4858,7 @@ export async function chatWithAdi(
 
                 // Run background persistence without delaying image display to user
                 (async () => {
+                  let imgUploadEvId: string | undefined;
                   try {
                     const { uploadMediaFile, dataUrlToBlob } = await import("./mediaStorage");
                     const { cacheGeneratedImage } = await import("./indexedDBCache");
@@ -4193,6 +4867,16 @@ export async function chatWithAdi(
                     await cacheGeneratedImage(cacheKey, finalImgUrl, args.prompt);
 
                     if (finalImgUrl && finalImgUrl.startsWith("data:")) {
+                      imgUploadEvId = activityManager.addEvent(
+                        'STORAGE_UPLOAD',
+                        'Uploading image',
+                        'running',
+                        undefined,
+                        { handlerExecuted: false, argsSummary: { type: 'image' } },
+                        undefined,
+                        undefined,
+                        'system'
+                      );
                       const blob = dataUrlToBlob(finalImgUrl);
                       const uploadedMeta = await uploadMediaFile(blob, {
                         type: "image",
@@ -4206,9 +4890,20 @@ export async function chatWithAdi(
                           if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
                         }
                       }
+                      activityManager.updateEvent(imgUploadEvId, 'completed', 'Uploaded image to storage', {
+                        handlerExecuted: true,
+                        hasResult: true,
+                        resultSummary: uploadedMeta?.downloadURL?.startsWith("http") ? 'Saved to cloud storage' : 'Saved locally',
+                      });
                     }
-                  } catch (storeErr) {
+                  } catch (storeErr: any) {
                     console.warn("[gemini.ts] Background image persistence warning:", storeErr);
+                    if (imgUploadEvId) {
+                      activityManager.updateEvent(imgUploadEvId, 'failed', storeErr?.message || 'Storage upload failed', {
+                        handlerExecuted: true,
+                        hasResult: true,
+                      });
+                    }
                   }
                 })();
 
@@ -4248,9 +4943,9 @@ export async function chatWithAdi(
                   }
                 }
                 if (generatedImagesArr.length > 0) {
-                  activityManager.updateEvent(imgEvId, 'completed', 'Image generated', { hasResult: true, resultSummary: 'Image generated' });
+                  activityManager.updateEvent(imgEvId, 'completed', 'Image generated', { handlerExecuted: true, hasResult: true, resultSummary: 'Image generated' });
                 } else {
-                  activityManager.updateEvent(imgEvId, 'failed', 'Image generation produced no result', { hasResult: true });
+                  activityManager.updateEvent(imgEvId, 'failed', 'Image generation produced no result', { handlerExecuted: true, hasResult: true });
                 }
                 if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
                 return "";
@@ -4319,6 +5014,7 @@ export async function chatWithAdi(
                   });
 
                   activityManager.updateEvent(lastFileEvId, 'completed', `Created ${artifact.name}`, {
+                    handlerExecuted: true,
                     hasResult: true,
                     resultSummary: `Created ${artifact.name}`,
                     details: { args: { filename: args.filename, type: args.type }, size: artifact.formattedSize },
@@ -4409,52 +5105,102 @@ export async function chatWithAdi(
                   : extractRequestedVideoDuration(`${lastUserMsg} ${args.prompt}`.trim());
                 const { MediaGenerationManager } = await import('../providers/MediaGenerationManager');
                 const manager = new MediaGenerationManager();
-                const { url, provider } = await manager.generateVideo({ 
-                  prompt: args.prompt, 
-                  aspectRatio: args.aspectRatio,
-                  duration: requestedDuration,
-                  referenceImage: refImageForVid
-                }, videoApiModel);
+                const gemVidEvId = activityManager.addEvent(
+                  'VIDEO_GENERATION',
+                  'Generating video',
+                  'running',
+                  undefined,
+                  {
+                    toolName: 'generateVideo',
+                    handlerExecuted: false,
+                    argsSummary: { prompt: String(args.prompt || '').slice(0, 120), aspectRatio: args.aspectRatio },
+                    details: { args: { prompt: String(args.prompt || '').slice(0, 240), aspectRatio: args.aspectRatio, duration: requestedDuration } },
+                  },
+                  undefined,
+                  undefined,
+                  'tool'
+                );
+                let gemVidCompleted = false;
+                try {
+                  const { url, provider } = await manager.generateVideo({ 
+                    prompt: args.prompt, 
+                    aspectRatio: args.aspectRatio,
+                    duration: requestedDuration,
+                    referenceImage: refImageForVid
+                  }, videoApiModel);
+                  gemVidCompleted = Boolean(url);
+                  activityManager.updateEvent(
+                    gemVidEvId,
+                    url ? 'completed' : 'failed',
+                    url ? `Generated via ${provider}` : 'No video returned',
+                    { handlerExecuted: true, hasResult: true, resultSummary: url ? `Generated via ${provider}` : 'No video returned' }
+                  );
 
-                let persistentVideoUrl = url;
-                if (url && url.startsWith("blob:")) {
-                  try {
-                    const vidResp = await fetch(url);
-                    const vidBlob = await vidResp.blob();
-                    if (vidBlob.size > 0) {
-                      const { uploadMediaFile } = await import("./mediaStorage");
-                      const vidMeta = await uploadMediaFile(vidBlob, {
-                        type: "video",
-                        fileName: `video_${Date.now()}.mp4`
-                      });
-                      if (vidMeta?.downloadURL && vidMeta.downloadURL.startsWith("http")) {
-                        persistentVideoUrl = vidMeta.downloadURL;
+                  let persistentVideoUrl = url;
+                  if (url && (url.startsWith("blob:") || url.startsWith("data:"))) {
+                    const vidUploadEvId = activityManager.addEvent(
+                      'STORAGE_UPLOAD',
+                      'Uploading video',
+                      'running',
+                      undefined,
+                      { handlerExecuted: false, argsSummary: { type: 'video' } },
+                      undefined,
+                      undefined,
+                      'system'
+                    );
+                    try {
+                      if (url.startsWith("blob:")) {
+                        const vidResp = await fetch(url);
+                        const vidBlob = await vidResp.blob();
+                        if (vidBlob.size > 0) {
+                          const { uploadMediaFile } = await import("./mediaStorage");
+                          const vidMeta = await uploadMediaFile(vidBlob, {
+                            type: "video",
+                            fileName: `video_${Date.now()}.mp4`
+                          });
+                          if (vidMeta?.downloadURL && vidMeta.downloadURL.startsWith("http")) {
+                            persistentVideoUrl = vidMeta.downloadURL;
+                          }
+                        }
+                      } else if (url.startsWith("data:")) {
+                        const { uploadBase64Media } = await import("./mediaStorage");
+                        const vidMeta = await uploadBase64Media(url, {
+                          type: "video",
+                          fileName: `video_${Date.now()}.mp4`
+                        });
+                        if (vidMeta?.downloadURL && vidMeta.downloadURL.startsWith("http")) {
+                          persistentVideoUrl = vidMeta.downloadURL;
+                        }
                       }
+                      activityManager.updateEvent(vidUploadEvId, 'completed', 'Uploaded video to storage', {
+                        handlerExecuted: true,
+                        hasResult: true,
+                        resultSummary: persistentVideoUrl.startsWith("http") ? 'Saved to cloud storage' : 'Kept locally',
+                      });
+                    } catch (vErr: any) {
+                      console.warn("[gemini.ts] Video storage upload error:", vErr);
+                      activityManager.updateEvent(vidUploadEvId, 'failed', vErr?.message || 'Storage upload failed', {
+                        handlerExecuted: true,
+                        hasResult: true,
+                      });
                     }
-                  } catch (vErr) {
-                    console.warn("[gemini.ts] Video blob upload error:", vErr);
                   }
-                } else if (url && url.startsWith("data:")) {
-                  try {
-                    const { uploadBase64Media } = await import("./mediaStorage");
-                    const vidMeta = await uploadBase64Media(url, {
-                      type: "video",
-                      fileName: `video_${Date.now()}.mp4`
+                  generatedVideosArr.push(persistentVideoUrl);
+                  
+                  // Add the video markdown tag for rendering in MessageBubble
+                  const videoMarkdown = `\n\n<adi-video src="${persistentVideoUrl}" data-prompt="${encodeURIComponent(args.prompt)}" data-provider="${encodeURIComponent(provider)}"></adi-video>\n\n`;
+                  fullText = fullText.replace(placeholder, videoMarkdown);
+                  
+                  if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
+                } catch (innerVidErr: any) {
+                  if (!gemVidCompleted) {
+                    activityManager.updateEvent(gemVidEvId, 'failed', innerVidErr?.message || 'Video generation failed', {
+                      handlerExecuted: true,
+                      hasResult: true,
                     });
-                    if (vidMeta?.downloadURL && vidMeta.downloadURL.startsWith("http")) {
-                      persistentVideoUrl = vidMeta.downloadURL;
-                    }
-                  } catch (vErr) {
-                    console.warn("[gemini.ts] Video storage upload error:", vErr);
                   }
+                  throw innerVidErr;
                 }
-                generatedVideosArr.push(persistentVideoUrl);
-                
-                // Add the video markdown tag for rendering in MessageBubble
-                const videoMarkdown = `\n\n<adi-video src="${persistentVideoUrl}" data-prompt="${encodeURIComponent(args.prompt)}" data-provider="${encodeURIComponent(provider)}"></adi-video>\n\n`;
-                fullText = fullText.replace(placeholder, videoMarkdown);
-                
-                if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
               } catch (err: any) {
                 console.warn("Video gen error:", err.message);
                 
@@ -4488,52 +5234,106 @@ export async function chatWithAdi(
               try {
                 const { MediaGenerationManager } = await import('../providers/MediaGenerationManager');
                 const manager = new MediaGenerationManager();
-                const { url: audioUrl, mimeType } = await manager.generateMusic(
+                const gemMusicEvId = activityManager.addEvent(
+                  'MUSIC_GENERATION',
+                  'Generating music',
+                  'running',
+                  undefined,
                   {
-                    prompt: args.prompt,
-                    length: args.length || "short_clip",
+                    toolName: 'generateMusic',
+                    handlerExecuted: false,
+                    argsSummary: { prompt: String(args.prompt || '').slice(0, 120), length: args.length || "short_clip" },
+                    details: { args: { prompt: String(args.prompt || '').slice(0, 240), length: args.length || "short_clip" } },
                   },
-                  videoApiModel
+                  undefined,
+                  undefined,
+                  'tool'
                 );
+                let gemMusicCompleted = false;
+                try {
+                  const { url: audioUrl, mimeType } = await manager.generateMusic(
+                    {
+                      prompt: args.prompt,
+                      length: args.length || "short_clip",
+                    },
+                    videoApiModel
+                  );
+                  gemMusicCompleted = Boolean(audioUrl);
+                  activityManager.updateEvent(
+                    gemMusicEvId,
+                    audioUrl ? 'completed' : 'failed',
+                    audioUrl ? 'Generated music track' : 'No music generated',
+                    { handlerExecuted: true, hasResult: true, resultSummary: audioUrl ? 'Generated music track' : 'No music generated' }
+                  );
 
-                if (audioUrl) {
-                  let persistentAudioUrl = audioUrl;
-                  try {
-                    const ext = mimeType?.includes("wav") ? "wav" : mimeType?.includes("ogg") ? "ogg" : "mp3";
-                    if (audioUrl.startsWith("data:")) {
-                      const { uploadBase64Media } = await import("./mediaStorage");
-                      const audioMeta = await uploadBase64Media(audioUrl, {
-                        type: "audio",
-                        fileName: `music_${Date.now()}.${ext}`
-                      });
-                      if (audioMeta?.downloadURL) {
-                        persistentAudioUrl = audioMeta.downloadURL;
-                      }
-                    } else if (audioUrl.startsWith("blob:")) {
-                      const audResp = await fetch(audioUrl);
-                      const audBlob = await audResp.blob();
-                      if (audBlob.size > 0) {
-                        const { uploadMediaFile } = await import("./mediaStorage");
-                        const audioMeta = await uploadMediaFile(audBlob, {
-                          type: "audio",
-                          fileName: `music_${Date.now()}.${ext}`
-                        });
-                        if (audioMeta?.downloadURL) {
-                          persistentAudioUrl = audioMeta.downloadURL;
+                  if (audioUrl) {
+                    let persistentAudioUrl = audioUrl;
+                    if (audioUrl.startsWith("data:") || audioUrl.startsWith("blob:")) {
+                      const audUploadEvId = activityManager.addEvent(
+                        'STORAGE_UPLOAD',
+                        'Uploading audio',
+                        'running',
+                        undefined,
+                        { handlerExecuted: false, argsSummary: { type: 'audio' } },
+                        undefined,
+                        undefined,
+                        'system'
+                      );
+                      try {
+                        const ext = mimeType?.includes("wav") ? "wav" : mimeType?.includes("ogg") ? "ogg" : "mp3";
+                        if (audioUrl.startsWith("data:")) {
+                          const { uploadBase64Media } = await import("./mediaStorage");
+                          const audioMeta = await uploadBase64Media(audioUrl, {
+                            type: "audio",
+                            fileName: `music_${Date.now()}.${ext}`
+                          });
+                          if (audioMeta?.downloadURL) {
+                            persistentAudioUrl = audioMeta.downloadURL;
+                          }
+                        } else if (audioUrl.startsWith("blob:")) {
+                          const audResp = await fetch(audioUrl);
+                          const audBlob = await audResp.blob();
+                          if (audBlob.size > 0) {
+                            const { uploadMediaFile } = await import("./mediaStorage");
+                            const audioMeta = await uploadMediaFile(audBlob, {
+                              type: "audio",
+                              fileName: `music_${Date.now()}.${ext}`
+                            });
+                            if (audioMeta?.downloadURL) {
+                              persistentAudioUrl = audioMeta.downloadURL;
+                            }
+                          }
                         }
+                        activityManager.updateEvent(audUploadEvId, 'completed', 'Uploaded audio to storage', {
+                          handlerExecuted: true,
+                          hasResult: true,
+                          resultSummary: persistentAudioUrl.startsWith("http") ? 'Saved to cloud storage' : 'Kept locally',
+                        });
+                      } catch (aErr: any) {
+                        console.warn("[gemini.ts] Music upload to storage error:", aErr);
+                        activityManager.updateEvent(audUploadEvId, 'failed', aErr?.message || 'Storage upload failed', {
+                          handlerExecuted: true,
+                          hasResult: true,
+                        });
                       }
                     }
-                  } catch (aErr) {
-                    console.warn("[gemini.ts] Music upload to storage error:", aErr);
+                    generatedAudiosArr.push(persistentAudioUrl);
+                    fullText = fullText.replace(placeholder, "\n\n").trim();
+                    if (!fullText) {
+                      fullText = "Here is your generated music track:";
+                    }
+                    if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
+                  } else {
+                    throw new Error("No music generated");
                   }
-                  generatedAudiosArr.push(persistentAudioUrl);
-                  fullText = fullText.replace(placeholder, "\n\n").trim();
-                  if (!fullText) {
-                    fullText = "Here is your generated music track:";
+                } catch (innerMusicErr: any) {
+                  if (!gemMusicCompleted) {
+                    activityManager.updateEvent(gemMusicEvId, 'failed', innerMusicErr?.message || 'Music generation failed', {
+                      handlerExecuted: true,
+                      hasResult: true,
+                    });
                   }
-                  if (streamCallback) streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit);
-                } else {
-                  throw new Error("No music generated");
+                  throw innerMusicErr;
                 }
               } catch (err: any) {
                 console.warn("Music gen error:", err.message);
@@ -4661,19 +5461,20 @@ export async function chatWithAdi(
                   }
                   if (result.success) {
                     activityManager.updateEvent(pluginEvId, 'completed', `Completed ${targetPlugin.name}: ${targetTool.displayName}`, {
+                      handlerExecuted: true,
                       hasResult: true,
                       resultSummary: `Completed ${targetTool.displayName}`,
                       details: { plugin: targetPlugin.name, args: (call.args as any) || {} },
                     });
                   } else {
-                    activityManager.updateEvent(pluginEvId, 'failed', result.error || 'Plugin action failed', { hasResult: true, error: result.error });
+                    activityManager.updateEvent(pluginEvId, 'failed', result.error || 'Plugin action failed', { handlerExecuted: true, hasResult: true, error: result.error });
                   }
                   if (streamCallback) {
                     streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit, collectedWebSources.length > 0 ? collectedWebSources : undefined, collectedPluginSources.length > 0 ? collectedPluginSources : undefined);
                   }
                 } catch (err: any) {
                   callObj.executionResult = { success: false, error: err.message };
-                  activityManager.updateEvent(pluginEvId, 'failed', err.message, { hasResult: true, error: err.message });
+                  activityManager.updateEvent(pluginEvId, 'failed', err.message, { handlerExecuted: true, hasResult: true, error: err.message });
                   if (streamCallback) {
                     streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit, collectedWebSources.length > 0 ? collectedWebSources : undefined, collectedPluginSources.length > 0 ? collectedPluginSources : undefined);
                   }
@@ -4775,7 +5576,10 @@ export async function chatWithAdi(
                         success: false,
                         error: "No valid image payload was supplied to vision_analyze_image. Inspect attached images directly from inline context.",
                       };
-                      activityManager.updateEvent(evId, "failed", "Skipped invalid vision_analyze_image call");
+                      activityManager.updateEvent(evId, "failed", "Skipped invalid vision_analyze_image call", {
+                        handlerExecuted: false,
+                        hasResult: true,
+                      });
                       return;
                     }
                   }
@@ -4805,7 +5609,10 @@ export async function chatWithAdi(
                     : false;
                   if (!approved) {
                     callObj.executionResult = { success: false, error: "User denied action confirmation." };
-                    activityManager.updateEvent(evId, "failed", "Confirmation denied by user");
+                    activityManager.updateEvent(evId, "cancelled", "Confirmation denied by user", {
+                      handlerExecuted: false,
+                      hasResult: true,
+                    });
                     return;
                   }
                   execRes = await executeAuteTool({
@@ -4869,6 +5676,7 @@ export async function chatWithAdi(
                         : `Completed ${call.name}`)
                     : execRes.error || "Tool execution failed",
                   {
+                    handlerExecuted: Boolean((execRes as any).handlerExecuted ?? true),
                     hasResult: true,
                     ...(execOutput !== undefined ? { output: execOutput } : {}),
                     details: {
@@ -4897,6 +5705,7 @@ export async function chatWithAdi(
               } catch (auteErr: any) {
                 callObj.executionResult = { success: false, error: auteErr?.message || "Tool error" };
                 activityManager.updateEvent(evId, "failed", auteErr?.message || "Tool execution failed", {
+                  handlerExecuted: true,
                   hasResult: true,
                   error: auteErr?.message || "Tool execution failed",
                 });
@@ -4950,7 +5759,58 @@ export async function chatWithAdi(
         // Ignore parsing errors for this chunk
       }
     }
+    if (modelCallEvId) {
+      const usedFallback = Boolean(fallbackTriggered || targetModel !== initialRequestedModel);
+      const initMeta = formatModelCallMeta(initialRequestedModel, activeEngine, false);
+      const usedMeta = formatModelCallMeta(targetModel, activeEngine, usedFallback);
+      activityManager.updateEvent(
+        modelCallEvId,
+        "completed",
+        usedFallback && initMeta.displayName !== usedMeta.displayName
+          ? `Fallback from ${initMeta.displayName}`
+          : undefined,
+        {
+          title: `Called ${usedMeta.displayName}`,
+          handlerExecuted: true,
+          hasResult: true,
+          resultSummary: usedFallback ? `${usedMeta.displayName} (fallback)` : usedMeta.displayName,
+          argsSummary: {
+            modelId: usedMeta.modelId,
+            displayName: usedMeta.displayName,
+            ...(usedMeta.modelPublicId ? { modelPublicId: usedMeta.modelPublicId } : {}),
+            initialModelId: initMeta.modelId,
+            engine: usedMeta.engine,
+            fallbackUsed: usedFallback,
+            thinkingMode: actualThinkingUsed,
+            isDeepThinking: actualThinkingUsed === "deep",
+          },
+          details: {
+            modelId: usedMeta.modelId,
+            displayName: usedMeta.displayName,
+            ...(usedMeta.modelPublicId ? { modelPublicId: usedMeta.modelPublicId } : {}),
+            initialModelId: initMeta.modelId,
+            engine: usedMeta.engine,
+            fallbackUsed: usedFallback,
+            thinkingMode: actualThinkingUsed,
+            isDeepThinking: actualThinkingUsed === "deep",
+          },
+        }
+      );
+    }
+    finalizeInlineAttachments("completed");
     } catch (streamErr: any) {
+        if (modelCallEvId) {
+          activityManager.updateEvent(
+            modelCallEvId,
+            fullText.trim().length > 0 ? "completed" : "failed",
+            streamErr?.message || "Stream interrupted",
+            {
+              handlerExecuted: true,
+              hasResult: fullText.trim().length > 0,
+              error: fullText.trim().length > 0 ? undefined : streamErr?.message,
+            }
+          );
+        }
         const streamErrMsg = typeof streamErr?.message === 'string' ? streamErr.message : JSON.stringify(streamErr || '');
         const isQuotaOrDemand = streamErr?.status === 429 || streamErr?.code === 429 || streamErrMsg.includes('429') || streamErrMsg.includes('RESOURCE_EXHAUSTED') || streamErrMsg.includes('503') || streamErrMsg.includes('UNAVAILABLE');
 
@@ -4964,6 +5824,7 @@ export async function chatWithAdi(
 
         // If we already received substantial text from the stream, finalize and return it gracefully
         if (fullText.trim().length > 0) {
+            finalizeInlineAttachments("completed");
             console.info("[Adi AI] Preserving generated text received before stream interruption.");
             if (streamCallback) {
                 streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit, collectedWebSources.length > 0 ? collectedWebSources : undefined, collectedPluginSources.length > 0 ? collectedPluginSources : undefined, generatedArtifactsArr);
@@ -5006,11 +5867,11 @@ export async function chatWithAdi(
         ) {
           const strictAstraOnly = activeEngine === "adi_ai" && modelType !== "codex" && adiType !== "codex";
           const emergencyFallbackModels = strictAstraOnly
-            ? Array.from(new Set([...getProviderModelsForFamily(astraFamily), "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"]))
-            : ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-4-hydrogen"];
+            ? getProviderModelsForFamily(astraFamily)
+            : ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-4-hydrogen"];
           const searchPasses = shouldSearchWeb ? [true, false] : [false];
           for (const keepSearch of searchPasses) {
-            for (const emModel of emergencyFallbackModels.slice(0, 2)) {
+            for (const emModel of (strictAstraOnly ? emergencyFallbackModels : emergencyFallbackModels.slice(0, 2))) {
               try {
                 console.warn(`[Adi AI] Running emergency generation with ${emModel} (keepSearch=${keepSearch})...`);
                 const emergencyAi = getAI();
@@ -5031,6 +5892,37 @@ export async function chatWithAdi(
                 if (keepSearch) {
                   emConfig.tools = [{ googleSearch: {} }];
                 }
+                const emMeta = formatModelCallMeta(emModel, activeEngine, true);
+                const emModelEvId = activityManager.addEvent(
+                  "MODEL_CALL",
+                  `Calling ${emMeta.displayName}`,
+                  "running",
+                  "Fallback recovery",
+                  {
+                    handlerExecuted: false,
+                    argsSummary: {
+                      modelId: emMeta.modelId,
+                      displayName: emMeta.displayName,
+                      ...(emMeta.modelPublicId ? { modelPublicId: emMeta.modelPublicId } : {}),
+                      engine: emMeta.engine,
+                      fallbackUsed: true,
+                      thinkingMode: actualThinkingUsed,
+                      isDeepThinking: actualThinkingUsed === "deep",
+                    },
+                    details: {
+                      modelId: emMeta.modelId,
+                      displayName: emMeta.displayName,
+                      ...(emMeta.modelPublicId ? { modelPublicId: emMeta.modelPublicId } : {}),
+                      engine: emMeta.engine,
+                      fallbackUsed: true,
+                      thinkingMode: actualThinkingUsed,
+                      isDeepThinking: actualThinkingUsed === "deep",
+                    },
+                  },
+                  undefined,
+                  undefined,
+                  "system"
+                );
                 const emergencyRes = await emergencyAi.models.generateContent({
                   model: emModel,
                   candidateModels: emergencyFallbackModels,
@@ -5038,9 +5930,39 @@ export async function chatWithAdi(
                   contents: currentContentsArray,
                   config: emConfig
                 });
+                activityManager.updateEvent(
+                  emModelEvId,
+                  emergencyRes?.text ? "completed" : "failed",
+                  emergencyRes?.text ? `${emMeta.displayName} (fallback)` : "No response returned",
+                  {
+                    title: emergencyRes?.text ? `Called ${emMeta.displayName}` : `${emMeta.displayName} failed`,
+                    handlerExecuted: true,
+                    hasResult: Boolean(emergencyRes?.text),
+                    resultSummary: emergencyRes?.text ? `${emMeta.displayName} (fallback)` : "No response returned",
+                    argsSummary: {
+                      modelId: emMeta.modelId,
+                      displayName: emMeta.displayName,
+                      ...(emMeta.modelPublicId ? { modelPublicId: emMeta.modelPublicId } : {}),
+                      engine: emMeta.engine,
+                      fallbackUsed: true,
+                      thinkingMode: actualThinkingUsed,
+                      isDeepThinking: actualThinkingUsed === "deep",
+                    },
+                    details: {
+                      modelId: emMeta.modelId,
+                      displayName: emMeta.displayName,
+                      ...(emMeta.modelPublicId ? { modelPublicId: emMeta.modelPublicId } : {}),
+                      engine: emMeta.engine,
+                      fallbackUsed: true,
+                      thinkingMode: actualThinkingUsed,
+                      isDeepThinking: actualThinkingUsed === "deep",
+                    },
+                  }
+                );
                 const emSources = extractWebSources(emergencyRes?.candidates?.[0]?.groundingMetadata);
                 if (emSources.length > 0) collectedWebSources = emSources;
                 if (emergencyRes.text) {
+                  finalizeInlineAttachments("completed");
                   fullText = emergencyRes.text;
                   if (streamCallback) {
                     streamCallback(
@@ -5241,7 +6163,11 @@ export async function chatWithAdi(
         keepAsking = true;
         autoRefineRetries++;
 
-        const healthyContinuators = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview"];
+        const strictAstraContinuation =
+          activeEngine === "adi_ai" && modelType !== "codex" && adiType !== "codex";
+        const healthyContinuators = strictAstraContinuation
+          ? getProviderModelsForFamily(astraFamily)
+          : ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview"];
         if (streamTruncated && targetModels.length > 1) {
           // Move stalled model to the end so healthy fast models finish immediately
           const stalled = targetModel;
@@ -5618,6 +6544,7 @@ export async function chatWithAdi(
       streamCallback(fullText, generatedImagesArr, generatedVideosArr, generatedAudiosArr, originalImageForEdit, finalWebSources.length > 0 ? finalWebSources : undefined, collectedPluginSources.length > 0 ? collectedPluginSources : undefined, generatedArtifactsArr);
     }
 
+    finalizeInlineAttachments("completed");
     activityManager.completeAll();
     activityManager.addEvent('FINALIZING', 'Response ready', 'completed');
     const finalDurationMs = Date.now() - requestStartTime;
@@ -5640,7 +6567,6 @@ export async function chatWithAdi(
     };
   } catch (error: any) {
     activityManager.addEvent('FINALIZING', 'Encountered an error', 'failed', error.message);
-    activityManager.completeAll(); // Completes running ones (actually maybe they should fail, but completeAll only completes. We can leave them as is, or complete them)
     const lastMsg = messages[messages.length - 1]?.content || "";
     const isImageRequest = !shouldSuppressImageGeneration(lastMsg, adiType) && isExplicitImageGenerationRequest(lastMsg);
     
@@ -5649,14 +6575,14 @@ export async function chatWithAdi(
     if (!isAbortErr && (errMsg.includes('Quota') || errMsg.includes('quota') || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('429') || errMsg.includes('503') || errMsg.includes('UNAVAILABLE') || errMsg.includes('Timeout') || errMsg.includes('timeout'))) {
         const strictAstraOnly = activeEngine === "adi_ai" && modelType !== "codex" && adiType !== "codex";
         const finalEmergencyModels = strictAstraOnly
-          ? Array.from(new Set([...getProviderModelsForFamily(astraFamily), "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview"]))
+          ? getProviderModelsForFamily(astraFamily)
           : ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-4-hydrogen"];
         const wantsWebSearch = hasWebSearchIntent(lastMsg, !!messages[messages.length - 1]?.attachments?.length);
         const outerServerExhausted =
           errMsg.includes("All model endpoints") ||
           errMsg.includes("Quota reached across Gemini endpoints");
         for (const keepSearch of (outerServerExhausted ? [] : (wantsWebSearch ? [true, false] : [false]))) {
-          for (const emModel of finalEmergencyModels.slice(0, 1)) {
+          for (const emModel of (strictAstraOnly ? finalEmergencyModels : finalEmergencyModels.slice(0, 1))) {
             try {
               console.warn(`[Adi AI] Outer catch recovery with ${emModel} (keepSearch=${keepSearch})...`);
               const fallbackAi = getAI();
@@ -5677,6 +6603,37 @@ export async function chatWithAdi(
                 emCfg.thinkingConfig = { thinkingLevel: "XHIGH" };
               }
               if (keepSearch) emCfg.tools = [{ googleSearch: {} }];
+              const outerMeta = formatModelCallMeta(emModel, activeEngine, true);
+              const outerModelEvId = activityManager.addEvent(
+                "MODEL_CALL",
+                `Calling ${outerMeta.displayName}`,
+                "running",
+                "Fallback recovery",
+                {
+                  handlerExecuted: false,
+                  argsSummary: {
+                    modelId: outerMeta.modelId,
+                    displayName: outerMeta.displayName,
+                    ...(outerMeta.modelPublicId ? { modelPublicId: outerMeta.modelPublicId } : {}),
+                    engine: outerMeta.engine,
+                    fallbackUsed: true,
+                    thinkingMode: actualThinkingUsed,
+                    isDeepThinking: actualThinkingUsed === "deep",
+                  },
+                  details: {
+                    modelId: outerMeta.modelId,
+                    displayName: outerMeta.displayName,
+                    ...(outerMeta.modelPublicId ? { modelPublicId: outerMeta.modelPublicId } : {}),
+                    engine: outerMeta.engine,
+                    fallbackUsed: true,
+                    thinkingMode: actualThinkingUsed,
+                    isDeepThinking: actualThinkingUsed === "deep",
+                  },
+                },
+                undefined,
+                undefined,
+                "system"
+              );
               const fallbackRes = await fallbackAi.models.generateContent({
                 model: emModel,
                 candidateModels: finalEmergencyModels,
@@ -5684,14 +6641,44 @@ export async function chatWithAdi(
                 contents: contents,
                 config: Object.keys(emCfg).length > 0 ? emCfg : undefined,
               });
+              activityManager.updateEvent(
+                outerModelEvId,
+                fallbackRes?.text ? "completed" : "failed",
+                fallbackRes?.text ? `${outerMeta.displayName} (fallback)` : "No response returned",
+                {
+                  title: fallbackRes?.text ? `Called ${outerMeta.displayName}` : `${outerMeta.displayName} failed`,
+                  handlerExecuted: true,
+                  hasResult: Boolean(fallbackRes?.text),
+                  resultSummary: fallbackRes?.text ? `${outerMeta.displayName} (fallback)` : "No response returned",
+                  argsSummary: {
+                    modelId: outerMeta.modelId,
+                    displayName: outerMeta.displayName,
+                    ...(outerMeta.modelPublicId ? { modelPublicId: outerMeta.modelPublicId } : {}),
+                    engine: outerMeta.engine,
+                    fallbackUsed: true,
+                    thinkingMode: actualThinkingUsed,
+                    isDeepThinking: actualThinkingUsed === "deep",
+                  },
+                  details: {
+                    modelId: outerMeta.modelId,
+                    displayName: outerMeta.displayName,
+                    ...(outerMeta.modelPublicId ? { modelPublicId: outerMeta.modelPublicId } : {}),
+                    engine: outerMeta.engine,
+                    fallbackUsed: true,
+                    thinkingMode: actualThinkingUsed,
+                    isDeepThinking: actualThinkingUsed === "deep",
+                  },
+                }
+              );
               const emSources = extractWebSources(fallbackRes?.candidates?.[0]?.groundingMetadata);
               if (fallbackRes.text) {
+                finalizeInlineAttachments("completed");
                 const fallbackText = fallbackRes.text;
                 if (streamCallback) {
                   streamCallback(fallbackText, [], undefined, undefined, undefined, emSources.length > 0 ? emSources : undefined, undefined, []);
                 }
                 activityManager.completeAll();
-                activityManager.addEvent('FINALIZING', `Response ready (via ${emModel})`, 'completed');
+                activityManager.addEvent('FINALIZING', `Response ready (via ${outerMeta.displayName})`, 'completed');
                 let emergencyNotice = "";
                 let emPubId: string | undefined = undefined;
                 if (strictAstraOnly) {
@@ -5746,6 +6733,7 @@ export async function chatWithAdi(
             if (streamCallback) streamCallback(chunk, [], undefined, undefined, undefined, undefined, undefined, []);
           }, abortSignal);
           if (puterRes.text) {
+            finalizeInlineAttachments("completed");
             activityManager.completeAll();
             activityManager.addEvent('FINALIZING', 'Response ready', 'completed');
             const puterRescueDurationMs = Date.now() - requestStartTime;
@@ -5767,6 +6755,7 @@ export async function chatWithAdi(
         if (streamCallback) {
           streamCallback(quotaMsg, [], undefined, undefined, undefined, undefined, undefined, []);
         }
+        finalizeInlineAttachments("failed", errMsg || "Rate limit reached");
         activityManager.completeAll();
         activityManager.addEvent('FINALIZING', 'Rate limit reached', 'completed');
         return {
@@ -5814,6 +6803,7 @@ export async function chatWithAdi(
         return { actualModelUsed, actualThinkingUsed, text: msg };
     }
 
+    finalizeInlineAttachments("failed", errMsg || "Request failed");
     throw error;
   }
 }

@@ -612,3 +612,149 @@ svg.state-completed #swirl-parts {
 .theme-rgb svg.text-premium-blue {
   color: #ec4899;
 }
+
+/* ============================================================================
+   Astra Infinity Swirl 3.0 — Sarvam-Style Elastic Formation Choreography
+   ============================================================================ */
+@keyframes astraSwirlSarvamFlow {
+  0% {
+    transform: rotate(0deg) scale(0.92);
+  }
+  20% {
+    transform: rotate(84deg) scale(1.06);
+  }
+  42% {
+    transform: rotate(156deg) scale(0.96);
+  }
+  65% {
+    transform: rotate(258deg) scale(1.045);
+  }
+  84% {
+    transform: rotate(318deg) scale(0.94);
+  }
+  100% {
+    transform: rotate(360deg) scale(0.92);
+  }
+}
+
+@keyframes astraSwirlBladeBreathA {
+  0%, 100% {
+    transform: scale(0.97) rotate(-1.5deg);
+    opacity: 0.94;
+  }
+  50% {
+    transform: scale(1.03) rotate(2deg);
+    opacity: 1;
+  }
+}
+
+@keyframes astraSwirlBladeBreathB {
+  0%, 100% {
+    transform: scale(1.02) rotate(1.5deg);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.96) rotate(-2deg);
+    opacity: 0.92;
+  }
+}
+
+@keyframes astraSwirlCoreGlow {
+  0%, 100% {
+    transform: scale(0.76);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.28);
+    opacity: 1;
+  }
+}
+
+@keyframes astraSwirlEnergyPulse {
+  0% {
+    transform: scale(0.78);
+    opacity: 0.72;
+  }
+  70% {
+    opacity: 0.2;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.astra-swirl-assembly,
+.astra-swirl-blade,
+.astra-swirl-core-glow,
+.astra-swirl-energy-ring {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+}
+
+.astra-swirl-light {
+  filter: drop-shadow(0 1px 4px rgba(23, 104, 245, 0.24));
+}
+
+.astra-swirl-dark {
+  filter: drop-shadow(0 0 7px rgba(99, 57, 233, 0.45))
+    drop-shadow(0 0 13px rgba(215, 43, 189, 0.24));
+}
+
+.astra-swirl-assembly {
+  will-change: transform;
+  animation: astraSwirlSarvamFlow 5.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.astra-swirl-state-thinking .astra-swirl-assembly {
+  animation-duration: 6.8s;
+}
+
+.astra-swirl-state-processing .astra-swirl-assembly {
+  animation-duration: 4.9s;
+}
+
+.astra-swirl-state-generating .astra-swirl-assembly {
+  animation-duration: 3.8s;
+}
+
+.astra-swirl-blade-0 {
+  animation: astraSwirlBladeBreathA 3.1s ease-in-out infinite;
+}
+
+.astra-swirl-blade-1 {
+  animation: astraSwirlBladeBreathB 3.1s ease-in-out -0.22s infinite;
+}
+
+.astra-swirl-blade-2 {
+  animation: astraSwirlBladeBreathA 3.1s ease-in-out -0.44s infinite;
+}
+
+.astra-swirl-blade-3 {
+  animation: astraSwirlBladeBreathB 3.1s ease-in-out -0.66s infinite;
+}
+
+.astra-swirl-core-glow {
+  animation: astraSwirlCoreGlow 2.7s ease-in-out infinite;
+}
+
+.astra-swirl-energy-ring {
+  animation: astraSwirlEnergyPulse 2.0s ease-out infinite;
+}
+
+.astra-swirl-paused .astra-swirl-assembly,
+.astra-swirl-paused .astra-swirl-blade,
+.astra-swirl-paused .astra-swirl-core-glow,
+.astra-swirl-paused .astra-swirl-energy-ring {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .astra-swirl-assembly,
+  .astra-swirl-blade,
+  .astra-swirl-core-glow,
+  .astra-swirl-energy-ring {
+    animation: none !important;
+  }
+}
+
