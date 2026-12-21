@@ -226,6 +226,52 @@
     </noscript>
 
     <div id="root"></div>
+    <script>
+      (function () {
+        var shown = false;
+        function showBootFallback(msg) {
+          var root = document.getElementById("root");
+          if (shown || !root || root.childNodes.length > 0) return;
+          shown = true;
+          var wrap = document.createElement("div");
+          wrap.setAttribute("style", "min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0a0d14;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;text-align:center;");
+          var card = document.createElement("div");
+          card.setAttribute("style", "max-width:420px;width:100%;background:#111622;border:1px solid rgba(255,255,255,0.12);border-radius:24px;padding:28px;box-shadow:0 20px 60px rgba(0,0,0,0.45);");
+          var h = document.createElement("h2");
+          h.textContent = "Adi AI failed to start";
+          h.setAttribute("style", "margin:0 0 10px;font-size:20px;font-weight:700;");
+          var p = document.createElement("p");
+          p.textContent = msg || "A script or cached asset failed to load after deployment. Please reload to fetch the latest version.";
+          p.setAttribute("style", "margin:0 0 20px;font-size:13px;line-height:1.5;color:#94a3b8;word-break:break-word;");
+          var btn = document.createElement("button");
+          btn.textContent = "Reload App";
+          btn.setAttribute("style", "padding:10px 20px;border:none;border-radius:12px;background:#2563eb;color:#fff;font-size:14px;font-weight:600;cursor:pointer;");
+          btn.onclick = function () {
+            if ("caches" in window) {
+              caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+              }).catch(function () {}).finally(function () { window.location.reload(); });
+            } else {
+              window.location.reload();
+            }
+          };
+          card.appendChild(h);
+          card.appendChild(p);
+          card.appendChild(btn);
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+        }
+        window.addEventListener("error", function (e) {
+          var msg = (e && (e.message || (e.error && e.error.message))) || "";
+          setTimeout(function () { showBootFallback(msg); }, 400);
+        });
+        window.addEventListener("unhandledrejection", function (e) {
+          var r = e && e.reason;
+          var msg = (r && r.message) ? r.message : String(r || "");
+          setTimeout(function () { showBootFallback(msg); }, 400);
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

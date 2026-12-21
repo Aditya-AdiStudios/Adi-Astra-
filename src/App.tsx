@@ -59,6 +59,7 @@ import SplashScreen from "./components/SplashScreen";
 import HomeLightBackground from "./components/HomeLightBackground";
 import VoiceOutputPlayer from "./components/VoiceOutputPlayer";
 import { normalizeVoiceId } from "./utils/voice";
+import { wakeServerInBackground } from "./services/serverWake";
 
 const LiveCall = lazy(() => import("./components/LiveCall"));
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
@@ -101,6 +102,11 @@ export default function App() {
     initialMode?: "generate" | "edit";
     initialReferenceUrl?: string;
   } | null>(null);
+
+  // This warms a cold backend (Render free/slow-boot services) without spending model quota or creating a chat message.
+  useEffect(() => {
+    wakeServerInBackground();
+  }, []);
 
   useEffect(() => {
     const onOpenHub = () => setIsAgentsHubOpen(true);

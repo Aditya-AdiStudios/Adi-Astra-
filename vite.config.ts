@@ -302,7 +302,7 @@ export default defineConfig(({mode}) => {
       sourcemap: false,
       reportCompressedSize: false,
       minify: 'esbuild',
-      target: 'esnext',
+      target: 'es2020',
       chunkSizeWarningLimit: 3000,
       rollupOptions: {
         maxParallelFileOps: 2,
@@ -327,19 +327,17 @@ export default defineConfig(({mode}) => {
             }
             if (pkg === 'firebase' || pkg.startsWith('@firebase/')) return 'vendor-firebase';
             if (pkg.startsWith('@supabase/')) return 'vendor-supabase';
-            if (
-              pkg === 'react-syntax-highlighter' ||
-              pkg === 'refractor' ||
-              pkg === 'prismjs'
-            ) {
-              return 'vendor-highlight';
-            }
             if (pkg.startsWith('@codesandbox/sandpack')) return 'vendor-sandpack';
             if (
               pkg === 'katex' ||
               pkg === 'react-markdown' ||
               pkg.startsWith('remark-') ||
-              pkg.startsWith('rehype-')
+              pkg.startsWith('rehype-') ||
+              pkg === 'react-syntax-highlighter' ||
+              pkg === 'refractor' ||
+              pkg === 'prismjs' ||
+              pkg === 'highlight.js' ||
+              pkg === 'lowlight'
             ) {
               return 'vendor-markdown';
             }

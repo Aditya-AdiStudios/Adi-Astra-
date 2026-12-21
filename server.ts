@@ -257,7 +257,12 @@ async function startServer() {
       express.static(distPath, {
         index: false,
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith(".html")) {
+          if (
+            filePath.endsWith(".html") ||
+            filePath.endsWith("sw.js") ||
+            filePath.endsWith("registerSW.js") ||
+            filePath.endsWith("version.json")
+          ) {
             res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
           } else {
             res.setHeader("Cache-Control", "public, max-age=3600");
