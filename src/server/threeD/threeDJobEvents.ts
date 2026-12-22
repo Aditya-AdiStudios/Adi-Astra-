@@ -5,10 +5,7 @@ import type {
   ThreeDPreviewStageRef,
   ThreeDProgressivePreviewStage,
 } from "./types.js";
-import {
-  THREE_D_MAX_PREVIEW_ENTRIES as MAX_PREVIEW_ENTRIES,
-  THREE_D_PREVIEW_TTL_MS as PREVIEW_TTL_MS,
-} from "../config/limits.js";
+import { createBoundedCache } from "../core/boundedCache.js";
 
 export type ThreeDJobSseEvent =
   | { type: "snapshot"; job: ThreeDJobState }
@@ -31,24 +28,13 @@ interface StoredPreviewEntry {
   createdAt: number;
 }
 
-const previewBufferStore = new Map<string, StoredPreviewEntry>();
+const previewBufferStore = createBoundedCache<string, StoredPreviewEntry>({
+  maxEntries: 20,
+  ttlMs: 10 * 60 * 1000,
+});
 
 function previewKey(jobId: string, stage: ThreeDProgressivePreviewStage): string {
   return `${jobId}:${stage}`;
-}
-
-function prunePreviewStore(): void {
-  const now = Date.now();
-  for (const [key, entry] of previewBufferStore.entries()) {
-    if (now - entry.createdAt > PREVIEW_TTL_MS) {
-      previewBufferStore.delete(key);
-    }
-  }
-  while (previewBufferStore.size > MAX_PREVIEW_ENTRIES) {
-    const oldestKey = previewBufferStore.keys().next().value;
-    if (!oldestKey) break;
-    previewBufferStore.delete(oldestKey);
-  }
 }
 
 export function storePreviewGlb(
@@ -56,10 +42,7 @@ export function storePreviewGlb(
   stage: ThreeDProgressivePreviewStage,
   buffer: Buffer
 ): number {
-  prunePreviewStore();
   const key = previewKey(jobId, stage);
-  // Delete and re-insert to keep LRU insertion order fresh
-  previewBufferStore.delete(key);
   previewBufferStore.set(key, {
     jobId,
     stage,
@@ -73,7 +56,6 @@ export function getPreviewGlb(
   jobId: string,
   stage: ThreeDProgressivePreviewStage
 ): Buffer | null {
-  prunePreviewStore();
   const entry = previewBufferStore.get(previewKey(jobId, stage));
   return entry ? entry.buffer : null;
 }

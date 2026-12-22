@@ -1,14 +1,14 @@
 import { Router } from "express";
 import { AMAI_AGENT_PROFILES } from "../amai/agents.js";
-import {
-  isAutomationExecutorRegistered,
-  isAuteAutomationSchedulerRunning,
-} from "../aute/automationEngine.js";
 import { globalToolRegistry } from "../aute/toolRegistry.js";
 import { probeBrowserRuntimeHealth } from "../aute/tools/browserAgent.js";
 import { probeComputerUseHealth } from "../aute/tools/computerUse.js";
-import { isWorkflowSchedulerRunning } from "../automation/automationEngine.js";
 import { getActiveSandboxProviderStatus } from "../codexSandboxManager.js";
+import {
+  isAuteAutomationExecutorRegisteredStatus,
+  isAuteAutomationSchedulerRunningStatus,
+  isWorkflowSchedulerRunningStatus,
+} from "../core/schedulerStatus.js";
 import { hasGeminiApiKey } from "../core/aiClients.js";
 import { getAllOAuthConfigurationReport } from "../plugins/oauthConfig.js";
 import { getPublicReleasePayload } from "../../shared/releaseInfo.js";
@@ -63,9 +63,9 @@ export function createHealthRoutes(): Router {
         persistence,
         aute: {
           toolCount: globalToolRegistry.listAll().length,
-          automationExecutorRegistered: isAutomationExecutorRegistered(),
-          auteSchedulerRunning: isAuteAutomationSchedulerRunning(),
-          workflowSchedulerRunning: isWorkflowSchedulerRunning(),
+          automationExecutorRegistered: isAuteAutomationExecutorRegisteredStatus(),
+          auteSchedulerRunning: isAuteAutomationSchedulerRunningStatus(),
+          workflowSchedulerRunning: isWorkflowSchedulerRunningStatus(),
         },
         amai: {
           agentCount: Object.keys(AMAI_AGENT_PROFILES).length,

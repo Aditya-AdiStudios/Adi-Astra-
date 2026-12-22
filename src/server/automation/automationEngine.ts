@@ -13,6 +13,8 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { CronExpressionParser } from "cron-parser";
+import { createBoundedCache } from "../core/boundedCache.js";
+import { setWorkflowSchedulerRunning } from "../core/schedulerStatus.js";
 import type { AuteToolContext } from "../../types/aute.js";
 import { ToolExecutionEngine } from "../aute/executionEngine.js";
 import { createUserScopedRegistry } from "../aute/index.js";
@@ -108,7 +110,10 @@ interface AutomationStoreData {
 
 const LEGACY_STORE_FILE = path.resolve(process.cwd(), ".adi_automation_store.json");
 const runningWorkflowIds = new Set<string>();
-const workflowCache = new Map<string, AutomationWorkflow>();
+const workflowCache = createBoundedCache<string, AutomationWorkflow>({
+  maxEntries: 100,
+  ttlMs: 10 * 60 * 1000,
+});
 let logsCache: AutomationExecutionLog[] = [];
 let localCacheLoaded = false;
 let schedulerTimer: NodeJS.Timeout | null = null;
@@ -912,4 +917,5 @@ export function startAutomationScheduler(): void {
   if (typeof schedulerTimer.unref === "function") {
     schedulerTimer.unref();
   }
+  setWorkflowSchedulerRunning(true);
 }

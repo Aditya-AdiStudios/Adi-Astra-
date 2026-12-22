@@ -812,10 +812,12 @@ export async function generateCloudflareFlux2Image(
     const actualWidth = parsedOutput?.width || targetWidth;
     const actualHeight = parsedOutput?.height || targetHeight;
     const finalMime = parsedOutput?.mimeType || detectedMime || "image/png";
+    const imageUrl = `data:${finalMime};base64,${rawImageBuf.toString("base64")}`;
+    rawImageBuf = null as any;
 
     return {
       success: true,
-      imageUrl: `data:${finalMime};base64,${rawImageBuf.toString("base64")}`,
+      imageUrl,
       isBase64: true,
       mimeType: finalMime,
       providerUsed: "Cloudflare FLUX.2 Klein 4B",

@@ -23,19 +23,16 @@ import {
 import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.js";
 import { hydrateUserPermissionPolicy } from "./permissionManager.js";
 import {
-  registerAutomationPlanExecutor,
-  startAutomationScheduler as startAuteAutomationScheduler,
-} from "./automationEngine.js";
+  setAuteAutomationExecutorRegistered,
+} from "../core/schedulerStatus.js";
 import { AuteOrchestrator } from "./orchestrator.js";
 
 let initialized = false;
 let automationExecutorWired = false;
+let automationExecutorPromise: Promise<void> | null = null;
 
-export function wireAuteAutomationExecutor(): void {
-  if (automationExecutorWired) return;
-  automationExecutorWired = true;
-
-  registerAutomationPlanExecutor(async ({ steps, userId, preAuthorizedMutations }) => {
+async function buildPlanExecutorCallback() {
+  return async ({ steps, userId, preAuthorizedMutations }: any) => {
     const [policy] = await Promise.all([
       hydrateUserPermissionPolicy(userId, true),
       hydrateUserPluginsFromStore(userId).catch(() => []),
@@ -105,12 +102,38 @@ export function wireAuteAutomationExecutor(): void {
       stepsExecuted: executedResults.length,
       stepResults: executedResults,
     };
+  };
+}
+
+export async function ensureAuteAutomationExecutorWired(): Promise<void> {
+  if (automationExecutorWired) return;
+  if (!automationExecutorPromise) {
+    automationExecutorPromise = (async () => {
+      const autoMod = await import("./automationEngine.js");
+      const executor = await buildPlanExecutorCallback();
+      autoMod.registerAutomationPlanExecutor(executor);
+      setAuteAutomationExecutorRegistered(true);
+      automationExecutorWired = true;
+      const isServerless = Boolean(process.env.VERCEL === "1" || process.env.VERCEL_ENV);
+      if (!isServerless) {
+        autoMod.startAutomationScheduler();
+      }
+    })().catch((err) => {
+      automationExecutorPromise = null;
+      throw err;
+    });
+  }
+  await automationExecutorPromise;
+}
+
+export function wireAuteAutomationExecutor(): void {
+  if (automationExecutorWired) return;
+  void ensureAuteAutomationExecutorWired().catch((err) => {
+    console.warn("[AUTE] Deferred automation executor wiring failed:", err?.message || err);
   });
 }
 
 export function initializeAuteRegistry(registry: AuteToolRegistry = globalToolRegistry): AuteToolRegistry {
-  wireAuteAutomationExecutor();
-
   if (initialized && registry === globalToolRegistry) {
     return registry;
   }
@@ -130,10 +153,6 @@ export function initializeAuteRegistry(registry: AuteToolRegistry = globalToolRe
 
   if (registry === globalToolRegistry) {
     initialized = true;
-    const isServerless = Boolean(process.env.VERCEL === "1" || process.env.VERCEL_ENV);
-    if (!isServerless) {
-      startAuteAutomationScheduler();
-    }
   }
   return registry;
 }

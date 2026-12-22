@@ -12,6 +12,10 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import {
+  setAuteAutomationExecutorRegistered,
+  setAuteAutomationSchedulerRunning,
+} from "../core/schedulerStatus.js";
 import type {
   AutePlanStep,
   AuteToolDefinition,
@@ -108,6 +112,7 @@ let localCacheLoaded = false;
 
 export function registerAutomationPlanExecutor(executor: PlanExecutorFn): void {
   registeredExecutor = executor;
+  setAuteAutomationExecutorRegistered(true);
 }
 
 export function isAutomationExecutorRegistered(): boolean {
@@ -722,6 +727,7 @@ export function startAutomationScheduler(): void {
   if (typeof schedulerHandle.unref === "function") {
     schedulerHandle.unref();
   }
+  setAuteAutomationSchedulerRunning(true);
 }
 
 export function createAutomationAuteTools(): AuteToolDefinition[] {

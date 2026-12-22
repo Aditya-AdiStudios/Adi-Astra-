@@ -1,11 +1,8 @@
 import type { AuteToolDefinition } from "../../../types/aute.js";
-import {
-  createWorkflow,
-  executeWorkflow,
-  getExecutionLogs,
-  listWorkflows,
-  setWorkflowStatus,
-} from "../../automation/automationEngine.js";
+
+async function loadWorkflowEngine() {
+  return await import("../../automation/automationEngine.js");
+}
 
 export function createAutomationTools(): AuteToolDefinition[] {
   return [
@@ -31,8 +28,9 @@ export function createAutomationTools(): AuteToolDefinition[] {
       keywords: ["automation", "schedule", "cron", "workflow", "status", "jobs"],
       handler: async (args, ctx) => {
         if (!ctx.isAuthenticated) return { success: false, error: "Authentication required." };
-        const workflows = listWorkflows(ctx.userId);
-        const logs = getExecutionLogs(ctx.userId, args.workflowId ? String(args.workflowId) : undefined, 25);
+        const engine = await loadWorkflowEngine();
+        const workflows = engine.listWorkflows(ctx.userId);
+        const logs = engine.getExecutionLogs(ctx.userId, args.workflowId ? String(args.workflowId) : undefined, 25);
         return { success: true, data: { workflows, logs } };
       },
     },
@@ -80,7 +78,8 @@ export function createAutomationTools(): AuteToolDefinition[] {
       keywords: ["automation", "create workflow", "schedule task", "cron", "monitor"],
       handler: async (args, ctx) => {
         if (!ctx.isAuthenticated) return { success: false, error: "Authentication required." };
-        const wf = await createWorkflow(ctx.userId, {
+        const engine = await loadWorkflowEngine();
+        const wf = await engine.createWorkflow(ctx.userId, {
           name: String(args.name),
           description: args.description ? String(args.description) : undefined,
           triggerType: args.triggerType,
@@ -115,14 +114,15 @@ export function createAutomationTools(): AuteToolDefinition[] {
       keywords: ["automation", "pause", "resume", "cancel", "run workflow"],
       handler: async (args, ctx) => {
         if (!ctx.isAuthenticated) return { success: false, error: "Authentication required." };
+        const engine = await loadWorkflowEngine();
         const id = String(args.workflowId);
         const action = String(args.action);
         if (action === "run") {
-          const log = await executeWorkflow(ctx.userId, id, "agent");
+          const log = await engine.executeWorkflow(ctx.userId, id, "agent");
           return { success: log.status === "succeeded", data: { log }, error: log.error };
         }
         if (action === "pause" || action === "resume" || action === "cancel") {
-          const workflow = setWorkflowStatus(ctx.userId, id, action);
+          const workflow = engine.setWorkflowStatus(ctx.userId, id, action);
           return { success: true, data: { workflow } };
         }
         return { success: false, error: `Unsupported action: ${action}` };

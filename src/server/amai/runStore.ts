@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import type { AmaiRunResponse, AmaiTimelineCard, AmaiToolExecutionRecord } from "../../types/amai.js";
 import type { AuteToolResult } from "../../types/aute.js";
+import { createBoundedCache } from "../core/boundedCache.js";
 import { kvGet, kvSet, withStoreMutex } from "../storage/persistentStore.js";
 
 export interface AmaiPersistedRunRecord {
@@ -24,17 +25,22 @@ const RUNS_NS = "amai_runs";
 const IDEM_RUN_NS = "amai_idempotency_runs";
 const IDEM_TOOL_NS = "amai_idempotency_tools";
 
-const memoryRuns = new Map<string, AmaiPersistedRunRecord>();
-const memoryIdemIndex = new Map<string, string>();
-const memoryToolIdemCache = new Map<string, { result: AuteToolResult; storedAt: number }>();
+const memoryRuns = createBoundedCache<string, AmaiPersistedRunRecord>({
+  maxEntries: 200,
+  ttlMs: 15 * 60 * 1000,
+});
+const memoryIdemIndex = createBoundedCache<string, string>({
+  maxEntries: 200,
+  ttlMs: 15 * 60 * 1000,
+});
+const memoryToolIdemCache = createBoundedCache<string, { result: AuteToolResult; storedAt: number }>({
+  maxEntries: 200,
+  ttlMs: 15 * 60 * 1000,
+});
 const activeControllers = new Map<string, { userId: string; controller: AbortController }>();
 
 function trimMemoryRunsIfNeeded() {
-  if (memoryRuns.size <= 250) return;
-  const entries = Array.from(memoryRuns.values()).sort((a, b) => a.updatedAt - b.updatedAt);
-  for (let i = 0; i < entries.length - 200; i++) {
-    memoryRuns.delete(entries[i].runId);
-  }
+  // Entry cap and TTL expiry are enforced automatically by createBoundedCache.
 }
 
 export function registerRunController(runId: string, userId: string, externalSignal?: AbortSignal): AbortController {

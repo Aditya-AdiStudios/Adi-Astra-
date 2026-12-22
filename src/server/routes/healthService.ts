@@ -56,6 +56,11 @@ export interface BackendHealthSummary {
     nodeEnv: string;
     region?: string;
   };
+  memory: {
+    rssMb: number;
+    heapUsedMb: number;
+    heapTotalMb: number;
+  };
   checks: {
     supabase: SupabaseHealthReport;
     firebase: FirebaseHealthReport;
@@ -409,6 +414,7 @@ export async function runFullHealthCheck(): Promise<BackendHealthSummary> {
       ? "production"
       : "development";
 
+  const mem = process.memoryUsage();
   return {
     status,
     ok: allOk,
@@ -420,6 +426,11 @@ export async function runFullHealthCheck(): Promise<BackendHealthSummary> {
       platform,
       nodeEnv,
       ...(process.env.VERCEL_REGION ? { region: process.env.VERCEL_REGION } : {}),
+    },
+    memory: {
+      rssMb: Math.round(mem.rss / 1048576),
+      heapUsedMb: Math.round(mem.heapUsed / 1048576),
+      heapTotalMb: Math.round(mem.heapTotal / 1048576),
     },
     checks: {
       supabase,

@@ -12,6 +12,7 @@ import {
   deleteUserMcpServerAsync,
   disconnectMcpServer,
   discoverMcpServerTools,
+  ensureAuteAutomationExecutorWired,
   getModelCapabilitiesCatalog,
   getUserAuteAuditLogAsync,
   getUserPermissionPolicy,
@@ -39,15 +40,23 @@ import {
   setUserMemoryEnabled,
   updateUserMemoryRecord,
 } from "./memoryEngine.js";
-import {
-  createAutomationWorkflowAsync,
-  deleteAutomationWorkflowAsync,
-  executeAutomationWorkflow,
-  getUserAutomationRunHistoryAsync,
-  handleAutomationWebhook,
-  listUserAutomationsAsync,
-  updateAutomationStatusAsync,
-} from "./automationEngine.js";
+
+let auteAutomationPromise: Promise<typeof import("./automationEngine.js")> | null = null;
+async function loadAuteAutomationEngine() {
+  if (!auteAutomationPromise) {
+    auteAutomationPromise = import("./automationEngine.js").then(async (mod) => {
+      try {
+        await mod.migrateLegacyAuteAutomations();
+      } catch {}
+      await ensureAuteAutomationExecutorWired();
+      return mod;
+    }).catch((err) => {
+      auteAutomationPromise = null;
+      throw err;
+    });
+  }
+  return auteAutomationPromise;
+}
 import {
   createOrUpdateCustomTool,
   deleteUserCustomToolAsync,
@@ -579,9 +588,10 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
   router.get("/api/automations", async (req, res) => {
     const caller = await requireAuthenticatedCaller(req, res, authAdmin);
     if (!caller) return;
+    const auto = await loadAuteAutomationEngine();
     const [workflows, runs] = await Promise.all([
-      listUserAutomationsAsync(caller.userId),
-      getUserAutomationRunHistoryAsync(caller.userId, undefined, 50),
+      auto.listUserAutomationsAsync(caller.userId),
+      auto.getUserAutomationRunHistoryAsync(caller.userId, undefined, 50),
     ]);
     res.json({ workflows, runs });
   });
@@ -590,6 +600,7 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
     const caller = await requireAuthenticatedCaller(req, res, authAdmin);
     if (!caller) return;
     try {
+      const auto = await loadAuteAutomationEngine();
       const {
         name,
         description,
@@ -602,7 +613,7 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
         preAuthorizedMutations,
         maxRuns,
       } = req.body || {};
-      const created = await createAutomationWorkflowAsync({
+      const created = await auto.createAutomationWorkflowAsync({
         userId: caller.userId,
         name,
         description,
@@ -624,11 +635,12 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
   router.post("/api/automations/:workflowId/run", async (req, res) => {
     const caller = await requireAuthenticatedCaller(req, res, authAdmin);
     if (!caller) return;
-    const workflows = await listUserAutomationsAsync(caller.userId);
+    const auto = await loadAuteAutomationEngine();
+    const workflows = await auto.listUserAutomationsAsync(caller.userId);
     const owned = workflows.find((w) => w.id === req.params.workflowId);
     if (!owned) return res.status(404).json({ error: "Automation workflow not found." });
     try {
-      const runLog = await executeAutomationWorkflow(
+      const runLog = await auto.executeAutomationWorkflow(
         owned.id,
         "manual",
         req.body && typeof req.body === "object" ? req.body : {}
@@ -646,7 +658,8 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
   router.post("/api/automations/:workflowId/pause", async (req, res) => {
     const caller = await requireAuthenticatedCaller(req, res, authAdmin);
     if (!caller) return;
-    const updated = await updateAutomationStatusAsync(caller.userId, String(req.params.workflowId || ""), "paused");
+    const auto = await loadAuteAutomationEngine();
+    const updated = await auto.updateAutomationStatusAsync(caller.userId, String(req.params.workflowId || ""), "paused");
     if (!updated) return res.status(404).json({ error: "Automation workflow not found." });
     res.json({ workflow: updated });
   });
@@ -654,11 +667,12 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
   router.post("/api/automations/:workflowId/resume", async (req, res) => {
     const caller = await requireAuthenticatedCaller(req, res, authAdmin);
     if (!caller) return;
+    const auto = await loadAuteAutomationEngine();
     const preAuth =
       typeof req.body?.preAuthorizedMutations === "boolean"
         ? req.body.preAuthorizedMutations
         : undefined;
-    const updated = await updateAutomationStatusAsync(
+    const updated = await auto.updateAutomationStatusAsync(
       caller.userId,
       String(req.params.workflowId || ""),
       "active",
@@ -671,16 +685,18 @@ export function createAuteRoutes(options: AuteRoutesOptions = {}): Router {
   router.delete("/api/automations/:workflowId", async (req, res) => {
     const caller = await requireAuthenticatedCaller(req, res, authAdmin);
     if (!caller) return;
-    const deleted = await deleteAutomationWorkflowAsync(caller.userId, String(req.params.workflowId || ""));
+    const auto = await loadAuteAutomationEngine();
+    const deleted = await auto.deleteAutomationWorkflowAsync(caller.userId, String(req.params.workflowId || ""));
     if (!deleted) return res.status(404).json({ error: "Automation workflow not found." });
     res.json({ success: true });
   });
 
   router.post("/api/automations/webhook/:workflowId", async (req, res) => {
+    const auto = await loadAuteAutomationEngine();
     const providedSecret = String(
       req.headers["x-adi-webhook-secret"] || req.query.secret || req.body?.secret || ""
     );
-    const result = await handleAutomationWebhook(
+    const result = await auto.handleAutomationWebhook(
       String(req.params.workflowId || ""),
       providedSecret,
       req.body && typeof req.body === "object" ? req.body : {}

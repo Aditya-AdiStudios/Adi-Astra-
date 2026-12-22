@@ -4,8 +4,6 @@ import path from "path";
 import * as diffLib from "diff";
 import { jsPDF } from "jspdf";
 import JSZip from "jszip";
-import mammoth from "mammoth";
-import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import type {
   AuteToolDefinition,
   AuteToolHandlerResult,
@@ -17,6 +15,23 @@ const FILES_DIR = (process.env.ADI_FILES_DIR || "").trim()
   : path.join(getPersistentDataDir(), ".adi_files_store");
 const INDEX_FILE = path.join(FILES_DIR, "index.json");
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
+
+let mammothLoader: Promise<typeof import("mammoth")> | null = null;
+let pdfjsLoader: Promise<typeof import("pdfjs-dist/legacy/build/pdf.mjs")> | null = null;
+
+function loadMammoth() {
+  if (!mammothLoader) {
+    mammothLoader = import("mammoth").then((m: any) => m.default || m);
+  }
+  return mammothLoader;
+}
+
+function loadPdfJs() {
+  if (!pdfjsLoader) {
+    pdfjsLoader = import("pdfjs-dist/legacy/build/pdf.mjs");
+  }
+  return pdfjsLoader;
+}
 
 export interface StoredFileRecord {
   id: string;
@@ -581,6 +596,7 @@ export async function extractFileIntelligence(params: {
 
   if (ext === ".pdf" || mime === "application/pdf") {
     format = "pdf";
+    const pdfjsLib = await loadPdfJs();
     const loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(params.buffer),
       useSystemFonts: true,
@@ -598,6 +614,7 @@ export async function extractFileIntelligence(params: {
     fullText = pages.join("\n\n");
   } else if (ext === ".docx" || mime.includes("wordprocessingml")) {
     format = "docx";
+    const mammoth = await loadMammoth();
     const res = await mammoth.extractRawText({ buffer: params.buffer });
     fullText = res.value || "";
     metadata.warnings = res.messages.map((m) => m.message).slice(0, 10);

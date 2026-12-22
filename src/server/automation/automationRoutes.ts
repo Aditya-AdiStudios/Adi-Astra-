@@ -1,15 +1,26 @@
 import express from "express";
 import { requireAuthenticatedCaller } from "../security/firebaseAuth.js";
-import {
-  authorizeWorkflowExternalActionsAsync,
-  createWorkflow,
-  deleteWorkflowAsync,
-  executeWorkflow,
-  getExecutionLogsAsync,
-  listWorkflowsAsync,
-  setWorkflowStatusAsync,
-  triggerAutomationEvent,
-} from "./automationEngine.js";
+
+let workflowEnginePromise: Promise<typeof import("./automationEngine.js")> | null = null;
+
+async function loadWorkflowEngine() {
+  if (!workflowEnginePromise) {
+    workflowEnginePromise = import("./automationEngine.js").then(async (mod) => {
+      try {
+        await mod.migrateLegacyWorkflowStore();
+      } catch {}
+      const isServerless = Boolean(process.env.VERCEL === "1" || process.env.VERCEL_ENV);
+      if (!isServerless) {
+        mod.startAutomationScheduler();
+      }
+      return mod;
+    }).catch((err) => {
+      workflowEnginePromise = null;
+      throw err;
+    });
+  }
+  return workflowEnginePromise;
+}
 
 export function createAutomationRoutes(deps: { authAdmin: any }) {
   const router = express.Router();
@@ -17,9 +28,10 @@ export function createAutomationRoutes(deps: { authAdmin: any }) {
   router.get("/api/automation/workflows", async (req, res) => {
     const caller = await requireAuthenticatedCaller(req, res, deps.authAdmin);
     if (!caller) return;
+    const engine = await loadWorkflowEngine();
     const [workflows, logs] = await Promise.all([
-      listWorkflowsAsync(caller.userId),
-      getExecutionLogsAsync(caller.userId, undefined, 40),
+      engine.listWorkflowsAsync(caller.userId),
+      engine.getExecutionLogsAsync(caller.userId, undefined, 40),
     ]);
     return res.json({ workflows, logs });
   });
@@ -28,7 +40,8 @@ export function createAutomationRoutes(deps: { authAdmin: any }) {
     const caller = await requireAuthenticatedCaller(req, res, deps.authAdmin);
     if (!caller) return;
     try {
-      const wf = await createWorkflow(caller.userId, req.body || {});
+      const engine = await loadWorkflowEngine();
+      const wf = await engine.createWorkflow(caller.userId, req.body || {});
       return res.status(201).json({ workflow: wf });
     } catch (err: any) {
       return res.status(400).json({ error: err?.message || "Failed to create workflow." });
@@ -39,7 +52,8 @@ export function createAutomationRoutes(deps: { authAdmin: any }) {
     const caller = await requireAuthenticatedCaller(req, res, deps.authAdmin);
     if (!caller) return;
     try {
-      const workflow = await setWorkflowStatusAsync(caller.userId, req.params.id, "pause");
+      const engine = await loadWorkflowEngine();
+      const workflow = await engine.setWorkflowStatusAsync(caller.userId, req.params.id, "pause");
       return res.json({ workflow });
     } catch (err: any) {
       return res.status(404).json({ error: err?.message || "Workflow not found." });
@@ -50,7 +64,8 @@ export function createAutomationRoutes(deps: { authAdmin: any }) {
     const caller = await requireAuthenticatedCaller(req, res, deps.authAdmin);
     if (!caller) return;
     try {
-      const workflow = await setWorkflowStatusAsync(caller.userId, req.params.id, "resume");
+      const engine = await loadWorkflowEngine();
+      const workflow = await engine.setWorkflowStatusAsync(caller.userId, req.params.id, "resume");
       return res.json({ workflow });
     } catch (err: any) {
       return res.status(400).json({ error: err?.message || "Failed to resume workflow." });
@@ -61,7 +76,8 @@ export function createAutomationRoutes(deps: { authAdmin: any }) {
     const caller = await requireAuthenticatedCaller(req, res, deps.authAdmin);
     if (!caller) return;
     try {
-      const workflow = await setWorkflowStatusAsync(caller.userId, req.params.id, "cancel");
+      const engine = await loadWorkflowEngine();
+      const workflow = await engine.setWorkflowStatusAsync(caller.userId, req.params.id, "cancel");
       return res.json({ workflow });
     } catch (err: any) {
       return res.status(404).json({ error: err?.message || "Workflow not found." });
@@ -72,7 +88,8 @@ export function createAutomationRoutes(deps: { authAdmin: any }) {
     const caller = await requireAuthenticatedCaller(req, res, deps.authAdmin);
     if (!caller) return;
     try {
-      const workflow = await authorizeWorkflowExternalActionsAsync(
+      const engine = await loadWorkflowEngine();
+      const workflow = await engine.authorizeWorkflowExternalActionsAsync(
         caller.userId,
         req.params.id,
         Boolean(req.body?.authorized)
@@ -87,7 +104,8 @@ export function createAutomationRoutes(deps: { authAdmin: any }) {
     const caller = await requireAuthenticatedCaller(req, res, deps.authAdmin);
     if (!caller) return;
     try {
-      const log = await executeWorkflow(caller.userId, req.params.id, "manual", req.body?.payload);
+      const engine = await loadWorkflowEngine();
+      const log = await engine.executeWorkflow(caller.userId, req.params.id, "manual", req.body?.payload);
       return res.json({ log });
     } catch (err: any) {
       return res.status(400).json({ error: err?.message || "Workflow execution failed." });
@@ -97,7 +115,8 @@ export function createAutomationRoutes(deps: { authAdmin: any }) {
   router.delete("/api/automation/workflows/:id", async (req, res) => {
     const caller = await requireAuthenticatedCaller(req, res, deps.authAdmin);
     if (!caller) return;
-    const deleted = await deleteWorkflowAsync(caller.userId, req.params.id);
+    const engine = await loadWorkflowEngine();
+    const deleted = await engine.deleteWorkflowAsync(caller.userId, req.params.id);
     if (!deleted) return res.status(404).json({ error: "Workflow not found." });
     return res.json({ success: true });
   });
@@ -107,7 +126,8 @@ export function createAutomationRoutes(deps: { authAdmin: any }) {
     if (!caller) return;
     const eventName = String(req.body?.eventName || "").trim();
     if (!eventName) return res.status(400).json({ error: "eventName is required." });
-    const logs = await triggerAutomationEvent(caller.userId, eventName, req.body?.payload || {});
+    const engine = await loadWorkflowEngine();
+    const logs = await engine.triggerAutomationEvent(caller.userId, eventName, req.body?.payload || {});
     return res.json({ triggeredCount: logs.length, logs });
   });
 

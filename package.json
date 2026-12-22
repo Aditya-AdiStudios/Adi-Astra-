@@ -8,8 +8,10 @@
   },
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "node scripts/generate-build-meta.mjs && NODE_OPTIONS=\"--max-old-space-size=3072\" vite build && node scripts/bundle-api.mjs",
-    "start": "tsx server.ts",
+    "build": "node scripts/generate-build-meta.mjs && NODE_OPTIONS=\"--max-old-space-size=${NODE_BUILD_HEAP:-2048}\" vite build && node scripts/bundle-api.mjs && node scripts/build-server.mjs",
+    "build:server": "node scripts/build-server.mjs",
+    "start": "node dist-server/server.mjs",
+    "start:dev": "tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",

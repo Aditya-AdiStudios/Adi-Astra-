@@ -64,6 +64,7 @@ async function startServer() {
     server.listen(PORT, "0.0.0.0", () => {
       server.off("error", reject);
       console.log(`Server listening on http://localhost:${PORT}`);
+      console.log(`[memory] boot rss=${Math.round(process.memoryUsage().rss / 1048576)}MB`);
       resolve();
     });
   });
@@ -80,14 +81,12 @@ async function startServer() {
     { createMultimodalRoutes },
     { createAmaiRoutes },
     { createAutomationRoutes },
-    { startAutomationScheduler, migrateLegacyWorkflowStore },
     { createCustomToolsRoutes },
     { codexRuntimeManager },
     { markLegacyMigrationCompleted },
     { migrateLegacyPluginVaultToPersistentStore },
     { migrateLegacyPoliciesToPersistentStore },
     { hydrateAllSavedMcpToolsIntoRegistry, migrateLegacyMcpServers },
-    { migrateLegacyAuteAutomations },
     { globalToolRegistry },
     { buildAdiSystemInstructionSync },
     { authAdmin, dbAdmin, getAuthAdmin },
@@ -116,14 +115,12 @@ async function startServer() {
     import("./src/server/multimodal/multimodalRoutes.js"),
     import("./src/server/amai/amaiRoutes.js"),
     import("./src/server/automation/automationRoutes.js"),
-    import("./src/server/automation/automationEngine.js"),
     import("./src/server/developer/customToolsRoutes.js"),
     import("./src/server/codexRuntimeManager.js"),
     import("./src/server/storage/persistentStore.js"),
     import("./src/server/plugins/pluginBackend.js"),
     import("./src/server/aute/permissionManager.js"),
     import("./src/server/aute/mcpClient.js"),
-    import("./src/server/aute/automationEngine.js"),
     import("./src/server/aute/toolRegistry.js"),
     import("./src/services/adiInstructions.js"),
     import("./src/server/core/firebaseAdmin.js"),
@@ -183,15 +180,12 @@ async function startServer() {
   // Adi Universal Tool Engine (AUTE), AMAI & Part 2 Intelligence Routes
   // =========================================================================
   initializeAuteRegistry();
-  startAutomationScheduler();
   void (async () => {
     try {
       await Promise.allSettled([
         migrateLegacyPluginVaultToPersistentStore(),
         migrateLegacyPoliciesToPersistentStore(),
         migrateLegacyMcpServers(),
-        migrateLegacyAuteAutomations(),
-        migrateLegacyWorkflowStore(),
       ]);
       markLegacyMigrationCompleted();
       await hydrateAllSavedMcpToolsIntoRegistry(globalToolRegistry);

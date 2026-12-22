@@ -1,6 +1,7 @@
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type { IncomingMessage, ServerResponse } from "http";
 import { extractUserGeminiApiKeysFromRequest, runWithGeminiKeyContext } from "./aiClients.js";
+import { MAX_UPLOAD_LIMIT_MB, rejectOversizedAttachmentsMiddleware } from "./uploadGuard.js";
 
 export function configureCorsMiddleware(app: Express): void {
   const configuredCorsOrigins = new Set(
@@ -101,8 +102,27 @@ export function configureBodyParsers(app: Express): void {
     }
     next();
   });
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ extended: true, limit: "50mb" }));
+  app.use(express.json({ limit: "30mb" }));
+  app.use(express.urlencoded({ extended: true, limit: "30mb" }));
+  app.use(rejectOversizedAttachmentsMiddleware);
+  app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
+    if (!err) return next();
+    if (res.headersSent) return next(err);
+    if (err?.type === "entity.too.large" || err?.status === 413 || err?.statusCode === 413) {
+      return res.status(413).json({
+        error: `File exceeds the ${MAX_UPLOAD_LIMIT_MB} MB limit`,
+        limitMb: MAX_UPLOAD_LIMIT_MB,
+      });
+    }
+    if (err?.type === "entity.parse.failed" || (err instanceof SyntaxError && (err as any)?.status === 400)) {
+      return res.status(400).json({
+        error: "INVALID_JSON_BODY",
+        message: err?.message || "Malformed JSON request body.",
+        code: 400,
+      });
+    }
+    return next(err);
+  });
 }
 
 export function createBaseExpressApp(): Express {
@@ -159,9 +179,9 @@ export function createVercelApiHandler(configureApp: (app: Express) => void | Pr
           if (res.headersSent) return;
           if (err?.type === "entity.too.large" || err?.status === 413 || err?.statusCode === 413) {
             return res.status(413).json({
-              error: "PAYLOAD_TOO_LARGE",
-              message:
-                "Request body exceeds the serverless payload limit (Vercel enforces a 4.5 MB cap per request). Compress attachments or upload media first.",
+              error: `File exceeds the ${MAX_UPLOAD_LIMIT_MB} MB limit`,
+              limitMb: MAX_UPLOAD_LIMIT_MB,
+              message: `Request body exceeds the maximum allowed upload size (${MAX_UPLOAD_LIMIT_MB} MB per file). Compress attachments or upload smaller media.`,
               code: 413,
             });
           }

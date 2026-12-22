@@ -3,12 +3,30 @@ import { Router } from "express";
 import { getAI, sanitizePromptForImage } from "../core/aiClients.js";
 import { authAdmin } from "../core/firebaseAdmin.js";
 import { resolveCallerIdentity } from "../security/firebaseAuth.js";
-import { createThreeDRoutes } from "../threeD/threeDRoutes.js";
-import { startThreeDGenerationJob } from "../threeD/threeDJobService.js";
+
+let threeDRouterPromise: Promise<Router> | null = null;
+function getLazyThreeDRouter(): Promise<Router> {
+  if (!threeDRouterPromise) {
+    threeDRouterPromise = import("../threeD/threeDRoutes.js")
+      .then((m) => m.createThreeDRoutes())
+      .catch((err) => {
+        threeDRouterPromise = null;
+        throw err;
+      });
+  }
+  return threeDRouterPromise;
+}
 
 export function createCreativeRoutes(): Router {
   const router = Router();
-  router.use(createThreeDRoutes());
+  router.use((req, res, next) => {
+    const p = req.path || "";
+    if (!p.startsWith("/api/3d/")) return next();
+    if (p === "/api/3d/free/generate" || p.startsWith("/api/3d/tripo/")) return next();
+    getLazyThreeDRouter()
+      .then((subRouter) => subRouter(req, res, next))
+      .catch(next);
+  });
 
   router.post("/api/media/upload", async (req, res) => {
     try {
@@ -173,7 +191,9 @@ export function createCreativeRoutes(): Router {
 
       if (isEditing && sourceImageBase64) {
         const cleanBase64 = sourceImageBase64.replace(/^data:image\/[a-z]+;base64,/, "");
-        payload.image = Array.from(Buffer.from(cleanBase64, "base64"));
+        let decodedImg: Buffer | null = Buffer.from(cleanBase64, "base64");
+        payload.image = Array.from(decodedImg);
+        decodedImg = null;
       }
 
       const controller = new AbortController();
@@ -401,6 +421,7 @@ export function createCreativeRoutes(): Router {
       } = req.body || {};
       const caller = await resolveCallerIdentity(req, authAdmin);
       const userId = caller.isAuthenticated && caller.userId ? caller.userId : "guest";
+      const { startThreeDGenerationJob } = await import("../threeD/threeDJobService.js");
       const result = await startThreeDGenerationJob({
         userId,
         mode: typeof mode === "string" ? mode : undefined,

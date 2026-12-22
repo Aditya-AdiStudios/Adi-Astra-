@@ -1,5 +1,4 @@
 import { execFile } from 'child_process';
-import ExcelJS from 'exceljs';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -7,6 +6,13 @@ import { promisify } from 'util';
 import { parseCsvRecords } from '../files/fileIntelligenceEngine.js';
 
 const execFileAsync = promisify(execFile);
+let excelJsLoader: Promise<any> | null = null;
+function loadExcelJS() {
+  if (!excelJsLoader) {
+    excelJsLoader = import('exceljs').then((m: any) => m.default || m);
+  }
+  return excelJsLoader;
+}
 
 export interface ColumnProfile {
   name: string;
@@ -95,6 +101,7 @@ export async function loadTabularDataset(input: {
   }
 
   if (input.xlsxBuffer) {
+    const ExcelJS = await loadExcelJS();
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(input.xlsxBuffer as any);
     const ws = input.sheetName ? wb.getWorksheet(input.sheetName) || wb.worksheets[0] : wb.worksheets[0];

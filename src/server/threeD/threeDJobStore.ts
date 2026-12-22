@@ -4,31 +4,25 @@ import path from "path";
 import { getPersistentDataDir, getSupabaseAdminClient, kvGet, kvListByPrefix, kvSet, withStoreMutex } from "../storage/persistentStore.js";
 import { getThreeDSigningSecret } from "./threeDStorage.js";
 import { ADI_ASTRA_3D_ENGINE_IDENTITY, type ThreeDJobState } from "./types.js";
-import { THREE_D_DEDUP_WINDOW_MS as DEDUP_WINDOW_MS, THREE_D_JOB_TTL_MS as JOB_TTL_MS } from "../config/limits.js";
+import { createBoundedCache } from "../core/boundedCache.js";
 
 const LOCAL_JOBS_FILENAME = "jobs_index.json";
 
-const inMemoryJobs = new Map<string, ThreeDJobState>();
-const recentDeduplication = new Map<string, { jobId: string; jobToken: string; createdAt: number }>();
+const inMemoryJobs = createBoundedCache<string, ThreeDJobState>({
+  maxEntries: 200,
+  ttlMs: 30 * 60 * 1000,
+});
+const recentDeduplication = createBoundedCache<string, { jobId: string; jobToken: string; createdAt: number }>({
+  maxEntries: 200,
+  ttlMs: 30 * 60 * 1000,
+});
 
 function getLocalJobsFilePath(): string {
   return path.join(getPersistentDataDir(), "adi_3d_store", LOCAL_JOBS_FILENAME);
 }
 
 function cleanupExpiredJobsInMemory(): void {
-  const now = Date.now();
-  if (inMemoryJobs.size > 500) {
-    for (const [id, job] of inMemoryJobs.entries()) {
-      if (now - job.updatedAt > JOB_TTL_MS) {
-        inMemoryJobs.delete(id);
-      }
-    }
-  }
-  for (const [k, v] of recentDeduplication.entries()) {
-    if (now - v.createdAt > DEDUP_WINDOW_MS) {
-      recentDeduplication.delete(k);
-    }
-  }
+  // Expiration and entry cap are enforced automatically by createBoundedCache on read/write.
 }
 
 async function readLocalJobsIndex(): Promise<ThreeDJobState[]> {

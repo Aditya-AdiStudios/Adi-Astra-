@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { GoogleGenAI, Type } from "@google/genai";
-import ExcelJS from "exceljs";
 import JSZip from "jszip";
+import { estimateDecodedBase64Bytes } from "../core/uploadGuard.js";
 import type {
   AmaiAgentId,
   AmaiConflictReport,
@@ -669,7 +669,7 @@ function buildToolDeclarationsForGemini(tools: AuteToolDefinition[]): any[] {
 function toArtifactRecord(a: any): FileArtifact {
   const isB64 = typeof a.contentBase64 === "string" && a.contentBase64.length > 0;
   const sizeBytes = isB64
-    ? Buffer.from(a.contentBase64, "base64").length
+    ? estimateDecodedBase64Bytes(a.contentBase64)
     : Buffer.byteLength(a.content || "", "utf8");
   const ext = (a.filename || "").split(".").pop()?.toLowerCase() || "file";
   const fileType = ([
@@ -1678,10 +1678,11 @@ async function verifyAmaiExecution(params: {
   const invalidArtifacts: Array<{ name: string; issue: string }> = [];
 
   for (const art of artifacts) {
+    let buf: Buffer | null = null;
     try {
       const rawContent = String(art.content || "");
       const isBase64 = rawContent.startsWith("__base64__:");
-      const buf = isBase64
+      buf = isBase64
         ? Buffer.from(rawContent.slice("__base64__:".length), "base64")
         : Buffer.from(rawContent, "utf8");
 
@@ -1699,6 +1700,8 @@ async function verifyAmaiExecution(params: {
           continue;
         }
       } else if (lowerName.endsWith(".xlsx")) {
+        const excelMod: any = await import("exceljs");
+        const ExcelJS = excelMod.default || excelMod;
         const wb = new ExcelJS.Workbook();
         await wb.xlsx.load(buf as any);
         if (wb.worksheets.length === 0) {
@@ -1715,6 +1718,8 @@ async function verifyAmaiExecution(params: {
       verifiedArtifacts.push(art.name);
     } catch (err: any) {
       invalidArtifacts.push({ name: art.name, issue: err?.message || "Corrupt artifact" });
+    } finally {
+      buf = null;
     }
   }
 

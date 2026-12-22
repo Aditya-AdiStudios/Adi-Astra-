@@ -1,16 +1,30 @@
 import { execFile } from 'child_process';
 import crypto from 'crypto';
 import { diffLines } from 'diff';
-import ExcelJS from 'exceljs';
 import fs from 'fs';
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
-import mammoth from 'mammoth';
 import path from 'path';
 import readline from 'readline';
 import { promisify } from 'util';
 
+import { createBoundedCache } from '../core/boundedCache.js';
 import { getPersistentDataDir } from '../storage/persistentStore.js';
+
+let excelJsLoader: Promise<any> | null = null;
+let mammothLoader: Promise<any> | null = null;
+function loadExcelJS() {
+  if (!excelJsLoader) {
+    excelJsLoader = import('exceljs').then((m: any) => m.default || m);
+  }
+  return excelJsLoader;
+}
+function loadMammoth() {
+  if (!mammothLoader) {
+    mammothLoader = import('mammoth').then((m: any) => m.default || m);
+  }
+  return mammothLoader;
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -64,7 +78,10 @@ export interface FileJobRecord {
   completedAt?: number;
 }
 
-const fileJobs = new Map<string, FileJobRecord>();
+const fileJobs = createBoundedCache<string, FileJobRecord>({
+  maxEntries: 100,
+  ttlMs: 15 * 60 * 1000,
+});
 
 export function sanitizeUserNamespace(userId: string): string {
   const safe = String(userId || '').replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -442,6 +459,7 @@ export async function readFilePaginated(
   }
 
   if (record.format === 'docx') {
+    const mammoth = await loadMammoth();
     const buf = fs.readFileSync(absPath);
     const mammothRes = await mammoth.extractRawText({ buffer: buf });
     const zip = await JSZip.loadAsync(buf);
@@ -481,6 +499,7 @@ export async function readFilePaginated(
   }
 
   if (record.format === 'xlsx') {
+    const ExcelJS = await loadExcelJS();
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.readFile(absPath);
     const tables: Array<{ name: string; headers: string[]; rows: string[][] }> = [];
@@ -687,6 +706,7 @@ export async function generateDocumentFile(
   const baseName = params.filename.toLowerCase().endsWith(ext) ? params.filename : `${params.filename}${ext}`;
 
   if (params.format === 'xlsx') {
+    const ExcelJS = await loadExcelJS();
     const wb = new ExcelJS.Workbook();
     wb.creator = 'Adi AI';
     wb.created = new Date();

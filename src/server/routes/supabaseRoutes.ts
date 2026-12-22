@@ -291,7 +291,7 @@ export function createSupabaseRoutes(): Router {
         return res.status(400).json({ error: "Missing fileData" });
       }
 
-      let buffer: Buffer;
+      let buffer: Buffer | null;
       if (typeof fileData === "string" && fileData.startsWith("data:")) {
         const base64 = fileData.split(",")[1];
         buffer = Buffer.from(base64, "base64");
@@ -301,33 +301,41 @@ export function createSupabaseRoutes(): Router {
         buffer = Buffer.from(fileData);
       }
 
+      const fileSizeBytes = buffer.length;
       const safeFileName = (fileName || "media.bin").replace(/[^a-zA-Z0-9._-]/g, "_");
       const ext = safeFileName.includes(".") ? safeFileName.split(".").pop()?.toLowerCase() : "bin";
       const blockedExtensions = ["exe", "dll", "bat", "cmd", "sh", "vbs", "msi", "scr", "jar"];
       if (ext && blockedExtensions.includes(ext)) {
+        buffer = null;
         return res.status(400).json({ error: `File type .${ext} is blocked for security reasons.` });
       }
       const storagePath = `${userId}/${Date.now()}_${safeFileName}`;
 
-      let { error: upErr } = await admin.storage.from("adi-media").upload(storagePath, buffer, {
-        contentType: mimeType || "application/octet-stream",
-        upsert: true,
-      });
+      let upErr: any;
+      try {
+        const firstUpload = await admin.storage.from("adi-media").upload(storagePath, buffer, {
+          contentType: mimeType || "application/octet-stream",
+          upsert: true,
+        });
+        upErr = firstUpload.error;
 
-      if (
-        upErr &&
-        (upErr.message.includes("not found") || upErr.message.includes("Bucket") || upErr.message.includes("bucket"))
-      ) {
-        try {
-          await admin.storage.createBucket("adi-media", { public: false });
-          const retry = await admin.storage.from("adi-media").upload(storagePath, buffer, {
-            contentType: mimeType || "application/octet-stream",
-            upsert: true,
-          });
-          upErr = retry.error;
-        } catch (bErr) {
-          console.warn("[Media Bridge] Auto-create bucket notice:", bErr);
+        if (
+          upErr &&
+          (upErr.message.includes("not found") || upErr.message.includes("Bucket") || upErr.message.includes("bucket"))
+        ) {
+          try {
+            await admin.storage.createBucket("adi-media", { public: false });
+            const retry = await admin.storage.from("adi-media").upload(storagePath, buffer, {
+              contentType: mimeType || "application/octet-stream",
+              upsert: true,
+            });
+            upErr = retry.error;
+          } catch (bErr) {
+            console.warn("[Media Bridge] Auto-create bucket notice:", bErr);
+          }
         }
+      } finally {
+        buffer = null;
       }
 
       if (upErr) {
@@ -346,7 +354,7 @@ export function createSupabaseRoutes(): Router {
           public_url: downloadURL,
           file_name: safeFileName,
           mime_type: mimeType || "application/octet-stream",
-          file_size: buffer.length,
+          file_size: fileSizeBytes,
           media_type: (mimeType || "").startsWith("image/")
             ? "image"
             : (mimeType || "").startsWith("video/")

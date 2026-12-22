@@ -164,24 +164,30 @@ export function createThreeDRoutes(): Router {
       }
 
       const base64Clean = raw.includes(",") ? raw.split(",")[1] || "" : raw;
-      const buffer = Buffer.from(base64Clean, "base64");
-      const inferredFormat = inferFormatFromUrlOrContentType(
-        typeof fileName === "string" ? fileName : "",
-        typeof mimeType === "string" ? mimeType : "",
-        "glb"
-      );
-      const validation = validateThreeDBinary(buffer, inferredFormat);
-      if (!validation.valid) {
-        return res.status(400).json({
-          error: validation.reason || "Invalid or unsupported 3D mesh file.",
-        });
-      }
+      let buffer: Buffer | null = Buffer.from(base64Clean, "base64");
+      let validation: ReturnType<typeof validateThreeDBinary>;
+      let uploaded: Awaited<ReturnType<typeof uploadSourceMeshForEnhancement>>;
+      try {
+        const inferredFormat = inferFormatFromUrlOrContentType(
+          typeof fileName === "string" ? fileName : "",
+          typeof mimeType === "string" ? mimeType : "",
+          "glb"
+        );
+        validation = validateThreeDBinary(buffer, inferredFormat);
+        if (!validation.valid) {
+          return res.status(400).json({
+            error: validation.reason || "Invalid or unsupported 3D mesh file.",
+          });
+        }
 
-      const uploaded = await uploadSourceMeshForEnhancement({
-        userId,
-        buffer,
-        format: validation.format,
-      });
+        uploaded = await uploadSourceMeshForEnhancement({
+          userId,
+          buffer,
+          format: validation.format,
+        });
+      } finally {
+        buffer = null;
+      }
 
       return res.json({
         success: true,
@@ -662,21 +668,26 @@ export function createThreeDRoutes(): Router {
       const raw = String(fileData || glbBase64 || "").trim();
       if (!raw) return res.status(400).json({ error: "Missing binary mesh data." });
       const base64Clean = raw.includes(",") ? raw.split(",")[1] || "" : raw;
-      const meshBuffer = Buffer.from(base64Clean, "base64");
-      const fmt: ThreeDFileFormat = format === "gltf" ? "gltf" : "glb";
-      const validation = validateThreeDBinary(meshBuffer, fmt);
-      if (!validation.valid) {
-        return res.status(400).json({ error: validation.reason || "Saved 3D mesh failed integrity validation." });
+      let meshBuffer: Buffer | null = Buffer.from(base64Clean, "base64");
+      let updated: Awaited<ReturnType<typeof updateStored3DModelBinary>>;
+      try {
+        const fmt: ThreeDFileFormat = format === "gltf" ? "gltf" : "glb";
+        const validation = validateThreeDBinary(meshBuffer, fmt);
+        if (!validation.valid) {
+          return res.status(400).json({ error: validation.reason || "Saved 3D mesh failed integrity validation." });
+        }
+        updated = await updateStored3DModelBinary({
+          modelId,
+          userId,
+          meshBuffer,
+          format: validation.format,
+          vertexCount: typeof vertexCount === "number" ? vertexCount : validation.vertexCount,
+          faceCount: typeof faceCount === "number" ? faceCount : undefined,
+          title: typeof title === "string" ? title : undefined,
+        });
+      } finally {
+        meshBuffer = null;
       }
-      const updated = await updateStored3DModelBinary({
-        modelId,
-        userId,
-        meshBuffer,
-        format: validation.format,
-        vertexCount: typeof vertexCount === "number" ? vertexCount : validation.vertexCount,
-        faceCount: typeof faceCount === "number" ? faceCount : undefined,
-        title: typeof title === "string" ? title : undefined,
-      });
       if (!updated) return res.status(404).json({ error: "3D model not found." });
       return res.json({ success: true, model: updated });
     } catch (err: any) {

@@ -11,6 +11,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import type { AuteJsonSchema, AutePermissionScope, AuteToolDefinition } from "../../types/aute.js";
+import { createBoundedCache } from "../core/boundedCache.js";
 import { decryptSecret, encryptSecret } from "../plugins/pluginBackend.js";
 import { assertSafePublicUrl, safeFetch } from "../security/ssrfGuard.js";
 import {
@@ -52,7 +53,10 @@ function getDevCustomToolsFile(): string {
   return path.join(getPersistentDataDir(), ".adi_dev_custom_tools.json");
 }
 
-const devToolsByUser = new Map<string, DeveloperCustomToolSpec[]>();
+const devToolsByUser = createBoundedCache<string, DeveloperCustomToolSpec[]>({
+  maxEntries: 100,
+  ttlMs: 30 * 60 * 1000,
+});
 let localDevLoaded = false;
 
 function loadLocalArray(): DeveloperCustomToolSpec[] {
