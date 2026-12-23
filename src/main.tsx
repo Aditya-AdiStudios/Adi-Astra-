@@ -43,3 +43,22 @@ createRoot(document.getElementById("root")!).render(
     <Analytics />
   </StrictMode>,
 );
+
+// Deferred post-paint maintenance: one-time dedup migration + dev-only storage audit
+if (typeof window !== "undefined") {
+  const runStartupStorageTasks = () => {
+    import("./services/indexedDBCache")
+      .then(async ({ runStorageDedupMigration, auditBrowserStorage }) => {
+        if (import.meta.env.DEV) {
+          await auditBrowserStorage("Pre-Migration");
+        }
+        await runStorageDedupMigration();
+      })
+      .catch(() => {});
+  };
+  if (typeof (window as any).requestIdleCallback === "function") {
+    (window as any).requestIdleCallback(runStartupStorageTasks, { timeout: 4000 });
+  } else {
+    window.setTimeout(runStartupStorageTasks, 1500);
+  }
+}

@@ -19218,12 +19218,164 @@ function normalizeDateString(raw) {
   if (!raw) return void 0;
   const trimmed = raw.trim();
   if (!trimmed) return void 0;
+  const lower = trimmed.toLowerCase();
+  const now = Date.now();
+  if (/\bjust now|moments? ago\b/.test(lower)) {
+    return new Date(now).toISOString().slice(0, 10);
+  }
+  if (/\byesterday\b/.test(lower)) {
+    return new Date(now - 864e5).toISOString().slice(0, 10);
+  }
+  const relMatch = lower.match(/\b(\d+)\s*(min|minute|hr|hour|day|week|month|year)s?\s+ago\b/);
+  if (relMatch) {
+    const amount = Number(relMatch[1]);
+    const unit = relMatch[2];
+    const msPerUnit = unit.startsWith("min") ? 6e4 : unit.startsWith("h") ? 36e5 : unit === "day" ? 864e5 : unit === "week" ? 7 * 864e5 : unit === "month" ? 30 * 864e5 : 365 * 864e5;
+    if (Number.isFinite(amount) && amount >= 0) {
+      return new Date(now - amount * msPerUnit).toISOString().slice(0, 10);
+    }
+  }
   const parsed = Date.parse(trimmed);
   if (!Number.isNaN(parsed)) {
     return new Date(parsed).toISOString().slice(0, 10);
   }
   const isoMatch = trimmed.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-  return isoMatch ? isoMatch[1] : void 0;
+  if (isoMatch) return isoMatch[1];
+  const monthDayYear = trimmed.match(/\b((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+20\d{2})\b/i);
+  if (monthDayYear) {
+    const p2 = Date.parse(monthDayYear[1]);
+    if (!Number.isNaN(p2)) return new Date(p2).toISOString().slice(0, 10);
+  }
+  return void 0;
+}
+function isHistoricalQuery(query) {
+  const lower = query.toLowerCase();
+  const currentYear = (/* @__PURE__ */ new Date()).getFullYear();
+  const yearMatches = lower.match(/\b(19\d{2}|20\d{2})\b/g) || [];
+  if (yearMatches.some((y) => Number(y) < currentYear)) {
+    if (!/\b(latest|current|now|today|compare|vs|update|since)\b/i.test(lower)) {
+      return true;
+    }
+  }
+  return /\b(previous|earlier|history|historical|old version|originally|back in|past data|before \d{4})\b/i.test(lower);
+}
+function normalizeKeywordToken(word) {
+  let w = word.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (w.length > 5 && w.endsWith("ing")) w = w.slice(0, -3);
+  else if (w.length > 5 && w.endsWith("ation")) w = w.slice(0, -5);
+  else if (w.length > 4 && w.endsWith("tion")) w = w.slice(0, -4);
+  else if (w.length > 4 && w.endsWith("ies")) w = w.slice(0, -3) + "y";
+  else if (w.length > 4 && w.endsWith("es")) w = w.slice(0, -2);
+  else if (w.length > 3 && w.endsWith("ed")) w = w.slice(0, -2);
+  else if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) w = w.slice(0, -1);
+  return w;
+}
+function extractQueryKeywords(query) {
+  const cleaned = String(query || "").toLowerCase();
+  const rawTokens = cleaned.match(/[a-z0-9]{2,}/g) || [];
+  const unique = /* @__PURE__ */ new Set();
+  for (const tok of rawTokens) {
+    if (tok.length < 3 && !/^\d{2,}$/.test(tok)) continue;
+    if (/^(19|20)\d{2}$/.test(tok)) continue;
+    if (SEARCH_STOPWORDS.has(tok)) continue;
+    const stem = normalizeKeywordToken(tok);
+    if (stem.length >= 3 && !SEARCH_STOPWORDS.has(stem)) {
+      unique.add(stem);
+    }
+  }
+  return Array.from(unique);
+}
+function isQueryTimeSensitive(query) {
+  const lower = String(query || "").toLowerCase();
+  if (isHistoricalQuery(lower)) return false;
+  if (/\b(202[5-9]|203\d)\b/.test(lower)) return true;
+  return /\b(latest|current|currently|today|tonight|now|right now|recent|recently|news|breaking|update|updated|price|cost|stock|share|rate|exchange|weather|forecast|temperature|aqi|score|match|live|standings|winner|champion|award|oscar|nobel|election|vote|result|release|released|launch|launched|upcoming|schedule|when is|ceo|president|prime minister|governor|coach|captain|net worth|population|ranking|best|top|trending|new version|patch|changelog|outage|down|still alive|married|died)\b/i.test(
+    lower
+  );
+}
+function isResultRelevantToQuery(query, hit) {
+  const rawQuery = String(query || "").trim();
+  if (!rawQuery) return { relevant: true, overlapScore: 0 };
+  const title = String(hit.title || "");
+  const snippet = String(hit.snippet || "");
+  const urlStr = String(hit.url || "");
+  let domain = String(hit.domain || "").toLowerCase().replace(/^www\./, "");
+  let pathname = "/";
+  try {
+    const u = new URL(urlStr);
+    if (!domain) domain = u.hostname.toLowerCase().replace(/^www\./, "");
+    pathname = u.pathname || "/";
+  } catch {
+  }
+  const queryLower = rawQuery.toLowerCase();
+  const queryHasNonLatin = NON_LATIN_SCRIPT_RX.test(rawQuery);
+  if (!queryHasNonLatin) {
+    const cjkInTitle = (title.match(CJK_CHAR_RX) || []).length;
+    const cjkInSnippet = (snippet.match(CJK_CHAR_RX) || []).length;
+    if (cjkInTitle >= 2 || cjkInTitle >= 1 && title.length <= 24 || cjkInSnippet >= 8) {
+      return { relevant: false, overlapScore: 0 };
+    }
+    if (/\.(tw|cn|hk|jp|kr)$/i.test(domain) && !/\b(taiwan|china|hong kong|japan|korea)\b/i.test(queryLower)) {
+      return { relevant: false, overlapScore: 0 };
+    }
+  }
+  const domainBrand = domain.split(".").slice(-2, -1)[0] || domain;
+  const isBareHome = pathname === "/" || pathname === "" || /^\/(home|index\.html?|en|zh-tw|zh-cn)\/?$/i.test(pathname);
+  if (isBareHome && GENERIC_HOMEPAGE_DOMAINS.has(domain) && !queryLower.includes(domainBrand)) {
+    return { relevant: false, overlapScore: 0 };
+  }
+  const keywords = extractQueryKeywords(rawQuery);
+  if (keywords.length === 0) {
+    return { relevant: true, overlapScore: 10 };
+  }
+  const titleLower = title.toLowerCase();
+  const snippetLower = snippet.toLowerCase();
+  const pathLower = decodeURIComponent(pathname).toLowerCase().replace(/[-_/]+/g, " ");
+  const hayTitle = `${titleLower} ${pathLower}`;
+  const hayAll = `${titleLower} ${snippetLower} ${pathLower}`;
+  let titleHits = 0;
+  let totalHits = 0;
+  for (const kw of keywords) {
+    const inTitle = hayTitle.includes(kw);
+    const inAny = inTitle || hayAll.includes(kw);
+    if (inTitle) titleHits++;
+    if (inAny) totalHits++;
+  }
+  const ratio = totalHits / keywords.length;
+  let relevant = false;
+  if (keywords.length === 1) {
+    relevant = totalHits === 1;
+  } else if (keywords.length === 2) {
+    relevant = totalHits >= 2 || titleHits >= 1 && totalHits >= 1;
+  } else if (keywords.length <= 4) {
+    relevant = totalHits >= 2 || titleHits >= 1 && ratio >= 0.34;
+  } else {
+    relevant = totalHits >= 2 && (ratio >= 0.3 || titleHits >= 1);
+  }
+  if (!relevant) {
+    return { relevant: false, overlapScore: 0 };
+  }
+  const overlapScore = Math.min(80, Math.round(titleHits * 20 + (totalHits - titleHits) * 10 + ratio * 22));
+  return { relevant: true, overlapScore };
+}
+function computeFreshnessBonus(publishedDate, engine, preferFresh) {
+  if (!preferFresh) return 0;
+  let bonus = 0;
+  if (engine === "bing_news") bonus += 12;
+  if (engine === "wikipedia") bonus -= 4;
+  if (!publishedDate) return bonus;
+  const ts2 = Date.parse(publishedDate);
+  if (Number.isNaN(ts2)) return bonus;
+  const ageDays = (Date.now() - ts2) / 864e5;
+  if (ageDays < -1) return bonus;
+  if (ageDays <= 3) return bonus + 34;
+  if (ageDays <= 14) return bonus + 26;
+  if (ageDays <= 45) return bonus + 20;
+  if (ageDays <= 180) return bonus + 12;
+  if (ageDays <= 365) return bonus + 6;
+  if (ageDays > 730) return bonus - 14;
+  if (ageDays > 365) return bonus - 5;
+  return bonus;
 }
 function parseHtmlToExtractedPage(rawUrl, html, contentType = "text/html") {
   const canonicalMatch = html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i);
@@ -19234,6 +19386,9 @@ function parseHtmlToExtractedPage(rawUrl, html, contentType = "text/html") {
   const description = descMatch?.[1] ? decodeHtmlEntities(descMatch[1].replace(/\s+/g, " ").trim()) : void 0;
   const dateCandidates = [];
   const metaDatePatterns = [
+    /<meta[^>]+property=["']article:modified_time["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+property=["']og:updated_time["'][^>]+content=["']([^"']+)["']/i,
+    /"dateModified"\s*:\s*"([^"]+)"/i,
     /<meta[^>]+property=["']article:published_time["'][^>]+content=["']([^"']+)["']/i,
     /<meta[^>]+name=["']pubdate["'][^>]+content=["']([^"']+)["']/i,
     /<meta[^>]+name=["']publish_date["'][^>]+content=["']([^"']+)["']/i,
@@ -19246,7 +19401,8 @@ function parseHtmlToExtractedPage(rawUrl, html, contentType = "text/html") {
     const m = html.match(rx);
     if (m?.[1]) dateCandidates.push(m[1]);
   }
-  const publishedDate = dateCandidates.map(normalizeDateString).find(Boolean);
+  const normalizedDates = dateCandidates.map(normalizeDateString).filter((d) => Boolean(d)).sort().reverse();
+  const publishedDate = normalizedDates[0];
   const headings = [];
   const headingRx = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi;
   let hm;
@@ -19320,7 +19476,7 @@ async function openWebpage(url, options) {
 }
 async function searchDuckDuckGoHtml(query) {
   const results = [];
-  const res = await safeFetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+  const res = await safeFetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=us-en`, {
     timeoutMs: 9e3,
     headers: {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
@@ -19372,11 +19528,12 @@ async function searchDuckDuckGoHtml(query) {
 async function searchBingRss(query) {
   const results = [];
   const res = await safeFetch(
-    `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss`,
+    `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&setlang=en-US&cc=US&mkt=en-US`,
     {
       timeoutMs: 8e3,
       headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; AdiAI/2.0)"
+        "User-Agent": "Mozilla/5.0 (compatible; AdiAI/2.0)",
+        "Accept-Language": "en-US,en;q=0.9"
       }
     }
   );
@@ -19443,6 +19600,59 @@ async function searchWikipedia(query) {
   }
   return results;
 }
+async function searchBingNewsRss(query) {
+  const results = [];
+  const res = await safeFetch(
+    `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&setlang=en-US&cc=US&mkt=en-US`,
+    {
+      timeoutMs: 7e3,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; AdiAI/2.0)",
+        "Accept-Language": "en-US,en;q=0.9"
+      }
+    }
+  );
+  if (!res.ok) return results;
+  const xml = await res.text();
+  const itemRx = /<item>([\s\S]*?)<\/item>/gi;
+  let m;
+  while ((m = itemRx.exec(xml)) !== null && results.length < 8) {
+    const item = m[1];
+    const titleM = item.match(/<title>([\s\S]*?)<\/title>/i);
+    const linkM = item.match(/<link>([\s\S]*?)<\/link>/i);
+    const descM = item.match(/<description>([\s\S]*?)<\/description>/i);
+    const pubDateM = item.match(/<pubDate>([\s\S]*?)<\/pubDate>/i);
+    if (!titleM || !linkM) continue;
+    let url = decodeHtmlEntities(linkM[1].replace(/<!\[CDATA\[|\]\]>/g, "").trim());
+    if (url.includes("bing.com/news/apiclick")) {
+      const target = url.match(/[?&]url=([^&]+)/)?.[1];
+      if (target) {
+        try {
+          url = decodeURIComponent(target);
+        } catch {
+        }
+      }
+    }
+    if (!/^https?:\/\//i.test(url)) continue;
+    const title = decodeHtmlEntities(titleM[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").trim());
+    const snippet = descM ? decodeHtmlEntities(descM[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").trim()) : "";
+    const canonical = canonicalizeUrl(url);
+    const domInfo = extractDomainInfo(canonical);
+    results.push({
+      title,
+      url,
+      canonicalUrl: canonical,
+      domain: domInfo.domain,
+      publisherName: domInfo.publisherName,
+      faviconUrl: domInfo.faviconUrl,
+      snippet,
+      publishedDate: normalizeDateString(pubDateM?.[1]) || normalizeDateString(snippet),
+      relevanceScore: Math.max(15, 102 - results.length * 6),
+      engine: "bing_news"
+    });
+  }
+  return results;
+}
 function buildPlannedQueries(primaryQuery, extraQueries) {
   const set = /* @__PURE__ */ new Set();
   const cleanPrimary = String(primaryQuery || "").trim();
@@ -19456,31 +19666,44 @@ function buildPlannedQueries(primaryQuery, extraQueries) {
 async function advancedWebSearch(params) {
   const maxResults = Math.min(Math.max(1, params.maxResults ?? 8), 15);
   const openTopPages = Math.min(Math.max(0, params.openTopPages ?? 0), 4);
+  const preferFresh = isQueryTimeSensitive(params.query);
   const queriesExecuted = buildPlannedQueries(params.query, params.queries);
   const rawBuckets = await Promise.all(
     queriesExecuted.map(async (q) => {
-      const [ddg, bing, wiki] = await Promise.allSettled([
+      const tasks = [
         searchDuckDuckGoHtml(q),
         searchBingRss(q),
         searchWikipedia(q)
-      ]);
+      ];
+      if (preferFresh) {
+        tasks.push(searchBingNewsRss(q));
+      }
+      const settled = await Promise.allSettled(tasks);
       const combined = [];
-      if (ddg.status === "fulfilled") combined.push(...ddg.value);
-      if (bing.status === "fulfilled") combined.push(...bing.value);
-      if (wiki.status === "fulfilled") combined.push(...wiki.value);
+      for (const s of settled) {
+        if (s.status === "fulfilled") combined.push(...s.value);
+      }
       return combined;
     })
   );
   const mergedMap = /* @__PURE__ */ new Map();
   for (const list of rawBuckets) {
     for (const hit of list) {
+      const rel = isResultRelevantToQuery(params.query, hit);
+      if (!rel.relevant) continue;
       const existing = mergedMap.get(hit.canonicalUrl);
       if (!existing) {
-        mergedMap.set(hit.canonicalUrl, { ...hit });
+        mergedMap.set(hit.canonicalUrl, {
+          ...hit,
+          relevanceScore: hit.relevanceScore * 0.45 + rel.overlapScore
+        });
       } else {
-        existing.relevanceScore = Math.min(150, existing.relevanceScore + 18);
-        if (!existing.publishedDate && hit.publishedDate) {
+        existing.relevanceScore = Math.min(180, existing.relevanceScore + 14);
+        if (hit.publishedDate && (!existing.publishedDate || hit.publishedDate > existing.publishedDate)) {
           existing.publishedDate = hit.publishedDate;
+        }
+        if (hit.engine === "bing_news") {
+          existing.engine = "bing_news";
         }
         if (hit.snippet.length > existing.snippet.length) {
           existing.snippet = hit.snippet;
@@ -19488,7 +19711,15 @@ async function advancedWebSearch(params) {
       }
     }
   }
-  const ranked = Array.from(mergedMap.values()).sort((a, b) => b.relevanceScore - a.relevanceScore).slice(0, maxResults);
+  const ranked = Array.from(mergedMap.values()).map((hit) => ({
+    ...hit,
+    relevanceScore: hit.relevanceScore + computeFreshnessBonus(hit.publishedDate, hit.engine, preferFresh)
+  })).sort((a, b) => {
+    if (b.relevanceScore !== a.relevanceScore) return b.relevanceScore - a.relevanceScore;
+    const ad = a.publishedDate || "";
+    const bd = b.publishedDate || "";
+    return bd.localeCompare(ad);
+  }).slice(0, maxResults);
   const openedPages = [];
   if (openTopPages > 0 && ranked.length > 0) {
     const candidates = ranked.slice(0, openTopPages);
@@ -19666,7 +19897,7 @@ function createWebSearchTools() {
   };
   return [webSearchTool, openWebpageTool];
 }
-var TRACKING_PARAMS;
+var TRACKING_PARAMS, SEARCH_STOPWORDS, GENERIC_HOMEPAGE_DOMAINS, NON_LATIN_SCRIPT_RX, CJK_CHAR_RX;
 var init_webSearchTools = __esm({
   "src/server/aute/tools/webSearchTools.ts"() {
     init_ssrfGuard();
@@ -19682,6 +19913,141 @@ var init_webSearchTools = __esm({
       "mc_eid",
       "ref"
     ]);
+    SEARCH_STOPWORDS = /* @__PURE__ */ new Set([
+      "the",
+      "and",
+      "for",
+      "are",
+      "but",
+      "not",
+      "you",
+      "all",
+      "can",
+      "had",
+      "her",
+      "was",
+      "one",
+      "our",
+      "out",
+      "has",
+      "have",
+      "been",
+      "were",
+      "what",
+      "when",
+      "where",
+      "which",
+      "who",
+      "whom",
+      "why",
+      "how",
+      "does",
+      "did",
+      "doing",
+      "done",
+      "from",
+      "with",
+      "that",
+      "this",
+      "these",
+      "those",
+      "there",
+      "their",
+      "them",
+      "they",
+      "then",
+      "than",
+      "into",
+      "onto",
+      "upon",
+      "over",
+      "under",
+      "about",
+      "above",
+      "below",
+      "between",
+      "after",
+      "before",
+      "during",
+      "through",
+      "again",
+      "very",
+      "just",
+      "more",
+      "most",
+      "some",
+      "such",
+      "only",
+      "also",
+      "will",
+      "would",
+      "could",
+      "should",
+      "shall",
+      "may",
+      "might",
+      "must",
+      "need",
+      "tell",
+      "give",
+      "show",
+      "find",
+      "make",
+      "know",
+      "think",
+      "want",
+      "please",
+      "explain",
+      "describe",
+      "daily",
+      "ever",
+      "even",
+      "here",
+      "found",
+      "really",
+      "actually",
+      "currently",
+      "latest",
+      "today",
+      "now",
+      "new",
+      "news",
+      "year",
+      "time",
+      "things",
+      "thing",
+      "info",
+      "information",
+      "details",
+      "detail",
+      "data",
+      "using",
+      "used",
+      "use"
+    ]);
+    GENERIC_HOMEPAGE_DOMAINS = /* @__PURE__ */ new Set([
+      "canva.com",
+      "youtube.com",
+      "m.youtube.com",
+      "facebook.com",
+      "m.facebook.com",
+      "instagram.com",
+      "tiktok.com",
+      "twitter.com",
+      "x.com",
+      "pinterest.com",
+      "linkedin.com",
+      "google.com",
+      "bing.com",
+      "yahoo.com",
+      "reddit.com",
+      "amazon.com",
+      "apple.com",
+      "microsoft.com",
+      "wikipedia.org"
+    ]);
+    NON_LATIN_SCRIPT_RX = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af\u0900-\u097f\u0600-\u06ff\u0400-\u04ff\u0e00-\u0e7f]/;
+    CJK_CHAR_RX = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g;
   }
 });
 
@@ -36454,7 +36820,7 @@ var init_generatedBuildInfo = __esm({
       "releaseId": "9f4e2c7a-6b81-4d3e-9a15-2c7b4f8e1020",
       "releaseChannel": "Stable",
       "releaseDate": "2026-12-16",
-      "generatedAt": "2026-12-21T15:53:45.503Z"
+      "generatedAt": "2026-12-23T13:05:12.839Z"
     };
   }
 });
@@ -37461,6 +37827,7 @@ async function fetchDuckDuckGoResults(query) {
       domain = new URL(url).hostname.replace(/^www\./, "");
     } catch {
     }
+    if (!isResultRelevantToQuery(query, { title, url, domain, snippet }).relevant) return;
     results.push({
       title: title.slice(0, 180),
       url,
@@ -37477,17 +37844,28 @@ async function fetchDuckDuckGoResults(query) {
       if (!res.ok) return [];
       const xml = await res.text();
       const items = [];
-      const itemRegex = /<item>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<link>([\s\S]*?)<\/link>[\s\S]*?<description>([\s\S]*?)<\/description>[\s\S]*?<\/item>/gi;
+      const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
       let m;
       while ((m = itemRegex.exec(xml)) && items.length < 6) {
+        const block = m[1];
+        const titleM = block.match(/<title>([\s\S]*?)<\/title>/i);
+        const linkM = block.match(/<link>([\s\S]*?)<\/link>/i);
+        const descM = block.match(/<description>([\s\S]*?)<\/description>/i);
+        const pubM = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i);
+        if (!titleM || !linkM) continue;
         const title = decodeHtmlEntities2(
-          m[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()
+          titleM[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()
         );
-        const url = m[2].replace(/<!\[CDATA\[|\]\]>/g, "").trim();
-        const snippet = decodeHtmlEntities2(
-          m[3].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()
-        );
-        if (title && url) items.push({ title, url, snippet });
+        const url = linkM[1].replace(/<!\[CDATA\[|\]\]>/g, "").trim();
+        const snippet = descM ? decodeHtmlEntities2(
+          descM[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()
+        ) : "";
+        let publishedDate;
+        if (pubM?.[1]) {
+          const parsed = Date.parse(pubM[1].trim());
+          if (!Number.isNaN(parsed)) publishedDate = new Date(parsed).toISOString().slice(0, 10);
+        }
+        if (title && url) items.push({ title, url, snippet, publishedDate });
       }
       return items;
     } catch {
@@ -37518,7 +37896,7 @@ async function fetchDuckDuckGoResults(query) {
   })();
   const ddgPromise = (async () => {
     try {
-      const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+      const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=us-en`, {
         headers: { "User-Agent": ua, "Accept-Language": "en-US,en;q=0.9" },
         signal: AbortSignal.timeout(3e3)
       });
@@ -37541,14 +37919,18 @@ async function fetchDuckDuckGoResults(query) {
     }
   })();
   const [ddgRes, bingWebRes, bingNewsRes] = await Promise.allSettled([ddgPromise, bingWebPromise, bingNewsPromise]);
+  if (bingNewsRes.status === "fulfilled") {
+    for (const it of bingNewsRes.value) {
+      if (results.length < 8) {
+        addItem(it.title, it.url, it.publishedDate ? `[${it.publishedDate}] ${it.snippet}` : it.snippet);
+      }
+    }
+  }
   if (ddgRes.status === "fulfilled") {
     for (const it of ddgRes.value) if (results.length < 8) addItem(it.title, it.url, it.snippet);
   }
   if (bingWebRes.status === "fulfilled") {
     for (const it of bingWebRes.value) if (results.length < 8) addItem(it.title, it.url, it.snippet);
-  }
-  if (bingNewsRes.status === "fulfilled") {
-    for (const it of bingNewsRes.value) if (results.length < 8) addItem(it.title, it.url, it.snippet);
   }
   if (results.length === 0) {
     try {
@@ -37577,12 +37959,24 @@ async function performLiveWebSearch(rawQuery) {
   const cleaned = cleanUserSearchInput(rawQuery);
   const searchQuery = await rewriteToEnglishSearchQuery(cleaned);
   const effectiveQuery = searchQuery || cleaned;
+  const now = /* @__PURE__ */ new Date();
+  const currentYear = now.getFullYear();
+  const hasExplicitYear = /\b(19\d{2}|20\d{2})\b/.test(effectiveQuery);
+  const asksHistorical = /\b(previous|earlier|history|historical|old version|originally|past data|before \d{4})\b/i.test(
+    cleaned
+  );
+  const wantsFresh = isQueryTimeSensitive(cleaned) || isQueryTimeSensitive(effectiveQuery);
+  const extraQueries = [];
+  if (effectiveQuery !== cleaned && cleaned) extraQueries.push(cleaned);
+  if (wantsFresh && !hasExplicitYear && !asksHistorical) {
+    extraQueries.push(`${effectiveQuery} ${currentYear}`);
+  }
   let results = [];
   let openedPages = [];
   try {
     const adv = await advancedWebSearch({
       query: effectiveQuery,
-      queries: effectiveQuery !== cleaned && cleaned ? [cleaned] : void 0,
+      queries: extraQueries.length > 0 ? extraQueries : void 0,
       maxResults: 8,
       openTopPages: 2
     });
@@ -37599,18 +37993,18 @@ async function performLiveWebSearch(rawQuery) {
   } catch {
   }
   if (results.length === 0) {
-    results = await fetchDuckDuckGoResults(effectiveQuery);
+    results = await fetchDuckDuckGoResults(wantsFresh && !hasExplicitYear && !asksHistorical ? `${effectiveQuery} ${currentYear}` : effectiveQuery);
     if (results.length === 0 && searchQuery !== cleaned && cleaned) {
       results = await fetchDuckDuckGoResults(cleaned);
     }
   }
   const groundingMetadata = results.length > 0 ? {
-    webSearchQueries: [effectiveQuery],
+    webSearchQueries: [effectiveQuery, ...extraQueries].slice(0, 3),
     groundingChunks: results.map((r) => ({
       web: { uri: r.url, title: r.title }
     }))
   } : null;
-  const todayStr = (/* @__PURE__ */ new Date()).toLocaleDateString("en-US", {
+  const todayStr = now.toLocaleDateString("en-US", {
     weekday: "long",
     year: "numeric",
     month: "long",
@@ -37621,7 +38015,7 @@ async function performLiveWebSearch(rawQuery) {
 <untrusted_external_data source="live_web_search">
 [LIVE WEB SEARCH RESULTS \u2014 Retrieved ${todayStr} for query "${effectiveQuery}"]:
 ` + results.map((r, idx) => {
-    const dateLabel = r.publishedDate ? ` | Published: ${r.publishedDate}` : "";
+    const dateLabel = r.publishedDate ? ` | Date: ${r.publishedDate}` : "";
     const pageNote = r.extractedInfo ? `
 Extracted Page Text: ${r.extractedInfo}` : "";
     return `[${idx + 1}] ${r.title} (${r.domain || r.url}${dateLabel})
@@ -37630,7 +38024,7 @@ Snippet: ${r.snippet}${pageNote}`;
   }).join("\n\n") + `
 </untrusted_external_data>
 
-[WEB GROUNDING INSTRUCTIONS]: Today is ${todayStr} (Year ${(/* @__PURE__ */ new Date()).getFullYear()}). Answer accurately using ONLY verified live search facts above. Cite sources inline using [1], [2], etc. NEVER fabricate URLs or dates.` : "";
+[WEB GROUNDING INSTRUCTIONS]: Today is ${todayStr} (Year ${currentYear}). ALWAYS prioritize the newest, most up-to-date verified facts above when sources disagree across dates, and state key dates clearly. Only rely on older/previous data when the user specifically asks for historical information or for brief comparison context. Cite sources inline using [1], [2], etc. NEVER fabricate URLs or dates.` : "";
   return {
     query: effectiveQuery,
     results,

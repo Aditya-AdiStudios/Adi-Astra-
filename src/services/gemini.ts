@@ -148,9 +148,10 @@ export function hasDownloadOrFileIntent(text: string): boolean {
 
 export function hasWebSearchIntent(text: string, hasAttachments: boolean = false): boolean {
   if (!text) return false;
-  const lower = text.toLowerCase();
+  const trimmed = text.trim();
+  const lower = trimmed.toLowerCase();
 
-  // 0. Deep Research, Web Search UI tag & Multi-Step Browsing intent
+  // 0. Deep Research, Web Search UI tag & Multi-Step Browsing intent (always search)
   if (
     lower.includes("[deep research") ||
     lower.includes("[web search active") ||
@@ -161,46 +162,62 @@ export function hasWebSearchIntent(text: string, hasAttachments: boolean = false
     return true;
   }
 
-  // 1. Explicit search requests
-  if (/\b(search the web|web search|google search|search online|browse the web|find online|search google|lookup|look up|search about|check online)\b/i.test(lower)) {
+  // 1. Explicit search requests or URL lookup (always search)
+  if (
+    /\b(search the web|web search|google search|search online|browse the web|find online|search google|lookup|look up|search about|check online|verify online|fact check|fact-check|latest source|sources?|according to)\b/i.test(lower) ||
+    /https?:\/\//i.test(lower)
+  ) {
     return true;
   }
 
-  // 2. Real-time news, current events, weather, stock prices, live scores, recent years
-  if (/\b(latest news|current news|today'?s? news|weather|forecast|stock price|stock market|cryptocurrency price|crypto price|live score|today'?s? date|current year|right now|this year|this month|is saal|abhi|latest update|breaking news)\b/i.test(lower)) {
+  // Negative fast-path guard: skip unnecessary search latency for simple greetings,
+  // pure creative writing, pure grammar/translation, or isolated code syntax tasks
+  const isPureGreeting =
+    /^(hi|hello|hey|yo|hii+|namaste|good\s+(morning|afternoon|evening|night)|how are you|thanks|thank you|ok|okay|bye|goodbye|cool|nice|great|awesome|who are you|what is your name)[\s!?.]*$/i.test(trimmed);
+  if (isPureGreeting) return false;
+
+  const isPureCreativeOrTransform =
+    /^(write|draft|compose|create|generate|make|give me)\s+(a|an|some|the)?\s*(poem|story|essay|speech|letter|email|caption|bio|joke|riddle|slogan|tagline|script|dialogue|paragraph|song lyrics|application)\b/i.test(trimmed) ||
+    /^(translate|rewrite|rephrase|paraphrase|proofread|fix grammar|correct grammar|summarize this text)\b/i.test(trimmed);
+  const hasTemporalOrFactualOverride =
+    /\b(202[4-9]|203\d|today|yesterday|this week|this month|this year|latest|current|recent|newest|live|price|cost|rate|news|update|weather|score|release|launch|version|election|winner)\b/i.test(lower);
+  if (isPureCreativeOrTransform && !hasTemporalOrFactualOverride) return false;
+
+  // 2. Real-time news, current events, temporal words, weather, finance, live scores (EN + Hindi/Hinglish)
+  if (
+    /\b(latest|newest|current|currently|recent|recently|today|today'?s?|yesterday|tomorrow|tonight|right now|at present|up to date|up-to-date|updated|breaking|fresh|live|this week|last week|this month|last month|this year|last year|nowadays|ongoing|trending|viral|happening|aaj|kal|parso|abhi|is saal|pichle saal|haal hi|taza|taaza|naye|naya|nai|khabar|mausam|keemat|bhaav|bhav)\b/i.test(lower)
+  ) {
     return true;
   }
 
-  // 3. Explicit year references (2024-2035) or temporal / factual release & launch queries (English + Hindi/Hinglish)
-  if (/\b(202[4-9]|203\d)\b/.test(lower)) {
-    return true;
-  }
-  if (/\b(when(?:\s+(?:did|was|will|is|were|has|have))?\b.*\b(?:launch|launched|release|released|announce|announced|happen|happened|start|started|born|invented|founded)|launch date|release date|announced on|released on|kab launch|kab aaya|kab hua|kitne|kitna|kitni|kaun bana|kaun jeeta|diwali|holi|election|guinness|world record|ipl|world cup|champion)\b/i.test(lower)) {
+  // 3. Explicit year references (historical or current/future: 1990-2039)
+  if (/\b(19\d{2}|20[0-3]\d)\b/.test(lower)) {
     return true;
   }
 
-  // 4. Temporal inquiries about current events, media, AI/tech models, public figures
-  if (/\b(what is the latest|who is currently|who is the current|what is the current|latest version of|recent developments|who won the|recently uploaded|recently released|recent songs|new songs|latest songs|new movies|recent music|top songs|trending songs|billboard|gemini\s*4|argon|hydrogen|carbon|gpt-5|gpt 5|claude\s*4|iphone\s*1[6-9]|ceo of|prime minister|president of)\b/i.test(lower)) {
+  // 4. Prices, markets, finance, exchange rates, weather, availability, schedules, rankings
+  if (
+    /\b(weather|forecast|temperature|rain|aqi|air quality|stock|share price|sensex|nifty|nasdaq|dow jones|crypto|bitcoin|btc|ethereum|eth|gold rate|silver rate|petrol|diesel|exchange rate|usd to inr|dollar rate|price of|price in|how much (does|is|are)|cost of|salary of|net worth|market cap|inflation|interest rate|gdp|score|live score|standings|points table|schedule|fixture|timing|opening hours|status|outage|down right now)\b/i.test(lower)
+  ) {
     return true;
   }
 
-  // 5. YouTube, songs, streaming, or media discovery intent
-  if (/\b(youtube|spotify|soundcloud|netflix|funk songs|music video|music tracks|album release|playlist)\b/i.test(lower)) {
+  // 5. Releases, launches, versions, specs, comparisons, events, records, elections, sports, awards
+  if (
+    /\b(when(?:\s+(?:did|was|will|is|were|has|have))?\b.*\b(?:launch|launched|release|released|announce|announced|happen|happened|start|started|born|invented|founded|open|opened|close|closed)|launch date|release date|announced on|released on|version of|changelog|patch notes|update for|specs of|specifications|review of|best .+ (in|for)|top \d+|who won|winner of|result of|results|box office|collection|election|guinness|world record|oscar|grammy|nobel|ipl|icc|world cup|fifa|uefa|nba|f1|olympics|tournament|champion|diwali|holi|eid|christmas|holiday|kab launch|kab aaya|kab hua|kitne|kitna|kitni|kaun bana|kaun jeeta)\b/i.test(lower)
+  ) {
     return true;
   }
 
-  // 6. Explicit requests referencing external websites/sources
-  if (lower.includes("search the web") || lower.includes("search online") || lower.includes("from wikipedia") || lower.includes("from reuters") || lower.includes("on youtube") || lower.includes("on spotify")) {
+  // 6. Current officeholders, public figures, companies, AI/tech models, products, media discovery
+  if (
+    /\b(ceo of|cto of|owner of|founder of|chairman of|prime minister|president of|chief minister|cm of|pm of|governor of|who is the|who is currently|who leads|headquarters of|population of|capital of|age of|height of|still alive|married to|gemini\s*\d|gpt-?\d|claude\s*\d|llama\s*\d|grok\s*\d|deepseek|qwen|mistral|iphone\s*1\d|samsung\s*s2\d|pixel\s*\d|ios\s*\d|android\s*\d|windows\s*1\d|youtube|spotify|soundcloud|netflix|movie|film|trailer|album|song|songs|music video|playlist|episode|chapter|season \d|game release|from wikipedia|from reuters|previous version|previous data|history of|historical|earlier)\b/i.test(lower)
+  ) {
     return true;
   }
 
-  // 7. User provides a URL to analyze or look up
-  if (/https?:\/\//i.test(lower)) {
-    return true;
-  }
-
-  // 8. Image analysis with search grounding request
-  if (hasAttachments && /(who is|what is this|where is|identify|landmark|monument|celebrity|brand|logo)/i.test(lower)) {
+  // 7. Image analysis with search grounding request
+  if (hasAttachments && /(who is|what is this|where is|identify|landmark|monument|celebrity|brand|logo|product|price)/i.test(lower)) {
     return true;
   }
 
@@ -4861,10 +4878,6 @@ export async function chatWithAdi(
                   let imgUploadEvId: string | undefined;
                   try {
                     const { uploadMediaFile, dataUrlToBlob } = await import("./mediaStorage");
-                    const { cacheGeneratedImage } = await import("./indexedDBCache");
-                    
-                    const cacheKey = `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-                    await cacheGeneratedImage(cacheKey, finalImgUrl, args.prompt);
 
                     if (finalImgUrl && finalImgUrl.startsWith("data:")) {
                       imgUploadEvId = activityManager.addEvent(

@@ -1,6 +1,11 @@
 import React, { Component, ErrorInfo, ReactNode } from "react";
 import { AlertTriangle, RefreshCw, RotateCcw, Copy, Check, ChevronDown, ChevronUp, Home } from "lucide-react";
 
+import { isDynamicImportError } from "../utils/panelPreload";
+
+const CHUNK_RELOAD_KEY = "adi_chunk_reload_at";
+const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
+
 interface Props {
   children: ReactNode;
   fallbackTitle?: string;
@@ -32,10 +37,27 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error("[ErrorBoundary] Uncaught React rendering/runtime error:", error, errorInfo);
+    if (typeof window !== "undefined" && isDynamicImportError(error)) {
+      try {
+        const lastReload = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || "0");
+        if (!Number.isFinite(lastReload) || Date.now() - lastReload > CHUNK_RELOAD_COOLDOWN_MS) {
+          sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // Ignore sessionStorage restrictions in private browsing
+      }
+    }
     this.setState({ error, errorInfo });
   }
 
   private handleRetry = () => {
+    if (typeof window !== "undefined" && isDynamicImportError(this.state.error)) {
+      // React.lazy caches rejected module promises permanently, so a clean reload is required
+      window.location.reload();
+      return;
+    }
     this.setState({ hasError: false, error: null, errorInfo: null });
     if (this.props.onReset) {
       this.props.onReset();
@@ -125,10 +147,13 @@ Time: ${new Date().toISOString()}`;
               </div>
               <div className="flex-1 min-w-0">
                 <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
-                  {fallbackTitle || "Something went wrong in Adi AI"}
+                  {fallbackTitle || (isDynamicImportError(error) ? "App needs a quick refresh" : "Something went wrong in Adi AI")}
                 </h2>
                 <p className="text-xs sm:text-sm text-gray-400 mt-1 leading-relaxed">
-                  {fallbackMessage || "An unexpected application error occurred. You can retry the current action, reload the interface, or safely reset cached state."}
+                  {fallbackMessage ||
+                    (isDynamicImportError(error)
+                      ? "A panel could not finish loading because the app updated or the connection refreshed. Reload to resume smoothly."
+                      : "An unexpected application error occurred. You can retry the current action, reload the interface, or safely reset cached state.")}
                 </p>
               </div>
             </div>

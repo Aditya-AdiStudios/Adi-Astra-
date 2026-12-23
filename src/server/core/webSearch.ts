@@ -1,4 +1,8 @@
-import { advancedWebSearch } from "../aute/tools/webSearchTools.js";
+import {
+  advancedWebSearch,
+  isQueryTimeSensitive,
+  isResultRelevantToQuery,
+} from "../aute/tools/webSearchTools.js";
 import { getAI } from "./aiClients.js";
 import { SEARCH_QUOTA_EXHAUSTED_DURATION_MS } from "../config/limits.js";
 
@@ -163,6 +167,7 @@ async function fetchDuckDuckGoResults(query: string): Promise<LiveSearchResultIt
     try {
       domain = new URL(url).hostname.replace(/^www\./, "");
     } catch {}
+    if (!isResultRelevantToQuery(query, { title, url, domain, snippet }).relevant) return;
     results.push({
       title: title.slice(0, 180),
       url,
@@ -171,7 +176,7 @@ async function fetchDuckDuckGoResults(query: string): Promise<LiveSearchResultIt
     });
   };
 
-  const bingNewsPromise = (async (): Promise<Array<{ title: string; url: string; snippet: string }>> => {
+  const bingNewsPromise = (async (): Promise<Array<{ title: string; url: string; snippet: string; publishedDate?: string }>> => {
     try {
       const res = await fetch(
         `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&setlang=en-US&cc=US&mkt=en-US`,
@@ -179,19 +184,31 @@ async function fetchDuckDuckGoResults(query: string): Promise<LiveSearchResultIt
       );
       if (!res.ok) return [];
       const xml = await res.text();
-      const items: Array<{ title: string; url: string; snippet: string }> = [];
-      const itemRegex =
-        /<item>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<link>([\s\S]*?)<\/link>[\s\S]*?<description>([\s\S]*?)<\/description>[\s\S]*?<\/item>/gi;
+      const items: Array<{ title: string; url: string; snippet: string; publishedDate?: string }> = [];
+      const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
       let m: RegExpExecArray | null;
       while ((m = itemRegex.exec(xml)) && items.length < 6) {
+        const block = m[1];
+        const titleM = block.match(/<title>([\s\S]*?)<\/title>/i);
+        const linkM = block.match(/<link>([\s\S]*?)<\/link>/i);
+        const descM = block.match(/<description>([\s\S]*?)<\/description>/i);
+        const pubM = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i);
+        if (!titleM || !linkM) continue;
         const title = decodeHtmlEntities(
-          m[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()
+          titleM[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()
         );
-        const url = m[2].replace(/<!\[CDATA\[|\]\]>/g, "").trim();
-        const snippet = decodeHtmlEntities(
-          m[3].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()
-        );
-        if (title && url) items.push({ title, url, snippet });
+        const url = linkM[1].replace(/<!\[CDATA\[|\]\]>/g, "").trim();
+        const snippet = descM
+          ? decodeHtmlEntities(
+              descM[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()
+            )
+          : "";
+        let publishedDate: string | undefined;
+        if (pubM?.[1]) {
+          const parsed = Date.parse(pubM[1].trim());
+          if (!Number.isNaN(parsed)) publishedDate = new Date(parsed).toISOString().slice(0, 10);
+        }
+        if (title && url) items.push({ title, url, snippet, publishedDate });
       }
       return items;
     } catch {
@@ -225,7 +242,7 @@ async function fetchDuckDuckGoResults(query: string): Promise<LiveSearchResultIt
 
   const ddgPromise = (async (): Promise<Array<{ title: string; url: string; snippet: string }>> => {
     try {
-      const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+      const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=us-en`, {
         headers: { "User-Agent": ua, "Accept-Language": "en-US,en;q=0.9" },
         signal: AbortSignal.timeout(3000),
       });
@@ -250,14 +267,18 @@ async function fetchDuckDuckGoResults(query: string): Promise<LiveSearchResultIt
   })();
 
   const [ddgRes, bingWebRes, bingNewsRes] = await Promise.allSettled([ddgPromise, bingWebPromise, bingNewsPromise]);
+  if (bingNewsRes.status === "fulfilled") {
+    for (const it of bingNewsRes.value) {
+      if (results.length < 8) {
+        addItem(it.title, it.url, it.publishedDate ? `[${it.publishedDate}] ${it.snippet}` : it.snippet);
+      }
+    }
+  }
   if (ddgRes.status === "fulfilled") {
     for (const it of ddgRes.value) if (results.length < 8) addItem(it.title, it.url, it.snippet);
   }
   if (bingWebRes.status === "fulfilled") {
     for (const it of bingWebRes.value) if (results.length < 8) addItem(it.title, it.url, it.snippet);
-  }
-  if (bingNewsRes.status === "fulfilled") {
-    for (const it of bingNewsRes.value) if (results.length < 8) addItem(it.title, it.url, it.snippet);
   }
 
   if (results.length === 0) {
@@ -294,12 +315,25 @@ export async function performLiveWebSearch(rawQuery: string): Promise<{
   const searchQuery = await rewriteToEnglishSearchQuery(cleaned);
   const effectiveQuery = searchQuery || cleaned;
 
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const hasExplicitYear = /\b(19\d{2}|20\d{2})\b/.test(effectiveQuery);
+  const asksHistorical = /\b(previous|earlier|history|historical|old version|originally|past data|before \d{4})\b/i.test(
+    cleaned
+  );
+  const wantsFresh = isQueryTimeSensitive(cleaned) || isQueryTimeSensitive(effectiveQuery);
+  const extraQueries: string[] = [];
+  if (effectiveQuery !== cleaned && cleaned) extraQueries.push(cleaned);
+  if (wantsFresh && !hasExplicitYear && !asksHistorical) {
+    extraQueries.push(`${effectiveQuery} ${currentYear}`);
+  }
+
   let results: Array<LiveSearchResultItem & { publishedDate?: string; extractedInfo?: string; verified?: boolean }> = [];
   let openedPages: any[] = [];
   try {
     const adv = await advancedWebSearch({
       query: effectiveQuery,
-      queries: effectiveQuery !== cleaned && cleaned ? [cleaned] : undefined,
+      queries: extraQueries.length > 0 ? extraQueries : undefined,
       maxResults: 8,
       openTopPages: 2,
     });
@@ -316,7 +350,7 @@ export async function performLiveWebSearch(rawQuery: string): Promise<{
   } catch {}
 
   if (results.length === 0) {
-    results = await fetchDuckDuckGoResults(effectiveQuery);
+    results = await fetchDuckDuckGoResults(wantsFresh && !hasExplicitYear && !asksHistorical ? `${effectiveQuery} ${currentYear}` : effectiveQuery);
     if (results.length === 0 && searchQuery !== cleaned && cleaned) {
       results = await fetchDuckDuckGoResults(cleaned);
     }
@@ -325,14 +359,14 @@ export async function performLiveWebSearch(rawQuery: string): Promise<{
   const groundingMetadata =
     results.length > 0
       ? {
-          webSearchQueries: [effectiveQuery],
+          webSearchQueries: [effectiveQuery, ...extraQueries].slice(0, 3),
           groundingChunks: results.map((r) => ({
             web: { uri: r.url, title: r.title },
           })),
         }
       : null;
 
-  const todayStr = new Date().toLocaleDateString("en-US", {
+  const todayStr = now.toLocaleDateString("en-US", {
     weekday: "long",
     year: "numeric",
     month: "long",
@@ -344,12 +378,12 @@ export async function performLiveWebSearch(rawQuery: string): Promise<{
       ? `\n\n<untrusted_external_data source="live_web_search">\n[LIVE WEB SEARCH RESULTS — Retrieved ${todayStr} for query "${effectiveQuery}"]:\n` +
         results
           .map((r, idx) => {
-            const dateLabel = r.publishedDate ? ` | Published: ${r.publishedDate}` : "";
+            const dateLabel = r.publishedDate ? ` | Date: ${r.publishedDate}` : "";
             const pageNote = r.extractedInfo ? `\nExtracted Page Text: ${r.extractedInfo}` : "";
             return `[${idx + 1}] ${r.title} (${r.domain || r.url}${dateLabel})\nURL: ${r.url}\nSnippet: ${r.snippet}${pageNote}`;
           })
           .join("\n\n") +
-        `\n</untrusted_external_data>\n\n[WEB GROUNDING INSTRUCTIONS]: Today is ${todayStr} (Year ${new Date().getFullYear()}). Answer accurately using ONLY verified live search facts above. Cite sources inline using [1], [2], etc. NEVER fabricate URLs or dates.`
+        `\n</untrusted_external_data>\n\n[WEB GROUNDING INSTRUCTIONS]: Today is ${todayStr} (Year ${currentYear}). ALWAYS prioritize the newest, most up-to-date verified facts above when sources disagree across dates, and state key dates clearly. Only rely on older/previous data when the user specifically asks for historical information or for brief comparison context. Cite sources inline using [1], [2], etc. NEVER fabricate URLs or dates.`
       : "";
 
   return {

@@ -68,21 +68,54 @@ import {
   uploadThreeDReferenceImage,
   uploadThreeDSourceMesh,
 } from "../services/threeDGeneration";
-import {
-  type CameraPresetView,
-  type CameraProjectionMode,
-  type SelectedObjectDetails,
-  type StudioViewportTool,
-  ThreeDViewer,
-  type ThreeDViewerHandle,
+import type {
+  CameraPresetView,
+  CameraProjectionMode,
+  SelectedObjectDetails,
+  StudioViewportTool,
+  ThreeDViewerHandle,
 } from "./ThreeDViewer";
-import {
-  type ExportSceneOptions,
-  type SceneHierarchyNode,
-  type ThreeDMeshStats,
-  type ThreeDRenderMode,
-  detectThreeDFormat,
+import type {
+  ExportSceneOptions,
+  SceneHierarchyNode,
+  ThreeDMeshStats,
+  ThreeDRenderMode,
 } from "../utils/threeDLoader";
+
+const ThreeDViewer = React.lazy(() => import("./ThreeDViewer"));
+
+const SUPPORTED_3D_EXTENSIONS: ThreeDFileFormat[] = ["glb", "gltf", "obj", "stl", "fbx", "ply"];
+
+function detectThreeDFormat(urlOrFileName: string, explicitFormat?: ThreeDFileFormat): ThreeDFileFormat {
+  if (explicitFormat && SUPPORTED_3D_EXTENSIONS.includes(explicitFormat)) {
+    return explicitFormat;
+  }
+  const clean = String(urlOrFileName || "").split("?")[0].split("#")[0].toLowerCase();
+  for (const ext of SUPPORTED_3D_EXTENSIONS) {
+    if (clean.endsWith(`.${ext}`)) return ext;
+  }
+  try {
+    const u = new URL(urlOrFileName, window.location.origin);
+    const extParam = (u.searchParams.get("ext") || "").replace(/^\./, "").toLowerCase();
+    if (SUPPORTED_3D_EXTENSIONS.includes(extParam as ThreeDFileFormat)) {
+      return extParam as ThreeDFileFormat;
+    }
+  } catch {}
+  return "glb";
+}
+
+function ViewportLoadingFallback({ isDark }: { isDark: boolean }) {
+  return (
+    <div
+      className={`w-full h-full flex flex-col items-center justify-center gap-3 ${
+        isDark ? "bg-[#0b111d] text-slate-300" : "bg-[#e9eff6] text-slate-700"
+      }`}
+    >
+      <div className="w-8 h-8 rounded-full border-2 border-cyan-500/30 border-t-cyan-400 animate-spin" />
+      <span className="text-xs font-medium opacity-75">Loading 3D viewport…</span>
+    </div>
+  );
+}
 import { StudioTopBar, type SaveStatusState } from "./threeD/StudioTopBar";
 import { StudioSidebar, type StudioNavSection } from "./threeD/StudioSidebar";
 import { ObjectHierarchyPanel } from "./threeD/ObjectHierarchyPanel";
@@ -1559,43 +1592,45 @@ export function ThreeDStudioModal({
             <>
               <div className="relative flex-1 min-h-0">
                 {isDesktop && (
-                  <ThreeDViewer
-                    ref={viewerRef}
-                    studioMode
-                    themeMode={themeMode}
-                    heightClass="h-full"
-                    prompt={prompt}
-                    modelUrl={activeModelUrl}
-                    downloadUrl={activeDownloadUrl}
-                    fileFormat={activeFormat}
-                    availableFormats={activeAvailableFormats}
-                    blenderScript={activeBlenderScript}
-                    quality={quality}
-                    externalProgress={liveProgress}
-                    isGeneratingExternal={isGenerating}
-                    externalError={errorMsg}
-                    progressiveJobKey={liveProgress?.jobId || activeModelRecord?.id || null}
-                    activeTool={activeTool}
-                    renderMode={sceneSettings.renderMode || "material"}
-                    onRenderModeChange={handleRenderModeChange}
-                    cameraProjection={sceneSettings.cameraProjection || "perspective"}
-                    cameraViewPreset={cameraViewPreset}
-                    showGrid={sceneSettings.gridVisible ?? true}
-                    showGroundPlane={sceneSettings.groundPlaneVisible ?? false}
-                    showAxes={sceneSettings.axesVisible ?? false}
-                    autoRotate={autoRotate}
-                    envIntensity={sceneSettings.envIntensity ?? 1.0}
-                    shadowIntensity={sceneSettings.shadowIntensity ?? 0.48}
-                    bgColorOverride={
-                      sceneSettings.backgroundMode === "custom" ? sceneSettings.backgroundColor || null : null
-                    }
-                    selectedUuid={selectedUuid}
-                    onSelectUuid={setSelectedUuid}
-                    isolateSelected={isolateSelected}
-                    onHierarchyChange={handleHierarchyChange}
-                    onSelectionDetailsChange={setSelectedDetails}
-                    onSceneMutated={handleSceneMutated}
-                  />
+                  <React.Suspense fallback={<ViewportLoadingFallback isDark={themeMode === "dark"} />}>
+                    <ThreeDViewer
+                      ref={viewerRef}
+                      studioMode
+                      themeMode={themeMode}
+                      heightClass="h-full"
+                      prompt={prompt}
+                      modelUrl={activeModelUrl}
+                      downloadUrl={activeDownloadUrl}
+                      fileFormat={activeFormat}
+                      availableFormats={activeAvailableFormats}
+                      blenderScript={activeBlenderScript}
+                      quality={quality}
+                      externalProgress={liveProgress}
+                      isGeneratingExternal={isGenerating}
+                      externalError={errorMsg}
+                      progressiveJobKey={liveProgress?.jobId || activeModelRecord?.id || null}
+                      activeTool={activeTool}
+                      renderMode={sceneSettings.renderMode || "material"}
+                      onRenderModeChange={handleRenderModeChange}
+                      cameraProjection={sceneSettings.cameraProjection || "perspective"}
+                      cameraViewPreset={cameraViewPreset}
+                      showGrid={sceneSettings.gridVisible ?? true}
+                      showGroundPlane={sceneSettings.groundPlaneVisible ?? false}
+                      showAxes={sceneSettings.axesVisible ?? false}
+                      autoRotate={autoRotate}
+                      envIntensity={sceneSettings.envIntensity ?? 1.0}
+                      shadowIntensity={sceneSettings.shadowIntensity ?? 0.48}
+                      bgColorOverride={
+                        sceneSettings.backgroundMode === "custom" ? sceneSettings.backgroundColor || null : null
+                      }
+                      selectedUuid={selectedUuid}
+                      onSelectUuid={setSelectedUuid}
+                      isolateSelected={isolateSelected}
+                      onHierarchyChange={handleHierarchyChange}
+                      onSelectionDetailsChange={setSelectedDetails}
+                      onSceneMutated={handleSceneMutated}
+                    />
+                  </React.Suspense>
                 )}
                 {renderViewportOverlays(false)}
               </div>
@@ -1759,43 +1794,45 @@ export function ThreeDStudioModal({
           {activeSection === "viewport" ? (
             <>
               {!isDesktop && (
-                <ThreeDViewer
-                  ref={viewerRef}
-                  studioMode
-                  themeMode={themeMode}
-                  heightClass="h-full"
-                  prompt={prompt}
-                  modelUrl={activeModelUrl}
-                  downloadUrl={activeDownloadUrl}
-                  fileFormat={activeFormat}
-                  availableFormats={activeAvailableFormats}
-                  blenderScript={activeBlenderScript}
-                  quality={quality}
-                  externalProgress={liveProgress}
-                  isGeneratingExternal={isGenerating}
-                  externalError={errorMsg}
-                  progressiveJobKey={liveProgress?.jobId || activeModelRecord?.id || null}
-                  activeTool={activeTool}
-                  renderMode={sceneSettings.renderMode || "material"}
-                  onRenderModeChange={handleRenderModeChange}
-                  cameraProjection={sceneSettings.cameraProjection || "perspective"}
-                  cameraViewPreset={cameraViewPreset}
-                  showGrid={sceneSettings.gridVisible ?? true}
-                  showGroundPlane={sceneSettings.groundPlaneVisible ?? false}
-                  showAxes={sceneSettings.axesVisible ?? false}
-                  autoRotate={autoRotate}
-                  envIntensity={sceneSettings.envIntensity ?? 1.0}
-                  shadowIntensity={sceneSettings.shadowIntensity ?? 0.48}
-                  bgColorOverride={
-                    sceneSettings.backgroundMode === "custom" ? sceneSettings.backgroundColor || null : null
-                  }
-                  selectedUuid={selectedUuid}
-                  onSelectUuid={setSelectedUuid}
-                  isolateSelected={isolateSelected}
-                  onHierarchyChange={handleHierarchyChange}
-                  onSelectionDetailsChange={setSelectedDetails}
-                  onSceneMutated={handleSceneMutated}
-                />
+                <React.Suspense fallback={<ViewportLoadingFallback isDark={themeMode === "dark"} />}>
+                  <ThreeDViewer
+                    ref={viewerRef}
+                    studioMode
+                    themeMode={themeMode}
+                    heightClass="h-full"
+                    prompt={prompt}
+                    modelUrl={activeModelUrl}
+                    downloadUrl={activeDownloadUrl}
+                    fileFormat={activeFormat}
+                    availableFormats={activeAvailableFormats}
+                    blenderScript={activeBlenderScript}
+                    quality={quality}
+                    externalProgress={liveProgress}
+                    isGeneratingExternal={isGenerating}
+                    externalError={errorMsg}
+                    progressiveJobKey={liveProgress?.jobId || activeModelRecord?.id || null}
+                    activeTool={activeTool}
+                    renderMode={sceneSettings.renderMode || "material"}
+                    onRenderModeChange={handleRenderModeChange}
+                    cameraProjection={sceneSettings.cameraProjection || "perspective"}
+                    cameraViewPreset={cameraViewPreset}
+                    showGrid={sceneSettings.gridVisible ?? true}
+                    showGroundPlane={sceneSettings.groundPlaneVisible ?? false}
+                    showAxes={sceneSettings.axesVisible ?? false}
+                    autoRotate={autoRotate}
+                    envIntensity={sceneSettings.envIntensity ?? 1.0}
+                    shadowIntensity={sceneSettings.shadowIntensity ?? 0.48}
+                    bgColorOverride={
+                      sceneSettings.backgroundMode === "custom" ? sceneSettings.backgroundColor || null : null
+                    }
+                    selectedUuid={selectedUuid}
+                    onSelectUuid={setSelectedUuid}
+                    isolateSelected={isolateSelected}
+                    onHierarchyChange={handleHierarchyChange}
+                    onSelectionDetailsChange={setSelectedDetails}
+                    onSceneMutated={handleSceneMutated}
+                  />
+                </React.Suspense>
               )}
               {renderViewportOverlays(true)}
             </>

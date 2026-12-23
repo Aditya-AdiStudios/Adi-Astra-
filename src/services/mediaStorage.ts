@@ -1,6 +1,16 @@
 import { ref as storageRef, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import { storage, auth, ensureFirebaseAuth } from "./firebase";
-import { cacheMediaBlob, getCachedMediaBlob } from "./indexedDBCache";
+import { cacheMediaBlob, cacheMediaBlobDeduped, getCachedMediaBlob } from "./indexedDBCache";
+import {
+  dataUrlToBlobFast,
+  downscaleImageToBlob,
+  createThumbnailBlob,
+  DEFAULT_IMAGE_MAX_EDGE,
+  DEFAULT_IMAGE_QUALITY,
+  DEFAULT_TARGET_MAX_BYTES,
+  isIdbMediaRef,
+  toIdbMediaRef,
+} from "./mediaHash";
 import { MediaMetadata, Message, ChatSession } from "../types";
 import { validateFile, compressAndOptimizeImage, formatFileSize } from "../utils/fileValidation";
 import { resolveApiUrl } from "../config/api";
@@ -19,22 +29,7 @@ export interface UploadMediaOptions {
  * Converts a data URL / base64 string to a standard binary Blob.
  */
 export function dataUrlToBlob(dataUrl: string): Blob {
-  if (!dataUrl || !dataUrl.includes(",")) {
-    return new Blob([], { type: "application/octet-stream" });
-  }
-
-  const parts = dataUrl.split(",");
-  const mimeMatch = parts[0].match(/:(.*?);/);
-  const mimeType = mimeMatch ? mimeMatch[1] : "application/octet-stream";
-  const binaryStr = atob(parts[1]);
-  const len = binaryStr.length;
-  const bytes = new Uint8Array(len);
-
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binaryStr.charCodeAt(i);
-  }
-
-  return new Blob([bytes], { type: mimeType });
+  return dataUrlToBlobFast(dataUrl);
 }
 
 /**
@@ -157,55 +152,68 @@ export async function uploadMediaFile(
   }
 
   const uid = options.userId || auth.currentUser?.uid || "guest_user";
-  const mediaId = crypto.randomUUID();
   const rawMimeType = fileOrBlob.type || validation.normalizedMime || "application/octet-stream";
   const type = options.type || getMediaTypeFromMime(rawMimeType);
-  const ext = getExtensionFromMime(rawMimeType, options.fileName);
-  const fileName = options.fileName || `${mediaId}.${ext}`;
-  const conversationPrefix = options.conversationId ? `${options.conversationId}/` : "";
-  const storagePath = `users/${uid}/media/${conversationPrefix}${mediaId}.${ext}`;
 
-  // Optimize images for lightning-fast transfer and vision model analysis
+  // Downscale images in browser: longest edge 1600px, WebP quality 0.82 (fallback JPEG), target <= 500 KB
   let activeBlob: Blob = fileOrBlob;
   let finalWidth = options.width;
   let finalHeight = options.height;
 
   if (type === "image" && !rawMimeType.includes("svg")) {
     try {
-      const opt = await compressAndOptimizeImage(fileOrBlob, { maxWidth: 1600, maxHeight: 1600, quality: 0.85 });
+      const opt = await downscaleImageToBlob(fileOrBlob, {
+        maxEdge: DEFAULT_IMAGE_MAX_EDGE,
+        quality: DEFAULT_IMAGE_QUALITY,
+        targetMaxBytes: DEFAULT_TARGET_MAX_BYTES,
+      });
       activeBlob = opt.blob;
-      finalWidth = opt.width;
-      finalHeight = opt.height;
+      finalWidth = opt.width || finalWidth;
+      finalHeight = opt.height || finalHeight;
     } catch (optErr) {
       console.warn("[MediaStorage] Image auto-optimization notice, using original blob:", optErr);
     }
   }
 
   const mimeType = activeBlob.type || rawMimeType;
+  const ext = getExtensionFromMime(mimeType, options.fileName);
 
   // Report upload initiation
   if (options.onProgress) options.onProgress(30);
 
-  let downloadURL = "";
-
-  // 1. Read to DataURL immediately so media is available in memory instantly
-  try {
-    downloadURL = await blobToDataUrl(activeBlob);
-    if (options.onProgress) options.onProgress(70);
-  } catch {
-    downloadURL = URL.createObjectURL(activeBlob);
-    if (options.onProgress) options.onProgress(70);
+  // 1. Compute SHA-256 content hash & store ONCE as a Blob (+ 256px thumbnail) in IndexedDB `media_cache`
+  let mediaId: string = crypto.randomUUID();
+  let localRef = "";
+  let thumbBlob: Blob | null = null;
+  if (type === "image" && !mimeType.includes("svg")) {
+    thumbBlob = await createThumbnailBlob(activeBlob);
   }
 
-  // 2. Cache binary blob in IndexedDB for instant offline and reload access
   try {
-    await cacheMediaBlob(mediaId, activeBlob, mimeType, downloadURL);
-    if (options.onProgress) options.onProgress(90);
+    const stored = await cacheMediaBlobDeduped(activeBlob, {
+      mimeType,
+      width: finalWidth,
+      height: finalHeight,
+      thumbnailBlob: thumbBlob,
+    });
+    mediaId = stored.mediaId; // canonical `sha256:<hex>`
+    localRef = stored.ref; // lightweight `idb-media:sha256:<hex>`
+    if (options.onProgress) options.onProgress(70);
   } catch (cacheErr) {
     console.warn("[MediaStorage] Local IndexedDB blob cache warning:", cacheErr);
+    localRef = URL.createObjectURL(activeBlob);
+    if (options.onProgress) options.onProgress(70);
   }
 
-  // 3. Supabase Storage upload when configured
+  const shortHash = mediaId.replace("sha256:", "").slice(0, 16);
+  const fileName = options.fileName || `${shortHash}.${ext}`;
+  const conversationPrefix = options.conversationId ? `${options.conversationId}/` : "";
+  const storagePath = `users/${uid}/media/${conversationPrefix}${shortHash}.${ext}`;
+
+  // Default to lightweight IndexedDB reference (NEVER stuff base64 into chat sessions!)
+  let downloadURL = localRef;
+
+  // 2. Upload to remote storage when configured (keep ONLY remote URL or `idb-media:` ref locally)
   try {
     const { isSupabaseConfigured, uploadMediaToSupabaseStorage } = await import("./supabase");
     if (isSupabaseConfigured()) {
@@ -224,13 +232,21 @@ export async function uploadMediaFile(
       );
       if (supaResult?.publicUrl) {
         downloadURL = supaResult.publicUrl;
-        cacheMediaBlob(mediaId, activeBlob, mimeType, downloadURL).catch(() => {});
+        cacheMediaBlobDeduped(activeBlob, {
+          mimeType,
+          downloadURL: supaResult.publicUrl,
+          skipEviction: true,
+        }).catch(() => {});
       }
     } else if (activeBlob.size < 1500000) {
-      // Backend proxy fallback if Supabase not yet configured
+      // Backend proxy fallback when Supabase isn't configured; keep localRef immediately
       uploadViaBackendProxy(activeBlob, fileName, uid).then((res) => {
         if (res?.downloadURL) {
-          cacheMediaBlob(mediaId, activeBlob, mimeType, res.downloadURL).catch(() => {});
+          cacheMediaBlobDeduped(activeBlob, {
+            mimeType,
+            downloadURL: res.downloadURL,
+            skipEviction: true,
+          }).catch(() => {});
         }
       }).catch(() => {});
     }
@@ -281,7 +297,10 @@ export async function uploadBase64Media(
  * Checks IndexedDB blob cache first for instant offline/zero-latency display.
  * If not in local cache, returns the persistent downloadURL and caches the blob in the background.
  */
-export async function resolveMediaUrl(urlOrMediaId: string): Promise<string> {
+export async function resolveMediaUrl(
+  urlOrMediaId: string,
+  options?: { thumbnail?: boolean }
+): Promise<string> {
   if (!urlOrMediaId) return "";
 
   // If already an in-memory blob or base64 URL, return directly
@@ -289,27 +308,26 @@ export async function resolveMediaUrl(urlOrMediaId: string): Promise<string> {
     return urlOrMediaId;
   }
 
-  // Check if it is a local image or media reference from IndexedDB
-  if (urlOrMediaId.startsWith("idb-img:")) {
-    const rawId = urlOrMediaId.replace("idb-img:", "");
+  // Local image or media reference from IndexedDB (`idb-media:sha256:<hex>` or legacy `idb-img:`)
+  if (isIdbMediaRef(urlOrMediaId)) {
     try {
-      const { getCachedImage } = await import("./indexedDBCache");
-      const found = await getCachedImage(rawId);
-      if (found) return found;
-    } catch {}
-  }
-
-  if (urlOrMediaId.startsWith("idb-media:")) {
-    const rawId = urlOrMediaId.replace("idb-media:", "");
-    try {
-      const cached = await getCachedMediaBlob(rawId);
+      const cached = await getCachedMediaBlob(urlOrMediaId, options);
       if (cached && cached.objectUrl) return cached.objectUrl;
     } catch {}
+    if (urlOrMediaId.startsWith("idb-img:")) {
+      const rawId = urlOrMediaId.replace("idb-img:", "");
+      try {
+        const { getCachedImage } = await import("./indexedDBCache");
+        const found = await getCachedImage(rawId);
+        if (found) return found;
+      } catch {}
+    }
+    return "";
   }
 
   try {
-    // 1. Check local IndexedDB media cache
-    const cached = await getCachedMediaBlob(urlOrMediaId);
+    // 1. Check local IndexedDB media cache first (zero egress, works offline)
+    const cached = await getCachedMediaBlob(urlOrMediaId, options);
     if (cached && cached.objectUrl) {
       return cached.objectUrl;
     }
@@ -317,16 +335,29 @@ export async function resolveMediaUrl(urlOrMediaId: string): Promise<string> {
     console.warn("[MediaStorage] Cache lookup error:", e);
   }
 
-  // 2. If it's a remote HTTP/Firebase Storage URL, return it and populate cache in background
+  // 2. If it's a remote HTTP/Supabase URL, return it and cache a single deduped Blob in background
   if (urlOrMediaId.startsWith("http://") || urlOrMediaId.startsWith("https://")) {
-    // Asynchronously fetch and cache for subsequent zero-latency loads
     fetch(urlOrMediaId)
       .then((res) => (res.ok ? res.blob() : null))
-      .then((blob) => {
-        if (blob) {
-          const mediaId = urlOrMediaId.split("/").pop()?.split("?")[0] || crypto.randomUUID();
-          cacheMediaBlob(mediaId, blob, blob.type, urlOrMediaId).catch(() => {});
+      .then(async (blob) => {
+        if (!blob) return;
+        let toStore = blob;
+        if (blob.type.startsWith("image/") && !blob.type.includes("svg")) {
+          try {
+            const opt = await downscaleImageToBlob(blob, {
+              maxEdge: DEFAULT_IMAGE_MAX_EDGE,
+              quality: DEFAULT_IMAGE_QUALITY,
+              targetMaxBytes: DEFAULT_TARGET_MAX_BYTES,
+            });
+            toStore = opt.blob;
+          } catch {}
         }
+        const alias = urlOrMediaId.split("/").pop()?.split("?")[0];
+        await cacheMediaBlobDeduped(toStore, {
+          mimeType: toStore.type || blob.type,
+          downloadURL: urlOrMediaId,
+          alias,
+        });
       })
       .catch(() => {});
 
@@ -409,10 +440,10 @@ export async function getMediaBase64ForGemini(
       const dataUrl = await blobToDataUrl(blob);
       const commaIdx = dataUrl.indexOf(",");
 
-      // Also cache in IndexedDB for subsequent visits if not already blob
+      // Cache in IndexedDB (deduped by SHA-256) for subsequent visits if not already blob
       if (!urlOrMediaId.startsWith("blob:")) {
-        const mediaId = urlOrMediaId.split("/").pop()?.split("?")[0] || crypto.randomUUID();
-        cacheMediaBlob(mediaId, blob, mimeType, urlOrMediaId).catch(() => {});
+        const alias = urlOrMediaId.split("/").pop()?.split("?")[0];
+        cacheMediaBlobDeduped(blob, { mimeType, downloadURL: urlOrMediaId, alias }).catch(() => {});
       }
       return { mimeType, data: commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : "" };
     };

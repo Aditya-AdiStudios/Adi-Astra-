@@ -128,7 +128,6 @@ import {
 import { CodexSettingsModal } from "./CodexSettingsModal";
 import { CodexAuxScreens } from "./CodexAuxScreens";
 import { CodexActionHistory } from "./CodexActionHistory";
-import JSZip from "jszip";
 
 const CODEX_REMARK_PLUGINS = [remarkGfm, remarkMath];
 const CODEX_REHYPE_PLUGINS = [rehypeKatex];
@@ -1934,6 +1933,7 @@ export default function CodexMode({ onClose, user }: CodexModeProps) {
       showToast("No code files generated yet to download.", "info");
       return;
     }
+    const { default: JSZip } = await import("jszip");
     const zip = new JSZip();
     for (const [fname, content] of entries) {
       zip.file(fname, content);

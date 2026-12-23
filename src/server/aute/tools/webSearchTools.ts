@@ -103,12 +103,221 @@ function normalizeDateString(raw?: string): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
+
+  const lower = trimmed.toLowerCase();
+  const now = Date.now();
+  // Relative timestamp parsing (e.g., "2 hours ago", "3 days ago", "yesterday")
+  if (/\bjust now|moments? ago\b/.test(lower)) {
+    return new Date(now).toISOString().slice(0, 10);
+  }
+  if (/\byesterday\b/.test(lower)) {
+    return new Date(now - 86_400_000).toISOString().slice(0, 10);
+  }
+  const relMatch = lower.match(/\b(\d+)\s*(min|minute|hr|hour|day|week|month|year)s?\s+ago\b/);
+  if (relMatch) {
+    const amount = Number(relMatch[1]);
+    const unit = relMatch[2];
+    const msPerUnit =
+      unit.startsWith("min") ? 60_000 :
+      unit.startsWith("h") ? 3_600_000 :
+      unit === "day" ? 86_400_000 :
+      unit === "week" ? 7 * 86_400_000 :
+      unit === "month" ? 30 * 86_400_000 :
+      365 * 86_400_000;
+    if (Number.isFinite(amount) && amount >= 0) {
+      return new Date(now - amount * msPerUnit).toISOString().slice(0, 10);
+    }
+  }
+
   const parsed = Date.parse(trimmed);
   if (!Number.isNaN(parsed)) {
     return new Date(parsed).toISOString().slice(0, 10);
   }
   const isoMatch = trimmed.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-  return isoMatch ? isoMatch[1] : undefined;
+  if (isoMatch) return isoMatch[1];
+
+  const monthDayYear = trimmed.match(/\b((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+20\d{2})\b/i);
+  if (monthDayYear) {
+    const p2 = Date.parse(monthDayYear[1]);
+    if (!Number.isNaN(p2)) return new Date(p2).toISOString().slice(0, 10);
+  }
+  return undefined;
+}
+
+function isHistoricalQuery(query: string): boolean {
+  const lower = query.toLowerCase();
+  const currentYear = new Date().getFullYear();
+  const yearMatches = lower.match(/\b(19\d{2}|20\d{2})\b/g) || [];
+  if (yearMatches.some((y) => Number(y) < currentYear)) {
+    // Only treat as historical if it doesn't also ask for "latest", "current", or "compare with now"
+    if (!/\b(latest|current|now|today|compare|vs|update|since)\b/i.test(lower)) {
+      return true;
+    }
+  }
+  return /\b(previous|earlier|history|historical|old version|originally|back in|past data|before \d{4})\b/i.test(lower);
+}
+
+const SEARCH_STOPWORDS = new Set([
+  "the", "and", "for", "are", "but", "not", "you", "all", "can", "had", "her", "was", "one",
+  "our", "out", "has", "have", "been", "were", "what", "when", "where", "which", "who", "whom",
+  "why", "how", "does", "did", "doing", "done", "from", "with", "that", "this", "these", "those",
+  "there", "their", "them", "they", "then", "than", "into", "onto", "upon", "over", "under",
+  "about", "above", "below", "between", "after", "before", "during", "through", "again", "very",
+  "just", "more", "most", "some", "such", "only", "also", "will", "would", "could", "should",
+  "shall", "may", "might", "must", "need", "tell", "give", "show", "find", "make", "know",
+  "think", "want", "please", "explain", "describe", "daily", "ever", "even", "here", "found",
+  "really", "actually", "currently", "latest", "today", "now", "new", "news", "year", "time",
+  "things", "thing", "info", "information", "details", "detail", "data", "using", "used", "use",
+]);
+
+const GENERIC_HOMEPAGE_DOMAINS = new Set([
+  "canva.com", "youtube.com", "m.youtube.com", "facebook.com", "m.facebook.com",
+  "instagram.com", "tiktok.com", "twitter.com", "x.com", "pinterest.com",
+  "linkedin.com", "google.com", "bing.com", "yahoo.com", "reddit.com",
+  "amazon.com", "apple.com", "microsoft.com", "wikipedia.org",
+]);
+
+const NON_LATIN_SCRIPT_RX = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af\u0900-\u097f\u0600-\u06ff\u0400-\u04ff\u0e00-\u0e7f]/;
+const CJK_CHAR_RX = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g;
+
+function normalizeKeywordToken(word: string): string {
+  let w = word.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (w.length > 5 && w.endsWith("ing")) w = w.slice(0, -3);
+  else if (w.length > 5 && w.endsWith("ation")) w = w.slice(0, -5);
+  else if (w.length > 4 && w.endsWith("tion")) w = w.slice(0, -4);
+  else if (w.length > 4 && w.endsWith("ies")) w = w.slice(0, -3) + "y";
+  else if (w.length > 4 && w.endsWith("es")) w = w.slice(0, -2);
+  else if (w.length > 3 && w.endsWith("ed")) w = w.slice(0, -2);
+  else if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) w = w.slice(0, -1);
+  return w;
+}
+
+export function extractQueryKeywords(query: string): string[] {
+  const cleaned = String(query || "").toLowerCase();
+  const rawTokens = cleaned.match(/[a-z0-9]{2,}/g) || [];
+  const unique = new Set<string>();
+  for (const tok of rawTokens) {
+    if (tok.length < 3 && !/^\d{2,}$/.test(tok)) continue;
+    if (/^(19|20)\d{2}$/.test(tok)) continue; // year alone must not pass relevance
+    if (SEARCH_STOPWORDS.has(tok)) continue;
+    const stem = normalizeKeywordToken(tok);
+    if (stem.length >= 3 && !SEARCH_STOPWORDS.has(stem)) {
+      unique.add(stem);
+    }
+  }
+  return Array.from(unique);
+}
+
+export function isQueryTimeSensitive(query: string): boolean {
+  const lower = String(query || "").toLowerCase();
+  if (isHistoricalQuery(lower)) return false;
+  if (/\b(202[5-9]|203\d)\b/.test(lower)) return true;
+  return /\b(latest|current|currently|today|tonight|now|right now|recent|recently|news|breaking|update|updated|price|cost|stock|share|rate|exchange|weather|forecast|temperature|aqi|score|match|live|standings|winner|champion|award|oscar|nobel|election|vote|result|release|released|launch|launched|upcoming|schedule|when is|ceo|president|prime minister|governor|coach|captain|net worth|population|ranking|best|top|trending|new version|patch|changelog|outage|down|still alive|married|died)\b/i.test(
+    lower
+  );
+}
+
+export function isResultRelevantToQuery(
+  query: string,
+  hit: { title: string; url: string; domain?: string; snippet?: string }
+): { relevant: boolean; overlapScore: number } {
+  const rawQuery = String(query || "").trim();
+  if (!rawQuery) return { relevant: true, overlapScore: 0 };
+
+  const title = String(hit.title || "");
+  const snippet = String(hit.snippet || "");
+  const urlStr = String(hit.url || "");
+  let domain = String(hit.domain || "").toLowerCase().replace(/^www\./, "");
+  let pathname = "/";
+  try {
+    const u = new URL(urlStr);
+    if (!domain) domain = u.hostname.toLowerCase().replace(/^www\./, "");
+    pathname = u.pathname || "/";
+  } catch {}
+
+  const queryLower = rawQuery.toLowerCase();
+  const queryHasNonLatin = NON_LATIN_SCRIPT_RX.test(rawQuery);
+
+  // 1) Block mismatched CJK/foreign-script results when the user asked in English/Latin
+  if (!queryHasNonLatin) {
+    const cjkInTitle = (title.match(CJK_CHAR_RX) || []).length;
+    const cjkInSnippet = (snippet.match(CJK_CHAR_RX) || []).length;
+    if (cjkInTitle >= 2 || (cjkInTitle >= 1 && title.length <= 24) || cjkInSnippet >= 8) {
+      return { relevant: false, overlapScore: 0 };
+    }
+    // Also reject regional Chinese/Taiwan TLDs unless user asked for them
+    if (/\.(tw|cn|hk|jp|kr)$/i.test(domain) && !/\b(taiwan|china|hong kong|japan|korea)\b/i.test(queryLower)) {
+      return { relevant: false, overlapScore: 0 };
+    }
+  }
+
+  // 2) Block generic bare homepages (e.g. canva.com/, youtube.com/) unless explicitly requested
+  const domainBrand = domain.split(".").slice(-2, -1)[0] || domain;
+  const isBareHome = pathname === "/" || pathname === "" || /^\/(home|index\.html?|en|zh-tw|zh-cn)\/?$/i.test(pathname);
+  if (isBareHome && GENERIC_HOMEPAGE_DOMAINS.has(domain) && !queryLower.includes(domainBrand)) {
+    return { relevant: false, overlapScore: 0 };
+  }
+
+  // 3) Check genuine keyword overlap between query and title/snippet/url path
+  const keywords = extractQueryKeywords(rawQuery);
+  if (keywords.length === 0) {
+    return { relevant: true, overlapScore: 10 };
+  }
+
+  const titleLower = title.toLowerCase();
+  const snippetLower = snippet.toLowerCase();
+  const pathLower = decodeURIComponent(pathname).toLowerCase().replace(/[-_/]+/g, " ");
+  const hayTitle = `${titleLower} ${pathLower}`;
+  const hayAll = `${titleLower} ${snippetLower} ${pathLower}`;
+
+  let titleHits = 0;
+  let totalHits = 0;
+  for (const kw of keywords) {
+    const inTitle = hayTitle.includes(kw);
+    const inAny = inTitle || hayAll.includes(kw);
+    if (inTitle) titleHits++;
+    if (inAny) totalHits++;
+  }
+
+  const ratio = totalHits / keywords.length;
+  let relevant = false;
+  if (keywords.length === 1) {
+    relevant = totalHits === 1;
+  } else if (keywords.length === 2) {
+    relevant = totalHits >= 2 || (titleHits >= 1 && totalHits >= 1);
+  } else if (keywords.length <= 4) {
+    relevant = totalHits >= 2 || (titleHits >= 1 && ratio >= 0.34);
+  } else {
+    relevant = totalHits >= 2 && (ratio >= 0.3 || titleHits >= 1);
+  }
+
+  if (!relevant) {
+    return { relevant: false, overlapScore: 0 };
+  }
+
+  const overlapScore = Math.min(80, Math.round(titleHits * 20 + (totalHits - titleHits) * 10 + ratio * 22));
+  return { relevant: true, overlapScore };
+}
+
+function computeFreshnessBonus(publishedDate: string | undefined, engine: string, preferFresh: boolean): number {
+  if (!preferFresh) return 0;
+  let bonus = 0;
+  if (engine === "bing_news") bonus += 12;
+  if (engine === "wikipedia") bonus -= 4;
+
+  if (!publishedDate) return bonus;
+  const ts = Date.parse(publishedDate);
+  if (Number.isNaN(ts)) return bonus;
+  const ageDays = (Date.now() - ts) / 86_400_000;
+  if (ageDays < -1) return bonus; // ignore nonsensical far-future dates
+  if (ageDays <= 3) return bonus + 34;
+  if (ageDays <= 14) return bonus + 26;
+  if (ageDays <= 45) return bonus + 20;
+  if (ageDays <= 180) return bonus + 12;
+  if (ageDays <= 365) return bonus + 6;
+  if (ageDays > 730) return bonus - 14;
+  if (ageDays > 365) return bonus - 5;
+  return bonus;
 }
 
 export function parseHtmlToExtractedPage(rawUrl: string, html: string, contentType = "text/html"): ExtractedWebPage {
@@ -131,6 +340,9 @@ export function parseHtmlToExtractedPage(rawUrl: string, html: string, contentTy
 
   const dateCandidates: string[] = [];
   const metaDatePatterns = [
+    /<meta[^>]+property=["']article:modified_time["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+property=["']og:updated_time["'][^>]+content=["']([^"']+)["']/i,
+    /"dateModified"\s*:\s*"([^"]+)"/i,
     /<meta[^>]+property=["']article:published_time["'][^>]+content=["']([^"']+)["']/i,
     /<meta[^>]+name=["']pubdate["'][^>]+content=["']([^"']+)["']/i,
     /<meta[^>]+name=["']publish_date["'][^>]+content=["']([^"']+)["']/i,
@@ -143,7 +355,12 @@ export function parseHtmlToExtractedPage(rawUrl: string, html: string, contentTy
     const m = html.match(rx);
     if (m?.[1]) dateCandidates.push(m[1]);
   }
-  const publishedDate = dateCandidates.map(normalizeDateString).find(Boolean);
+  const normalizedDates = dateCandidates
+    .map(normalizeDateString)
+    .filter((d): d is string => Boolean(d))
+    .sort()
+    .reverse();
+  const publishedDate = normalizedDates[0];
 
   // Extract headings before stripping tags
   const headings: string[] = [];
@@ -251,7 +468,7 @@ export async function openWebpage(
 
 async function searchDuckDuckGoHtml(query: string): Promise<SearchHit[]> {
   const results: SearchHit[] = [];
-  const res = await safeFetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+  const res = await safeFetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=us-en`, {
     timeoutMs: 9000,
     headers: {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
@@ -310,11 +527,12 @@ async function searchDuckDuckGoHtml(query: string): Promise<SearchHit[]> {
 async function searchBingRss(query: string): Promise<SearchHit[]> {
   const results: SearchHit[] = [];
   const res = await safeFetch(
-    `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss`,
+    `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&setlang=en-US&cc=US&mkt=en-US`,
     {
       timeoutMs: 8000,
       headers: {
         "User-Agent": "Mozilla/5.0 (compatible; AdiAI/2.0)",
+        "Accept-Language": "en-US,en;q=0.9",
       },
     }
   );
@@ -386,6 +604,62 @@ async function searchWikipedia(query: string): Promise<SearchHit[]> {
   return results;
 }
 
+async function searchBingNewsRss(query: string): Promise<SearchHit[]> {
+  const results: SearchHit[] = [];
+  const res = await safeFetch(
+    `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&setlang=en-US&cc=US&mkt=en-US`,
+    {
+      timeoutMs: 7000,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; AdiAI/2.0)",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+    }
+  );
+  if (!res.ok) return results;
+  const xml = await res.text();
+  const itemRx = /<item>([\s\S]*?)<\/item>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRx.exec(xml)) !== null && results.length < 8) {
+    const item = m[1];
+    const titleM = item.match(/<title>([\s\S]*?)<\/title>/i);
+    const linkM = item.match(/<link>([\s\S]*?)<\/link>/i);
+    const descM = item.match(/<description>([\s\S]*?)<\/description>/i);
+    const pubDateM = item.match(/<pubDate>([\s\S]*?)<\/pubDate>/i);
+    if (!titleM || !linkM) continue;
+
+    let url = decodeHtmlEntities(linkM[1].replace(/<!\[CDATA\[|\]\]>/g, "").trim());
+    if (url.includes("bing.com/news/apiclick")) {
+      const target = url.match(/[?&]url=([^&]+)/)?.[1];
+      if (target) {
+        try {
+          url = decodeURIComponent(target);
+        } catch {}
+      }
+    }
+    if (!/^https?:\/\//i.test(url)) continue;
+    const title = decodeHtmlEntities(titleM[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").trim());
+    const snippet = descM
+      ? decodeHtmlEntities(descM[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").trim())
+      : "";
+    const canonical = canonicalizeUrl(url);
+    const domInfo = extractDomainInfo(canonical);
+    results.push({
+      title,
+      url,
+      canonicalUrl: canonical,
+      domain: domInfo.domain,
+      publisherName: domInfo.publisherName,
+      faviconUrl: domInfo.faviconUrl,
+      snippet,
+      publishedDate: normalizeDateString(pubDateM?.[1]) || normalizeDateString(snippet),
+      relevanceScore: Math.max(15, 102 - results.length * 6),
+      engine: "bing_news",
+    });
+  }
+  return results;
+}
+
 export function buildPlannedQueries(primaryQuery: string, extraQueries?: string[]): string[] {
   const set = new Set<string>();
   const cleanPrimary = String(primaryQuery || "").trim();
@@ -409,34 +683,47 @@ export async function advancedWebSearch(params: {
 }> {
   const maxResults = Math.min(Math.max(1, params.maxResults ?? 8), 15);
   const openTopPages = Math.min(Math.max(0, params.openTopPages ?? 0), 4);
+  const preferFresh = isQueryTimeSensitive(params.query);
   const queriesExecuted = buildPlannedQueries(params.query, params.queries);
 
   const rawBuckets = await Promise.all(
     queriesExecuted.map(async (q) => {
-      const [ddg, bing, wiki] = await Promise.allSettled([
+      const tasks: Promise<SearchHit[]>[] = [
         searchDuckDuckGoHtml(q),
         searchBingRss(q),
         searchWikipedia(q),
-      ]);
+      ];
+      if (preferFresh) {
+        tasks.push(searchBingNewsRss(q));
+      }
+      const settled = await Promise.allSettled(tasks);
       const combined: SearchHit[] = [];
-      if (ddg.status === "fulfilled") combined.push(...ddg.value);
-      if (bing.status === "fulfilled") combined.push(...bing.value);
-      if (wiki.status === "fulfilled") combined.push(...wiki.value);
+      for (const s of settled) {
+        if (s.status === "fulfilled") combined.push(...s.value);
+      }
       return combined;
     })
   );
 
-  // Deduplicate & rank across engines + multi-query frequency
+  // Deduplicate & rank across engines + multi-query frequency + strict relevance filtering
   const mergedMap = new Map<string, SearchHit>();
   for (const list of rawBuckets) {
     for (const hit of list) {
+      const rel = isResultRelevantToQuery(params.query, hit);
+      if (!rel.relevant) continue;
       const existing = mergedMap.get(hit.canonicalUrl);
       if (!existing) {
-        mergedMap.set(hit.canonicalUrl, { ...hit });
+        mergedMap.set(hit.canonicalUrl, {
+          ...hit,
+          relevanceScore: hit.relevanceScore * 0.45 + rel.overlapScore,
+        });
       } else {
-        existing.relevanceScore = Math.min(150, existing.relevanceScore + 18);
-        if (!existing.publishedDate && hit.publishedDate) {
+        existing.relevanceScore = Math.min(180, existing.relevanceScore + 14);
+        if (hit.publishedDate && (!existing.publishedDate || hit.publishedDate > existing.publishedDate)) {
           existing.publishedDate = hit.publishedDate;
+        }
+        if (hit.engine === "bing_news") {
+          existing.engine = "bing_news";
         }
         if (hit.snippet.length > existing.snippet.length) {
           existing.snippet = hit.snippet;
@@ -446,7 +733,16 @@ export async function advancedWebSearch(params: {
   }
 
   const ranked = Array.from(mergedMap.values())
-    .sort((a, b) => b.relevanceScore - a.relevanceScore)
+    .map((hit) => ({
+      ...hit,
+      relevanceScore: hit.relevanceScore + computeFreshnessBonus(hit.publishedDate, hit.engine, preferFresh),
+    }))
+    .sort((a, b) => {
+      if (b.relevanceScore !== a.relevanceScore) return b.relevanceScore - a.relevanceScore;
+      const ad = a.publishedDate || "";
+      const bd = b.publishedDate || "";
+      return bd.localeCompare(ad);
+    })
     .slice(0, maxResults);
 
   const openedPages: ExtractedWebPage[] = [];

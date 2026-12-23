@@ -32,7 +32,106 @@ import {
 } from "lucide-react";
 import { ChatSession, Message } from "../types";
 import { useStorageStats, cleanTemporaryMediaCache } from "../services/storageManager";
+import { resolveMediaUrl } from "../services/mediaStorage";
+import { useResolvedMediaUrl } from "../hooks/useResolvedMediaUrl";
 import { formatFileSize } from "../utils/fileValidation";
+
+const GalleryMediaPreview: React.FC<{ item: GalleryItem }> = ({ item }) => {
+  const src = useResolvedMediaUrl(item.url, { thumbnail: item.type === "image" });
+  if (item.type === "image") {
+    return src ? (
+      <img
+        src={src}
+        alt={item.title}
+        loading="lazy"
+        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+      />
+    ) : (
+      <div className="w-full h-full bg-white/5 animate-pulse" />
+    );
+  }
+  if (item.type === "video") {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center bg-purple-950/40 relative">
+        {src && <video src={src} className="w-full h-full object-cover" muted />}
+        <div className="absolute inset-0 flex items-center justify-center bg-black/30 group-hover:bg-black/10 transition-colors">
+          <div className="w-10 h-10 rounded-full bg-pink-600/90 text-white flex items-center justify-center shadow-lg">
+            <Video className="w-5 h-5 ml-0.5" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (item.type === "audio") {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-tr from-amber-600/30 to-rose-600/30 p-4 text-center">
+        <div className="w-12 h-12 rounded-full bg-amber-500 text-white flex items-center justify-center mb-2 shadow-lg">
+          <Music className="w-6 h-6" />
+        </div>
+        <span className="text-[11px] font-bold text-amber-300 line-clamp-1">
+          Audio Track
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="w-full h-full flex flex-col items-center justify-center bg-blue-950/30 p-4 text-center">
+      <FileText className="w-8 h-8 text-blue-400 mb-1" />
+      <span className="text-[10px] text-gray-400 line-clamp-1">{item.title}</span>
+    </div>
+  );
+};
+
+const GalleryLightboxMedia: React.FC<{
+  item: GalleryItem;
+  isZoomed: boolean;
+  onToggleZoom: () => void;
+}> = ({ item, isZoomed, onToggleZoom }) => {
+  const fullSrc = useResolvedMediaUrl(item.url, { thumbnail: false });
+  if (item.type === "image") {
+    return fullSrc ? (
+      <img
+        src={fullSrc}
+        alt={item.title}
+        className={`max-w-full max-h-full object-contain rounded-xl transition-transform duration-200 ${
+          isZoomed ? "scale-150 cursor-zoom-out" : "cursor-zoom-in"
+        }`}
+        onClick={onToggleZoom}
+      />
+    ) : (
+      <div className="w-48 h-48 rounded-xl bg-white/5 animate-pulse" />
+    );
+  }
+  if (item.type === "video") {
+    return fullSrc ? (
+      <video
+        src={fullSrc}
+        controls
+        autoPlay
+        className="max-w-full max-h-full rounded-xl shadow-2xl"
+      />
+    ) : (
+      <div className="w-48 h-32 rounded-xl bg-white/5 animate-pulse" />
+    );
+  }
+  if (item.type === "audio") {
+    return (
+      <div className="p-8 flex flex-col items-center justify-center text-center">
+        <div className="w-20 h-20 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center mb-4">
+          <Music className="w-10 h-10" />
+        </div>
+        <h4 className="text-base font-bold text-white mb-3">{item.title}</h4>
+        {fullSrc && <audio src={fullSrc} controls className="w-80 max-w-full" />}
+      </div>
+    );
+  }
+  return (
+    <div className="text-center p-8">
+      <FileText className="w-16 h-16 text-blue-400 mx-auto mb-2" />
+      <p className="text-sm font-semibold">{item.title}</p>
+    </div>
+  );
+};
 
 export interface GalleryItem {
   id: string;
@@ -83,14 +182,21 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
     if (isCleaning) return;
     setIsCleaning(true);
     try {
-      const res = await cleanTemporaryMediaCache(7);
+      const res = await cleanTemporaryMediaCache(14);
       await refreshStats();
-      setCleanupMessage(
-        res.freedBytes > 0
-          ? `Freed ${formatFileSize(res.freedBytes)} (${res.deletedCount} items) of temporary cache!`
-          : "Local cache is fully clean and optimized."
-      );
-      setTimeout(() => setCleanupMessage(null), 3500);
+      if (res.freedBytes > 0 || res.deletedCount > 0) {
+        const parts: string[] = [];
+        if (res.duplicatesRemoved > 0) parts.push(`${res.duplicatesRemoved} dupes`);
+        if (res.unreferencedRemoved > 0) parts.push(`${res.unreferencedRemoved} unused`);
+        if (res.expiredRemoved > 0) parts.push(`${res.expiredRemoved} expired`);
+        if (res.legacyImagesRemoved > 0) parts.push(`${res.legacyImagesRemoved} legacy`);
+        if (res.cacheStorageEntriesRemoved > 0) parts.push(`${res.cacheStorageEntriesRemoved} SW`);
+        const detail = parts.length > 0 ? ` (${parts.join(", ")})` : "";
+        setCleanupMessage(`Reclaimed ${formatFileSize(res.freedBytes)}${detail}`);
+      } else {
+        setCleanupMessage("Cache is already clean — 0 duplicates found.");
+      }
+      setTimeout(() => setCleanupMessage(null), 4500);
     } catch {
       setCleanupMessage("Clean cache notice: already optimized.");
       setTimeout(() => setCleanupMessage(null), 3000);
@@ -205,13 +311,24 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
             if (!attUrl || seenUrls.has(attUrl)) return;
             seenUrls.add(attUrl);
 
+            const matchedMeta = msg.mediaItems?.find(
+              (m) => m.downloadURL === attUrl || (m.mediaId && attUrl.includes(m.mediaId))
+            );
+            const metaMime = (matchedMeta?.mimeType || "").toLowerCase();
             const isImg =
+              matchedMeta?.type === "image" ||
+              metaMime.startsWith("image/") ||
+              attUrl.startsWith("idb-img:") ||
               attUrl.startsWith("data:image/") ||
               attUrl.match(/\.(jpeg|jpg|gif|png|webp|svg)(\?.*)?$/i);
             const isVid =
+              matchedMeta?.type === "video" ||
+              metaMime.startsWith("video/") ||
               attUrl.startsWith("data:video/") ||
               attUrl.match(/\.(mp4|webm|ogg|mov)(\?.*)?$/i);
             const isAud =
+              matchedMeta?.type === "audio" ||
+              metaMime.startsWith("audio/") ||
               attUrl.startsWith("data:audio/") ||
               attUrl.match(/\.(mp3|wav|ogg|m4a)(\?.*)?$/i);
 
@@ -277,10 +394,13 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
     } catch {}
   };
 
-  const handleDownload = (item: GalleryItem) => {
+  const handleDownload = async (item: GalleryItem) => {
+    const resolved = await resolveMediaUrl(item.url, { thumbnail: false });
+    const href = resolved || item.url;
+    const ext = item.type === "image" ? "webp" : item.type === "video" ? "mp4" : "mp3";
     const a = document.createElement("a");
-    a.href = item.url;
-    a.download = `${item.title.replace(/\s+/g, "_")}.${item.type === "image" ? "png" : item.type === "video" ? "mp4" : "mp3"}`;
+    a.href = href;
+    a.download = `${item.title.replace(/\s+/g, "_")}.${ext}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -438,12 +558,12 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
             <div className="flex-1 flex flex-col gap-1">
               <div className="flex items-center justify-between text-[10px]">
                 <span className="font-bold text-gray-200">
-                  {formatFileSize(stats.cloudMediaBytes || stats.localCacheBytes)} / {formatFileSize(stats.cloudMediaQuotaBytes)}
+                  {formatFileSize(stats.displayedUsedBytes)} / {formatFileSize(stats.cloudMediaQuotaBytes)}
                 </span>
                 <span className={`font-mono font-bold ${
                   stats.status === "critical" ? "text-rose-400" : stats.status === "warning" ? "text-amber-400" : "text-emerald-400"
                 }`}>
-                  {stats.cloudMediaPercent}% used
+                  {stats.isOverQuota ? `${stats.rawPercent}% used (over quota)` : `${stats.cloudMediaPercent}% used`}
                 </span>
               </div>
               <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
@@ -455,7 +575,7 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                       ? "bg-amber-400"
                       : "bg-gradient-to-r from-pink-500 to-rose-500"
                   }`}
-                  style={{ width: `${Math.max(4, Math.min(100, stats.cloudMediaPercent))}%` }}
+                  style={{ width: `${stats.displayedUsedBytes > 0 ? Math.max(2, Math.min(100, stats.cloudMediaPercent)) : 0}%` }}
                 />
               </div>
             </div>
@@ -567,8 +687,8 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                       <span>4. Active Quota Management</span>
                     </div>
                     <div className="text-[10px] text-gray-300 flex justify-between pt-1">
-                      <span>Per-User Quota Target:</span>
-                      <span className="font-bold text-white">15 MB / user</span>
+                      <span>Local Cache Cap:</span>
+                      <span className="font-bold text-white">50 MB / 100 items</span>
                     </div>
                     <div className="text-[10px] text-gray-300 flex justify-between">
                       <span>Total Free Bucket:</span>
@@ -621,37 +741,7 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                 >
                   {/* Media Preview Box */}
                   <div className="aspect-square w-full relative bg-black/40 overflow-hidden flex items-center justify-center">
-                    {item.type === "image" ? (
-                      <img
-                        src={item.url}
-                        alt={item.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                      />
-                    ) : item.type === "video" ? (
-                      <div className="w-full h-full flex flex-col items-center justify-center bg-purple-950/40 relative">
-                        <video src={item.url} className="w-full h-full object-cover" muted />
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/30 group-hover:bg-black/10 transition-colors">
-                          <div className="w-10 h-10 rounded-full bg-pink-600/90 text-white flex items-center justify-center shadow-lg">
-                            <Video className="w-5 h-5 ml-0.5" />
-                          </div>
-                        </div>
-                      </div>
-                    ) : item.type === "audio" ? (
-                      <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-tr from-amber-600/30 to-rose-600/30 p-4 text-center">
-                        <div className="w-12 h-12 rounded-full bg-amber-500 text-white flex items-center justify-center mb-2 shadow-lg">
-                          <Music className="w-6 h-6" />
-                        </div>
-                        <span className="text-[11px] font-bold text-amber-300 line-clamp-1">
-                          Audio Track
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center bg-blue-950/30 p-4 text-center">
-                        <FileText className="w-8 h-8 text-blue-400 mb-1" />
-                        <span className="text-[10px] text-gray-400 line-clamp-1">{item.title}</span>
-                      </div>
-                    )}
+                    <GalleryMediaPreview item={item} />
 
                     {/* Source Badge */}
                     <div className="absolute top-2 left-2 z-10 flex gap-1">
@@ -787,36 +877,11 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
 
                 {/* Lightbox Media Viewport */}
                 <div className="flex-1 overflow-auto flex items-center justify-center p-4 bg-black/50 min-h-[300px] max-h-[65vh]">
-                  {selectedItem.type === "image" ? (
-                    <img
-                      src={selectedItem.url}
-                      alt={selectedItem.title}
-                      className={`max-w-full max-h-full object-contain rounded-xl transition-transform duration-200 ${
-                        isZoomed ? "scale-150 cursor-zoom-out" : "cursor-zoom-in"
-                      }`}
-                      onClick={() => setIsZoomed(!isZoomed)}
-                    />
-                  ) : selectedItem.type === "video" ? (
-                    <video
-                      src={selectedItem.url}
-                      controls
-                      autoPlay
-                      className="max-w-full max-h-full rounded-xl shadow-2xl"
-                    />
-                  ) : selectedItem.type === "audio" ? (
-                    <div className="p-8 flex flex-col items-center justify-center text-center">
-                      <div className="w-20 h-20 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center mb-4">
-                        <Music className="w-10 h-10" />
-                      </div>
-                      <h4 className="text-base font-bold text-white mb-3">{selectedItem.title}</h4>
-                      <audio src={selectedItem.url} controls className="w-80 max-w-full" />
-                    </div>
-                  ) : (
-                    <div className="text-center p-8">
-                      <FileText className="w-16 h-16 text-blue-400 mx-auto mb-2" />
-                      <p className="text-sm font-semibold">{selectedItem.title}</p>
-                    </div>
-                  )}
+                  <GalleryLightboxMedia
+                    item={selectedItem}
+                    isZoomed={isZoomed}
+                    onToggleZoom={() => setIsZoomed(!isZoomed)}
+                  />
                 </div>
 
                 {/* Lightbox Footer Details */}

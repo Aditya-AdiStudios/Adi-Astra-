@@ -242,6 +242,8 @@ export async function compressAndOptimizeImage(
     maxHeight?: number;
     quality?: number;
     preferredFormat?: 'image/jpeg' | 'image/webp' | 'image/png';
+    targetMaxBytes?: number;
+    includeDataUrl?: boolean;
   } = {}
 ): Promise<{
   blob: Blob;
@@ -254,8 +256,10 @@ export async function compressAndOptimizeImage(
   const {
     maxWidth = 1600,
     maxHeight = 1600,
-    quality = 0.85,
-    preferredFormat = 'image/jpeg'
+    quality = 0.82,
+    preferredFormat = 'image/webp',
+    targetMaxBytes = 500 * 1024,
+    includeDataUrl = true,
   } = options;
 
   const originalSize = fileOrBlob.size;
@@ -263,12 +267,14 @@ export async function compressAndOptimizeImage(
 
   // SVG images shouldn't be rasterized via canvas if they are vector
   if (mime.includes('svg')) {
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => reject(new Error('Failed to read SVG image'));
-      reader.readAsDataURL(fileOrBlob);
-    });
+    const dataUrl = includeDataUrl
+      ? await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = () => reject(new Error('Failed to read SVG image'));
+          reader.readAsDataURL(fileOrBlob);
+        })
+      : '';
     return {
       blob: fileOrBlob,
       dataUrl,
@@ -289,77 +295,102 @@ export async function compressAndOptimizeImage(
       reject(new Error('Image loading timed out. The file may be corrupt.'));
     }, 15000);
 
-    img.onload = () => {
+    img.onload = async () => {
       clearTimeout(timer);
       URL.revokeObjectURL(objUrl);
 
       try {
-        let width = img.naturalWidth || img.width || 1;
-        let height = img.naturalHeight || img.height || 1;
+        const srcW = img.naturalWidth || img.width || 1;
+        const srcH = img.naturalHeight || img.height || 1;
 
-        // Calculate scaled dimensions while preserving aspect ratio
-        if (width > maxWidth || height > maxHeight) {
-          const ratio = Math.min(maxWidth / width, maxHeight / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
+        const encodeAttempt = (edgeW: number, edgeH: number, fmt: string, q: number): Promise<Blob | null> => {
+          const ratio = Math.min(1, edgeW / srcW, edgeH / srcH);
+          const width = Math.max(1, Math.round(srcW * ratio));
+          const height = Math.max(1, Math.round(srcH * ratio));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d', { alpha: fmt === 'image/png' || fmt === 'image/webp' });
+          if (!ctx) throw new Error('Canvas 2D context creation failed');
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          if (fmt === 'image/jpeg') {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, width, height);
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          return new Promise<Blob | null>((res) => canvas.toBlob(res, fmt, q));
+        };
+
+        const getDims = (edgeW: number, edgeH: number) => {
+          const ratio = Math.min(1, edgeW / srcW, edgeH / srcH);
+          return {
+            width: Math.max(1, Math.round(srcW * ratio)),
+            height: Math.max(1, Math.round(srcH * ratio)),
+          };
+        };
+
+        let targetFormat: string = preferredFormat;
+        let outBlob = await encodeAttempt(maxWidth, maxHeight, targetFormat, quality);
+        if (!outBlob || (targetFormat === 'image/webp' && outBlob.type !== 'image/webp')) {
+          targetFormat = 'image/jpeg';
+          outBlob = await encodeAttempt(maxWidth, maxHeight, targetFormat, quality);
+        }
+        if (!outBlob) {
+          reject(new Error('Failed to generate image blob from canvas'));
+          return;
         }
 
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
+        let dims = getDims(maxWidth, maxHeight);
 
-        const ctx = canvas.getContext('2d', { alpha: mime.includes('png') || mime.includes('webp') });
-        if (!ctx) {
-          throw new Error('Canvas 2D context creation failed');
-        }
-
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-
-        // Draw image onto canvas
-        ctx.drawImage(img, 0, 0, width, height);
-
-        const targetFormat = (mime.includes('png') && originalSize < 1000000) ? 'image/png' : preferredFormat;
-
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
-              reject(new Error('Failed to generate image blob from canvas'));
-              return;
+        if (targetMaxBytes > 0 && outBlob.size > targetMaxBytes && targetFormat !== 'image/png') {
+          for (const q of [0.72, 0.62, 0.52]) {
+            if (q >= quality) continue;
+            const retry = await encodeAttempt(maxWidth, maxHeight, targetFormat, q);
+            if (retry && retry.size < outBlob.size) {
+              outBlob = retry;
+              if (outBlob.size <= targetMaxBytes) break;
             }
+          }
+          if (outBlob.size > targetMaxBytes && Math.max(maxWidth, maxHeight) > 960) {
+            const retryW = Math.max(960, Math.round(maxWidth * 0.78));
+            const retryH = Math.max(960, Math.round(maxHeight * 0.78));
+            const retry = await encodeAttempt(retryW, retryH, targetFormat, 0.68);
+            if (retry && retry.size < outBlob.size) {
+              outBlob = retry;
+              dims = getDims(retryW, retryH);
+            }
+          }
+        }
 
-            const dataUrl = canvas.toDataURL(targetFormat, quality);
-            const fileName = 'name' in fileOrBlob ? fileOrBlob.name : 'optimized-image.jpg';
+        // If the compressed blob is somehow larger than an already-compact original, prefer original
+        const useOriginal =
+          outBlob.size > originalSize &&
+          originalSize <= targetMaxBytes &&
+          srcW <= maxWidth &&
+          srcH <= maxHeight;
 
-            // If the compressed blob is somehow larger than the original and dimensions are small, prefer original
-            if (blob.size > originalSize && originalSize < 1500000 && width === img.width) {
+        const finalBlob = useOriginal ? fileOrBlob : outBlob;
+        const finalWidth = useOriginal ? srcW : dims.width;
+        const finalHeight = useOriginal ? srcH : dims.height;
+
+        const dataUrl = includeDataUrl
+          ? await new Promise<string>((res, rej) => {
               const r = new FileReader();
-              r.onload = () => {
-                resolve({
-                  blob: fileOrBlob,
-                  dataUrl: r.result as string,
-                  width: img.width,
-                  height: img.height,
-                  originalSize,
-                  compressedSize: originalSize,
-                });
-              };
-              r.readAsDataURL(fileOrBlob);
-              return;
-            }
+              r.onload = () => res(r.result as string);
+              r.onerror = () => rej(r.error);
+              r.readAsDataURL(finalBlob);
+            })
+          : '';
 
-            resolve({
-              blob,
-              dataUrl,
-              width,
-              height,
-              originalSize,
-              compressedSize: blob.size,
-            });
-          },
-          targetFormat,
-          quality
-        );
+        resolve({
+          blob: finalBlob,
+          dataUrl,
+          width: finalWidth,
+          height: finalHeight,
+          originalSize,
+          compressedSize: finalBlob.size,
+        });
       } catch (canvasErr: any) {
         reject(new Error(`Failed to process image: ${canvasErr.message}`));
       }

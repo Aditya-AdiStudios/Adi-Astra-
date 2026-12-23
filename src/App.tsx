@@ -57,19 +57,32 @@ import { apiFetch } from "./config/api";
 
 import SplashScreen from "./components/SplashScreen";
 import HomeLightBackground from "./components/HomeLightBackground";
+import HomeHeroLogo from "./components/HomeHeroLogo";
 import VoiceOutputPlayer from "./components/VoiceOutputPlayer";
+import ErrorBoundary from "./components/ErrorBoundary";
+import SettingsModal from "./components/SettingsModal";
+import ProfileMenu from "./components/ProfileMenu";
+import CodexMode from "./components/CodexMode";
 import { normalizeVoiceId } from "./utils/voice";
 import { wakeServerInBackground } from "./services/serverWake";
+import {
+  loadImageStudioModal,
+  loadThreeDStudioModal,
+  preloadCorePanelsWhenIdle,
+} from "./utils/panelPreload";
+
+const PanelSuspenseFallback = () => (
+  <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/35 backdrop-blur-sm pointer-events-none">
+    <div className="w-8 h-8 rounded-full border-2 border-blue-500/30 border-t-blue-500 animate-spin" />
+  </div>
+);
 
 const LiveCall = lazy(() => import("./components/LiveCall"));
-const SettingsModal = lazy(() => import("./components/SettingsModal"));
 const ApiKeyScreen = lazy(() => import("./components/ApiKeyScreen"));
 const DeveloperModeScreen = lazy(() => import("./components/DeveloperModeScreen"));
 const CommunityMessageBox = lazy(() => import("./components/CommunityMessageBox"));
 const UserMessageModal = lazy(() => import("./components/UserMessageModal"));
-const ProfileMenu = lazy(() => import("./components/ProfileMenu"));
 const UploadedFilesModal = lazy(() => import("./components/UploadedFilesModal").then((m) => ({ default: m.UploadedFilesModal })));
-const CodexMode = lazy(() => import("./components/CodexMode"));
 const AdiClonePopup = lazy(() => import("./components/AdiClonePopup"));
 const BugReportsScreen = lazy(() => import("./components/BugReportsScreen"));
 const PluginsScreen = lazy(() => import("./components/PluginsScreen"));
@@ -79,8 +92,8 @@ const PersonaStudioModal = lazy(() => import("./components/PersonaStudioModal").
 const GalleryModal = lazy(() => import("./components/GalleryModal").then((m) => ({ default: m.GalleryModal })));
 const QuizMasterModal = lazy(() => import("./components/QuizMasterModal").then((m) => ({ default: m.QuizMasterModal })));
 const AgentsAndToolsModal = lazy(() => import("./components/AgentsAndToolsModal").then((m) => ({ default: m.AgentsAndToolsModal })));
-const ThreeDStudioModal = lazy(() => import("./components/ThreeDStudioModal").then((m) => ({ default: m.ThreeDStudioModal })));
-const ImageStudioModal = lazy(() => import("./components/ImageStudioModal").then((m) => ({ default: m.ImageStudioModal })));
+const ThreeDStudioModal = lazy(() => loadThreeDStudioModal().then((m) => ({ default: m.ThreeDStudioModal })));
+const ImageStudioModal = lazy(() => loadImageStudioModal().then((m) => ({ default: m.ImageStudioModal })));
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -106,6 +119,7 @@ export default function App() {
   // This warms a cold backend (Render free/slow-boot services) without spending model quota or creating a chat message.
   useEffect(() => {
     wakeServerInBackground();
+    return preloadCorePanelsWhenIdle();
   }, []);
 
   useEffect(() => {
@@ -2081,7 +2095,7 @@ export default function App() {
         import("./services/storageManager").then(({ persistGeneratedImageToSupabase }) => {
           response.images?.forEach((img: string, idx: number) => {
             persistGeneratedImageToSupabase(img, aiMessageId, idx, uid).then((res) => {
-              if (res?.downloadURL && res.downloadURL !== img && res.downloadURL.startsWith("http")) {
+              if (res?.downloadURL && res.downloadURL !== img) {
                 setSessions((prev) =>
                   prev.map((s) =>
                     s.id === currentSessionId
@@ -2103,19 +2117,6 @@ export default function App() {
                 );
               }
             }).catch(() => {});
-          });
-        }).catch(() => {});
-
-        import("./services/indexedDBCache").then(({ cacheGeneratedImage, saveSessionToIndexedDB }) => {
-          response.images?.forEach((img: string, idx: number) => {
-            cacheGeneratedImage(`${aiMessageId}_${idx}`, img).catch(() => {});
-          });
-          setSessions((currentSessions) => {
-            const currentTarget = currentSessions.find((s) => s.id === currentSessionId);
-            if (currentTarget && !currentTarget.isTemporary) {
-              saveSessionToIndexedDB(currentTarget, user?.uid).catch(() => {});
-            }
-            return currentSessions;
           });
         }).catch(() => {});
       }
@@ -2904,8 +2905,6 @@ export default function App() {
 
     let storedUrl = imgResult.imageUrl;
     try {
-      const cacheKey = `studio_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      await cacheGeneratedImage(cacheKey, imgResult.imageUrl, studioPrompt);
       if (typeof imgResult.imageUrl === "string" && imgResult.imageUrl.startsWith("data:")) {
         const blob = dataUrlToBlob(imgResult.imageUrl);
         const uploadedMeta = await uploadMediaFile(blob, {
@@ -2916,6 +2915,9 @@ export default function App() {
         if (uploadedMeta?.downloadURL) {
           storedUrl = uploadedMeta.downloadURL;
         }
+      } else if (typeof imgResult.imageUrl === "string") {
+        const ref = await cacheGeneratedImage(`studio_${Date.now()}`, imgResult.imageUrl, studioPrompt);
+        if (ref) storedUrl = ref;
       }
     } catch (persistErr) {
       console.warn("[ImageStudio] Persistence fallback notice:", persistErr);
@@ -3098,9 +3100,7 @@ export default function App() {
           />
         </div>
 
-      <Suspense fallback={null}>
-        {isCodexMode && <CodexMode onClose={() => setIsCodexMode(false)} user={user} onOpenApiKey={() => setIsApiKeyScreenOpen(true)} />}
-      </Suspense>
+      {isCodexMode && <CodexMode onClose={() => setIsCodexMode(false)} user={user} onOpenApiKey={() => setIsApiKeyScreenOpen(true)} />}
 
       <main
         className={isCodexMode ? "hidden" : "flex-1 flex flex-col relative h-full main-gradient min-w-0 overflow-hidden"}
@@ -3856,13 +3856,9 @@ export default function App() {
                           }
                           className="flex flex-col items-center justify-center text-center max-w-2xl mx-auto select-none"
                         >
-                          {/* Adi AI Logo at top middle on screen */}
+                          {/* Adi AI Logo at top middle on screen with smooth entrance choreography */}
                           <div className="w-32 h-32 sm:w-40 sm:h-40 md:w-48 md:h-48 mb-6 sm:mb-8 flex items-center justify-center">
-                            <AdiLogo
-                              state="full"
-                              className="w-full h-full object-contain drop-shadow-md"
-                              title="Adi AI"
-                            />
+                            <HomeHeroLogo className="w-full h-full" title="Adi AI" ready={!showSplash} />
                           </div>
 
                           <h1 
@@ -4178,6 +4174,15 @@ export default function App() {
         )}
       </main>
 
+      <ErrorBoundary
+        inline
+        fallbackTitle="Panel couldn't load"
+        fallbackMessage="A temporary connection issue interrupted loading this panel. Tap Retry to reload it safely."
+        onReset={() => {
+          setIsSettingsOpen(false);
+          setIsProfileMenuOpen(false);
+        }}
+      >
       <Suspense fallback={null}>
         {isSettingsOpen && (
           <SettingsModal
@@ -4275,6 +4280,7 @@ export default function App() {
           />
         )}
       </Suspense>
+      </ErrorBoundary>
       
       {/* Context Menu for Adi Clone */}
       <AnimatePresence>
@@ -4306,7 +4312,7 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      <Suspense fallback={null}>
+      <Suspense fallback={isThreeDStudioOpen || isImageStudioOpen ? <PanelSuspenseFallback /> : null}>
         {/* Adi Clone Popup */}
         <AnimatePresence>
           {adiCloneSelectedText && (

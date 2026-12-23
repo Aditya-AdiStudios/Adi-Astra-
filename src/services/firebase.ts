@@ -541,10 +541,11 @@ export const saveSessionsLocally = (
         ...s,
         messages: s.messages.map((m) => ({
           ...m,
-          attachments: m.attachments?.filter(a => !a.startsWith("idb-") && (!a.startsWith("data:") || a.length < 4096)),
-          generatedImages: m.generatedImages?.filter(img => !img.startsWith("idb-") && (!img.startsWith("data:") || img.length < 4096)),
-          generatedVideos: m.generatedVideos?.filter(v => !v.startsWith("idb-") && (!v.startsWith("data:") || v.length < 4096)),
-          generatedAudios: m.generatedAudios?.filter(a => !a.startsWith("idb-") && (!a.startsWith("data:") || a.length < 4096)),
+          attachments: m.attachments?.filter(a => !a.startsWith("data:")),
+          generatedImages: m.generatedImages?.filter(img => !img.startsWith("data:")),
+          generatedVideos: m.generatedVideos?.filter(v => !v.startsWith("data:")),
+          generatedAudios: m.generatedAudios?.filter(a => !a.startsWith("data:")),
+          originalImageForEdit: m.originalImageForEdit && !m.originalImageForEdit.startsWith("data:") ? m.originalImageForEdit : undefined,
         }))
       }));
       const serialized = JSON.stringify(lightweight);

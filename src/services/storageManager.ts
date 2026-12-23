@@ -1,13 +1,23 @@
 import { compressAndOptimizeImage, formatFileSize } from "../utils/fileValidation";
-import { cacheMediaBlob, cacheGeneratedImage, getDB } from "./indexedDBCache";
-import { uploadMediaToSupabaseStorage, isSupabaseConfigured, deleteMediaFromSupabase } from "./supabase";
+import {
+  cacheMediaBlobDeduped,
+  getIndexedDbMediaUsage,
+  runFullCacheCleanup,
+  CacheCleanupResult,
+} from "./indexedDBCache";
+import { uploadMediaToSupabaseStorage, isSupabaseConfigured } from "./supabase";
+import { dataUrlToBlobFast, downscaleImageToBlob, DEFAULT_IMAGE_MAX_EDGE, DEFAULT_IMAGE_QUALITY, DEFAULT_TARGET_MAX_BYTES } from "./mediaHash";
 import { useState, useEffect, useCallback } from "react";
 import { apiFetch } from "../config/api";
 
 export interface StorageStats {
   cloudMediaBytes: number;
+  displayedUsedBytes: number;
   cloudMediaQuotaBytes: number;
-  cloudMediaPercent: number;
+  cloudMediaPercent: number; // 0..100 clamped for progress bar
+  rawPercent: number; // un-clamped real percentage (may exceed 100 if over quota)
+  isOverQuota: boolean;
+  usingLocalFallback: boolean;
   cloudMediaCount: number;
   databaseMessageCount: number;
   estimatedDbBytes: number;
@@ -17,17 +27,18 @@ export interface StorageStats {
   isSupabaseConnected: boolean;
 }
 
-// Default per-user quota allocation for Supabase free tier (15 MB per user out of 1000 MB bucket)
-export const DEFAULT_USER_QUOTA_BYTES = 15 * 1024 * 1024; // 15 MB
-export const GLOBAL_SUPABASE_BUCKET_LIMIT_BYTES = 1000 * 1024 * 1024; // 1 GB (1,000 MB)
+// Real Supabase free-tier storage bucket limit (1 GB = 1,000 MB).
+// Server's /api/supabase/bridge/storage-stats `globalBucketQuotaBytes` overrides this when returned.
+export const GLOBAL_SUPABASE_BUCKET_LIMIT_BYTES = 1000 * 1024 * 1024; // 1 GB
+export const DEFAULT_USER_QUOTA_BYTES = GLOBAL_SUPABASE_BUCKET_LIMIT_BYTES;
 
 // Track session-level saved bytes from client-side WebP compression
 let sessionSavedBytes = 0;
 
 /**
- * 1. CLIENT-SIDE IMAGE COMPRESSION (Engineering Tip #1)
- * Converts user uploads or generated base64 PNGs into high-efficiency WebP/compressed images
- * before sending to Supabase or IndexedDB, reducing payload sizes by 80-90%.
+ * 1. CLIENT-SIDE IMAGE COMPRESSION
+ * Converts user uploads or generated base64 PNGs into high-efficiency WebP/JPEG images
+ * (longest edge <= 1600px, quality 0.82, target <= 500 KB).
  */
 export async function optimizeImageForStorage(
   input: File | Blob | string,
@@ -36,6 +47,8 @@ export async function optimizeImageForStorage(
     maxHeight?: number;
     quality?: number;
     preferredFormat?: "image/webp" | "image/jpeg" | "image/png";
+    targetMaxBytes?: number;
+    includeDataUrl?: boolean;
   } = {}
 ): Promise<{
   blob: Blob;
@@ -52,18 +65,9 @@ export async function optimizeImageForStorage(
 
   if (typeof input === "string") {
     if (input.startsWith("data:")) {
-      const parts = input.split(",");
-      const mime = parts[0].match(/:(.*?);/)?.[1] || "image/png";
-      const bstr = atob(parts[1]);
-      let n = bstr.length;
-      const u8arr = new Uint8Array(n);
-      while (n--) {
-        u8arr[n] = bstr.charCodeAt(n);
-      }
-      blobInput = new Blob([u8arr], { type: mime });
+      blobInput = dataUrlToBlobFast(input);
       originalSize = blobInput.size;
     } else {
-      // URL or raw string
       blobInput = new Blob([input], { type: "image/png" });
       originalSize = blobInput.size;
     }
@@ -72,12 +76,37 @@ export async function optimizeImageForStorage(
     originalSize = input.size;
   }
 
-  // Optimize using WebP with fallback to high-quality JPEG
+  const maxEdge = Math.max(options.maxWidth || DEFAULT_IMAGE_MAX_EDGE, options.maxHeight || DEFAULT_IMAGE_MAX_EDGE);
+
+  if (options.includeDataUrl === false) {
+    const opt = await downscaleImageToBlob(blobInput, {
+      maxEdge,
+      quality: options.quality ?? DEFAULT_IMAGE_QUALITY,
+      targetMaxBytes: options.targetMaxBytes ?? DEFAULT_TARGET_MAX_BYTES,
+      preferredFormat: options.preferredFormat === "image/jpeg" ? "image/jpeg" : "image/webp",
+    });
+    const savingsBytes = Math.max(0, originalSize - opt.compressedSize);
+    const savingsPercent = originalSize > 0 ? Math.round((savingsBytes / originalSize) * 100) : 0;
+    sessionSavedBytes += savingsBytes;
+    return {
+      blob: opt.blob,
+      dataUrl: "",
+      width: opt.width,
+      height: opt.height,
+      originalSize,
+      compressedSize: opt.compressedSize,
+      savingsBytes,
+      savingsPercent,
+    };
+  }
+
   const opt = await compressAndOptimizeImage(blobInput, {
-    maxWidth: options.maxWidth || 1600,
-    maxHeight: options.maxHeight || 1600,
-    quality: options.quality || 0.82,
+    maxWidth: options.maxWidth || DEFAULT_IMAGE_MAX_EDGE,
+    maxHeight: options.maxHeight || DEFAULT_IMAGE_MAX_EDGE,
+    quality: options.quality ?? DEFAULT_IMAGE_QUALITY,
     preferredFormat: options.preferredFormat || "image/webp",
+    targetMaxBytes: options.targetMaxBytes ?? DEFAULT_TARGET_MAX_BYTES,
+    includeDataUrl: options.includeDataUrl ?? true,
   });
 
   const savingsBytes = Math.max(0, originalSize - opt.compressedSize);
@@ -97,10 +126,7 @@ export async function optimizeImageForStorage(
 }
 
 /**
- * 2. DATABASE VS STORAGE BUCKET ROUTING (Engineering Tip #2)
- * Determines whether an asset should be stored directly in PostgreSQL database columns
- * (using the 500 MB database free quota) or in the Supabase Storage Bucket.
- * Code, Markdown, JSON, and scripts use 0 MB of bucket quota!
+ * 2. DATABASE VS STORAGE BUCKET ROUTING
  */
 export function isDatabaseEligible(fileName: string, mimeType?: string): boolean {
   const ext = fileName && fileName.includes(".") ? fileName.split(".").pop()?.toLowerCase() || "" : "";
@@ -116,10 +142,16 @@ export function isDatabaseEligible(fileName: string, mimeType?: string): boolean
 }
 
 /**
- * 3. LOCAL CACHE ESTIMATION & AUTO-CLEANUP (Engineering Tip #3)
- * Uses high-performance native browser storage estimation without blocking main thread.
+ * 3. LOCAL CACHE ESTIMATION & FULL CLEANUP
+ * Measures IndexedDB media bytes directly when available, falling back to navigator.storage.estimate().
  */
 export async function getLocalCacheSize(): Promise<number> {
+  try {
+    const usage = await getIndexedDbMediaUsage();
+    if (usage.bytes > 0 || usage.sessionsStoreBytes > 0) {
+      return usage.bytes + usage.sessionsStoreBytes;
+    }
+  } catch {}
   if (typeof navigator !== "undefined" && navigator.storage && navigator.storage.estimate) {
     try {
       const est = await navigator.storage.estimate();
@@ -130,59 +162,35 @@ export async function getLocalCacheSize(): Promise<number> {
 }
 
 /**
- * Prunes temporary cached media older than maxAgeDays (default 14 days)
- * or clears orphaned base64 strings to reclaim browser memory.
+ * Full "Clean Cache": removes duplicates, unreferenced media, expired entries,
+ * legacy `images_cache` base64 copies, and redundant Cache Storage entries.
+ * Never deletes any item referenced by a saved session.
  */
-export async function cleanTemporaryMediaCache(maxAgeDays: number = 14): Promise<{ deletedCount: number; freedBytes: number }> {
+export async function cleanTemporaryMediaCache(maxAgeDays: number = 14): Promise<CacheCleanupResult> {
   try {
-    const db = await getDB();
-    const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
-    let deletedCount = 0;
-    let freedBytes = 0;
-
-    const pruneStore = (storeName: string, timeProp: string, sizeProp?: string): Promise<void> => {
-      return new Promise((resolve) => {
-        try {
-          if (!db.objectStoreNames.contains(storeName)) return resolve();
-          const tx = db.transaction(storeName, "readwrite");
-          const store = tx.objectStore(storeName);
-          const req = store.openCursor();
-          req.onsuccess = (e) => {
-            const cursor = (e.target as IDBRequest<IDBCursorWithValue>).result;
-            if (cursor) {
-              const val = cursor.value;
-              const timestamp = val[timeProp] || 0;
-              if (timestamp < cutoff) {
-                if (val.blob instanceof Blob) freedBytes += val.blob.size;
-                else if (val.dataUrl) freedBytes += val.dataUrl.length;
-                cursor.delete();
-                deletedCount++;
-              }
-              cursor.continue();
-            } else {
-              resolve();
-            }
-          };
-          req.onerror = () => resolve();
-        } catch {
-          resolve();
-        }
-      });
-    };
-
-    await pruneStore("images_cache", "createdAt");
-    await pruneStore("media_cache", "cachedAt");
-
-    return { deletedCount, freedBytes };
+    return await runFullCacheCleanup(maxAgeDays);
   } catch (err) {
     console.warn("[StorageManager] Cache cleanup error:", err);
-    return { deletedCount: 0, freedBytes: 0 };
+    return {
+      deletedCount: 0,
+      freedBytes: 0,
+      duplicatesRemoved: 0,
+      unreferencedRemoved: 0,
+      expiredRemoved: 0,
+      legacyImagesRemoved: 0,
+      cacheStorageEntriesRemoved: 0,
+      cacheStorageFreedBytes: 0,
+      beforeBytes: 0,
+      afterBytes: 0,
+    };
   }
 }
 
 /**
- * 4. SUPABASE INGESTION FOR GENERATED IMAGES
- * Compresses generated image, uploads to Supabase Storage bucket, and caches in IndexedDB.
+ * 4. SINGLE-COPY GENERATED IMAGE PERSISTENCE
+ * Downscales to WebP (<=1600px, quality 0.82, <=500 KB), stores ONCE as a content-hashed Blob
+ * in IndexedDB `media_cache` (no duplicate `images_cache` base64 write!), and uploads to
+ * Supabase Storage when configured. Returns either the remote http(s) URL or `idb-media:sha256:<hex>`.
  */
 export async function persistGeneratedImageToSupabase(
   dataUrlOrBlob: string | Blob,
@@ -190,34 +198,47 @@ export async function persistGeneratedImageToSupabase(
   imageIndex: number,
   userId: string,
   prompt?: string
-): Promise<{ downloadURL: string; storagePath?: string; savedBytes: number }> {
-  let downloadURL = typeof dataUrlOrBlob === "string" ? dataUrlOrBlob : "";
+): Promise<{ downloadURL: string; storagePath?: string; savedBytes: number; mediaId?: string }> {
+  let downloadURL = "";
   let storagePath = "";
   let savedBytes = 0;
+  let mediaId = "";
 
   try {
-    // 1. Optimize using client-side WebP compression (Tip #1)
+    // 1. Optimize to compact WebP/JPEG Blob (no redundant base64 copy created!)
     const opt = await optimizeImageForStorage(dataUrlOrBlob, {
       preferredFormat: "image/webp",
-      quality: 0.82,
-      maxWidth: 1600,
+      quality: DEFAULT_IMAGE_QUALITY,
+      maxWidth: DEFAULT_IMAGE_MAX_EDGE,
+      maxHeight: DEFAULT_IMAGE_MAX_EDGE,
+      targetMaxBytes: DEFAULT_TARGET_MAX_BYTES,
+      includeDataUrl: false,
     });
     savedBytes = opt.savingsBytes;
 
-    // 2. Cache in IndexedDB for instant offline access and 0 egress bandwidth cost (Tip #3)
-    const cacheKey = `${messageId}_${imageIndex}`;
-    await cacheGeneratedImage(cacheKey, opt.dataUrl, prompt);
-    await cacheMediaBlob(cacheKey, opt.blob, "image/webp", opt.dataUrl);
+    // 2. Store ONCE in `media_cache` keyed by SHA-256 content hash
+    const alias = `${messageId}_${imageIndex}`;
+    const stored = await cacheMediaBlobDeduped(opt.blob, {
+      mimeType: opt.blob.type || "image/webp",
+      alias,
+      prompt,
+      width: opt.width,
+      height: opt.height,
+    });
+    mediaId = stored.mediaId;
+    downloadURL = stored.ref; // Lightweight `idb-media:sha256:<hex>` reference
 
     // 3. Upload to Supabase Storage bucket if configured
     if (isSupabaseConfigured() && userId) {
-      const fileName = `generated_${messageId}_${imageIndex}.webp`;
+      const ext = opt.blob.type === "image/jpeg" ? "jpg" : "webp";
+      const fileName = `generated_${stored.mediaId.replace("sha256:", "").slice(0, 16)}.${ext}`;
       const supaResult = await uploadMediaToSupabaseStorage(
         opt.blob,
         fileName,
-        "image/webp",
+        opt.blob.type || "image/webp",
         userId,
         {
+          mediaId: stored.mediaId,
           messageId,
           imageIndex,
           prompt,
@@ -231,28 +252,36 @@ export async function persistGeneratedImageToSupabase(
       if (supaResult?.publicUrl) {
         downloadURL = supaResult.publicUrl;
         storagePath = supaResult.storagePath;
+        // Attach the remote http(s) URL to the single existing `media_cache` record
+        cacheMediaBlobDeduped(opt.blob, {
+          mimeType: opt.blob.type || "image/webp",
+          downloadURL: supaResult.publicUrl,
+          alias,
+          skipEviction: true,
+        }).catch(() => {});
       }
-    } else {
-      downloadURL = opt.dataUrl;
     }
   } catch (err) {
     console.warn("[StorageManager] Generated image persistence notice:", err);
   }
 
-  return { downloadURL, storagePath, savedBytes };
+  return { downloadURL, storagePath, savedBytes, mediaId };
 }
 
 /**
- * Unified storage statistics aggregator for UI meters (Tip #4)
+ * Unified storage statistics aggregator for UI meters.
+ * Always computes percentage from the exact same `displayedUsedBytes` and `quotaBytes`
+ * values shown to the user (fixes the "151 MB / 15 MB · 0% used" mismatch bug).
  */
 export async function fetchStorageStats(userId?: string): Promise<StorageStats> {
   let cloudMediaBytes = 0;
   let cloudMediaCount = 0;
   let databaseMessageCount = 0;
   let estimatedDbBytes = 0;
+  let quotaBytes = GLOBAL_SUPABASE_BUCKET_LIMIT_BYTES;
   const isSupabase = isSupabaseConfigured();
 
-  // 1. Attempt to fetch verified stats from server bridge
+  // 1. Fetch verified stats & real bucket limit from server bridge
   if (userId) {
     try {
       const token = localStorage.getItem("adi_firebase_token") || "";
@@ -265,19 +294,22 @@ export async function fetchStorageStats(userId?: string): Promise<StorageStats> 
       if (res.ok) {
         const data = await res.json();
         if (data.success) {
-          cloudMediaBytes = data.cloudMediaBytes || 0;
-          cloudMediaCount = data.cloudMediaCount || 0;
-          databaseMessageCount = data.databaseMessageCount || 0;
-          estimatedDbBytes = data.estimatedDbBytes || 0;
+          cloudMediaBytes = Math.max(0, Number(data.cloudMediaBytes) || 0);
+          cloudMediaCount = Math.max(0, Number(data.cloudMediaCount) || 0);
+          databaseMessageCount = Math.max(0, Number(data.databaseMessageCount) || 0);
+          estimatedDbBytes = Math.max(0, Number(data.estimatedDbBytes) || 0);
+          const serverQuota = Number(data.globalBucketQuotaBytes);
+          if (Number.isFinite(serverQuota) && serverQuota > 0) {
+            quotaBytes = serverQuota;
+          }
         }
       }
     } catch {}
   }
 
-  // 2. Measure local IndexedDB cache
+  // 2. Measure actual local IndexedDB cache usage
   const localCacheBytes = await getLocalCacheSize();
 
-  // Lightweight local estimation without heavy synchronous JSON parsing
   if (databaseMessageCount === 0) {
     try {
       const raw = localStorage.getItem("adi_chat_sessions_v1");
@@ -288,14 +320,24 @@ export async function fetchStorageStats(userId?: string): Promise<StorageStats> 
     } catch {}
   }
 
-  const quota = DEFAULT_USER_QUOTA_BYTES;
-  const percent = Math.min(100, Math.round((cloudMediaBytes / quota) * 100));
-  const status: "healthy" | "warning" | "critical" = percent >= 90 ? "critical" : percent >= 70 ? "warning" : "healthy";
+  const usingLocalFallback = cloudMediaBytes <= 0 && localCacheBytes > 0;
+  const displayedUsedBytes = cloudMediaBytes > 0 ? cloudMediaBytes : localCacheBytes;
+  const rawPercent = quotaBytes > 0 ? (displayedUsedBytes / quotaBytes) * 100 : 0;
+  const clampedPercent = Math.min(100, Math.max(0, rawPercent));
+  const roundedPercent = clampedPercent > 0 && clampedPercent < 1 ? Number(clampedPercent.toFixed(1)) : Math.round(clampedPercent);
+  const roundedRawPercent = rawPercent > 0 && rawPercent < 1 ? Number(rawPercent.toFixed(1)) : Math.round(rawPercent);
+  const isOverQuota = rawPercent > 100;
+  const status: "healthy" | "warning" | "critical" =
+    isOverQuota || rawPercent >= 90 ? "critical" : rawPercent >= 70 ? "warning" : "healthy";
 
   return {
     cloudMediaBytes,
-    cloudMediaQuotaBytes: quota,
-    cloudMediaPercent: percent,
+    displayedUsedBytes,
+    cloudMediaQuotaBytes: quotaBytes,
+    cloudMediaPercent: roundedPercent,
+    rawPercent: roundedRawPercent,
+    isOverQuota,
+    usingLocalFallback,
     cloudMediaCount,
     databaseMessageCount,
     estimatedDbBytes,
@@ -312,8 +354,12 @@ export async function fetchStorageStats(userId?: string): Promise<StorageStats> 
 export function useStorageStats(userId?: string, enabled: boolean = true) {
   const [stats, setStats] = useState<StorageStats>({
     cloudMediaBytes: 0,
-    cloudMediaQuotaBytes: DEFAULT_USER_QUOTA_BYTES,
+    displayedUsedBytes: 0,
+    cloudMediaQuotaBytes: GLOBAL_SUPABASE_BUCKET_LIMIT_BYTES,
     cloudMediaPercent: 0,
+    rawPercent: 0,
+    isOverQuota: false,
+    usingLocalFallback: false,
     cloudMediaCount: 0,
     databaseMessageCount: 0,
     estimatedDbBytes: 0,

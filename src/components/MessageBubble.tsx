@@ -17,6 +17,79 @@ import { auth, db } from "../services/firebase";
 import { collection, addDoc, getDocs, query, orderBy, limit } from "firebase/firestore";
 import { APP_FULL_VERSION } from "../utils/versionCheck";
 import { RELEASE_METADATA } from "../shared/releaseInfo";
+import { useResolvedMediaUrl } from "../hooks/useResolvedMediaUrl";
+
+const ResolvedAttachmentItem: React.FC<{
+  att: string;
+  isImage: boolean;
+  isVideo: boolean;
+  isAudio: boolean;
+  fileName: string;
+  onImageClick: (rawUrl: string) => void;
+}> = ({ att, isImage, isVideo, isAudio, fileName, onImageClick }) => {
+  const resolved = useResolvedMediaUrl(att, { thumbnail: isImage });
+  const src = resolved || (att.startsWith("idb-") ? "" : att);
+
+  if (isVideo) {
+    return (
+      <div className="flex flex-col gap-1 w-48 rounded-xl border border-premium-border bg-black/40 overflow-hidden shadow">
+        {src ? (
+          <video src={src} controls className="w-full h-28 object-cover bg-black" />
+        ) : (
+          <div className="w-full h-28 bg-black/60 animate-pulse" />
+        )}
+        <span className="text-[10px] text-premium-text-dim px-2 pb-1 truncate">{fileName}</span>
+      </div>
+    );
+  }
+
+  if (isAudio) {
+    return (
+      <div className="flex flex-col gap-1 w-56 p-2 rounded-xl border border-premium-border bg-premium-surface shadow">
+        <div className="flex items-center gap-2">
+          <Music className="w-4 h-4 text-premium-blue shrink-0" />
+          <span className="text-xs text-premium-text font-medium truncate">{fileName}</span>
+        </div>
+        {src && <audio src={src} controls className="w-full h-8 mt-1" />}
+      </div>
+    );
+  }
+
+  if (isImage) {
+    return (
+      <div
+        className="w-24 h-24 rounded-lg border-2 border-premium-blue overflow-hidden relative cursor-pointer group/att bg-black/30"
+        onClick={() => onImageClick(att)}
+      >
+        {src ? (
+          <img
+            src={src}
+            alt="Attachment"
+            className="w-full h-full object-cover transition-transform group-hover/att:scale-105"
+            loading="lazy"
+          />
+        ) : (
+          <div className="w-full h-full bg-white/5 animate-pulse" />
+        )}
+        <div className="absolute bottom-0 w-full bg-premium-blue text-[8px] text-white text-center font-bold py-0.5 uppercase">
+          IMAGE
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <a
+      href={src || "#"}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="flex items-center gap-2 p-2 rounded-xl border border-premium-border bg-premium-surface text-premium-text hover:bg-premium-border/30 transition-colors shadow-sm"
+    >
+      <FileText className="w-5 h-5 text-premium-blue shrink-0" />
+      <span className="text-xs font-medium truncate max-w-[140px]">{fileName}</span>
+    </a>
+  );
+};
 
 import {
   Copy,
@@ -65,7 +138,7 @@ import { ArtifactCard } from "./ArtifactCard";
 import { CanvasAppCard } from "./CanvasAppCard";
 import { CanvasFullScreenModal } from "./CanvasFullScreenModal";
 import { fileEventEmitter, createTextFile } from "../services/fileEngine";
-import { AstraInfinitySwirl, type AstraInfinitySwirlState } from "./AstraInfinitySwirl";
+import { AstraMorphingIntelligence, type AstraMorphingIntelligenceState } from "./AstraMorphingIntelligence";
 import { ToolExecutionTimeline } from "./ToolExecutionTimeline";
 
 interface MessageBubbleProps {
@@ -461,6 +534,8 @@ const GeneratedImageCard = React.memo(({ src, onClick, renderActions, onRegenera
 });
 
 export const ImageZoomModal = ({ src, onClose, handleDownload, handleShare, showWatermark = true }: any) => {
+  const resolvedZoomSrc = useResolvedMediaUrl(src, { thumbnail: false });
+  const displaySrc = resolvedZoomSrc || (typeof src === "string" && !src.startsWith("idb-") ? src : "");
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
@@ -655,7 +730,7 @@ export const ImageZoomModal = ({ src, onClose, handleDownload, handleShare, show
       >
         <img
           ref={imgRef}
-          src={src}
+          src={displaySrc}
           alt="Fullscreen generated image"
           className="max-w-full max-h-[85vh] object-contain rounded-xl cursor-grab active:cursor-grabbing block"
           onMouseDown={handleMouseDown}
@@ -1513,7 +1588,7 @@ const MessageBubble = ({
         (ev) => ev.type === "MODEL_CALL" || ev.source === "tool"
       )
     );
-  const swirlState: AstraInfinitySwirlState = message.isError
+  const swirlState: AstraMorphingIntelligenceState = message.isError
     ? "error"
     : isIdle
     ? "completed"
@@ -1771,7 +1846,11 @@ const MessageBubble = ({
       let sourceForCanvas = url;
       let tempObjectUrl: string | null = null;
 
-      if (!url.startsWith("data:") && !url.startsWith("blob:")) {
+      if (url.startsWith("idb-media:") || url.startsWith("idb-img:")) {
+        const { resolveMediaUrl } = await import("../services/mediaStorage");
+        const resolved = await resolveMediaUrl(url, { thumbnail: false });
+        if (resolved) sourceForCanvas = resolved;
+      } else if (!url.startsWith("data:") && !url.startsWith("blob:")) {
         const fetchUrl = url.startsWith("http") && !url.includes("/api/image/proxy")
           ? resolveApiUrl(`/api/image/proxy?url=${encodeURIComponent(url)}`)
           : url;
@@ -2787,8 +2866,8 @@ const MessageBubble = ({
           </div>
         ) : (
           <div className="flex items-center gap-3 w-full mb-1">
-            <div className="w-10 h-10 md:w-11 md:h-11 flex-shrink-0 flex items-center justify-center relative select-none">
-              <AstraInfinitySwirl
+            <div className="w-9 h-9 md:w-10 md:h-10 flex-shrink-0 flex items-center justify-center relative select-none">
+              <AstraMorphingIntelligence
                 state={swirlState}
                 isDarkMode={Boolean(isDarkMode)}
                 className="w-full h-full"
@@ -2935,67 +3014,24 @@ const MessageBubble = ({
                 {message.attachments.filter(att => !att.includes("PHN2ZyB4bX")).map((att, idx) => {
                   const matchedMeta = message.mediaItems?.find(m => m.downloadURL === att || (m.mediaId && att.includes(m.mediaId)));
                   const mime = (matchedMeta?.mimeType || "").toLowerCase();
-                  const isImage = mime.startsWith("image/") || att.startsWith("data:image/") || /\.(png|jpg|jpeg|webp|gif|svg)($|\?)/i.test(att);
-                  const isVideo = mime.startsWith("video/") || att.startsWith("data:video/") || /\.(mp4|webm|mov|m4v)($|\?)/i.test(att);
-                  const isAudio = mime.startsWith("audio/") || att.startsWith("data:audio/") || /\.(mp3|wav|ogg|m4a)($|\?)/i.test(att);
+                  const isImage = matchedMeta?.type === "image" || mime.startsWith("image/") || att.startsWith("idb-img:") || att.startsWith("data:image/") || /\.(png|jpg|jpeg|webp|gif|svg)($|\?)/i.test(att);
+                  const isVideo = matchedMeta?.type === "video" || mime.startsWith("video/") || att.startsWith("data:video/") || /\.(mp4|webm|mov|m4v)($|\?)/i.test(att);
+                  const isAudio = matchedMeta?.type === "audio" || mime.startsWith("audio/") || att.startsWith("data:audio/") || /\.(mp3|wav|ogg|m4a)($|\?)/i.test(att);
                   const fileName = matchedMeta?.fileName || (att.split("/").pop()?.split("?")[0] || "Attachment");
 
-                  if (isVideo) {
-                    return (
-                      <div key={`att-${message.id}-${idx}`} className="flex flex-col gap-1 w-48 rounded-xl border border-premium-border bg-black/40 overflow-hidden shadow">
-                        <video src={att} controls className="w-full h-28 object-cover bg-black" />
-                        <span className="text-[10px] text-premium-text-dim px-2 pb-1 truncate">{fileName}</span>
-                      </div>
-                    );
-                  }
-
-                  if (isAudio) {
-                    return (
-                      <div key={`att-${message.id}-${idx}`} className="flex flex-col gap-1 w-56 p-2 rounded-xl border border-premium-border bg-premium-surface shadow">
-                        <div className="flex items-center gap-2">
-                          <Music className="w-4 h-4 text-premium-blue shrink-0" />
-                          <span className="text-xs text-premium-text font-medium truncate">{fileName}</span>
-                        </div>
-                        <audio src={att} controls className="w-full h-8 mt-1" />
-                      </div>
-                    );
-                  }
-
-                  if (isImage) {
-                    return (
-                      <div
-                        key={`att-${message.id}-${idx}`}
-                        className="w-24 h-24 rounded-lg border-2 border-premium-blue overflow-hidden relative cursor-pointer group/att"
-                        onClick={() => {
-                          setFullscreenIsGenerated(false);
-                          setFullscreenImage(att);
-                        }}
-                      >
-                        <img
-                          src={att}
-                          alt="Attachment"
-                          className="w-full h-full object-cover transition-transform group-hover/att:scale-105"
-                          loading="lazy"
-                        />
-                        <div className="absolute bottom-0 w-full bg-premium-blue text-[8px] text-white text-center font-bold py-0.5 uppercase">
-                          IMAGE
-                        </div>
-                      </div>
-                    );
-                  }
-
                   return (
-                    <a
+                    <ResolvedAttachmentItem
                       key={`att-${message.id}-${idx}`}
-                      href={att}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-2 p-2 rounded-xl border border-premium-border bg-premium-surface text-premium-text hover:bg-premium-border/30 transition-colors shadow-sm"
-                    >
-                      <FileText className="w-5 h-5 text-premium-blue shrink-0" />
-                      <span className="text-xs font-medium truncate max-w-[140px]">{fileName}</span>
-                      <Download className="w-3.5 h-3.5 text-premium-text-dim shrink-0" />
-                    </a>
+                      att={att}
+                      isImage={isImage}
+                      isVideo={isVideo}
+                      isAudio={isAudio}
+                      fileName={fileName}
+                      onImageClick={(rawUrl) => {
+                        setFullscreenIsGenerated(false);
+                        setFullscreenImage(rawUrl);
+                      }}
+                    />
                   );
                 })}
               </div>

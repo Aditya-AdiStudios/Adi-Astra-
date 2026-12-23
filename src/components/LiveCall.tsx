@@ -35,6 +35,9 @@ import {
   playCallEndSound,
   playCallStateBeep,
 } from "../utils/callSounds";
+import { AstraLiveOrb } from "./live/AstraLiveOrb";
+import { AstraLiveStatusIndicator } from "./live/AstraLiveStatusIndicator";
+import { createLiveAudioFrame, resolveOrbState } from "./live/orbTypes";
 
 // Base64 PCM helpers for Live Audio Streaming
 function pcmToBase64(pcmData: Float32Array): string {
@@ -260,6 +263,10 @@ function LiveCallComponent({
   const hasOutputTranscriptThisTurnRef = useRef<boolean>(false);
   const transcriptTurnsRef = useRef<{ role: "user" | "ai"; text: string }[]>([]);
   const memorySavedOnCloseRef = useRef<boolean>(false);
+  const showLiveConversationsRef = useRef<boolean>(showLiveConversations);
+  showLiveConversationsRef.current = showLiveConversations;
+  // Buffers spoken user/AI turns locally until the user clicks the center circular orb button
+  const bufferedMessagesRef = useRef<Map<string, { msg: Message; finalize: boolean }>>(new Map());
 
   const setIsMicOn = (val: boolean) => {
     setIsMicOnState(val);
@@ -304,13 +311,8 @@ function LiveCallComponent({
   const videoIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const mediaSessionIdRef = useRef<number>(0);
 
-  // Direct DOM refs for 60fps zero-GC audio-reactive swirl & waveform
-  const swirlOuterRef = useRef<HTMLDivElement | null>(null);
-  const swirlInnerRef = useRef<HTMLDivElement | null>(null);
-  const swirlAuraRef = useRef<HTMLDivElement | null>(null);
-  const swirlPulseRingRef = useRef<HTMLDivElement | null>(null);
-  const logoScaleRef = useRef<HTMLDivElement | null>(null);
-  const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Shared zero-GC audio telemetry frame read by AstraLiveOrb & AstraLiveStatusIndicator
+  const liveAudioFrameRef = useRef(createLiveAudioFrame());
 
   useEffect(() => {
     memoriesEnabledRef.current = memoriesEnabled;
@@ -325,17 +327,40 @@ function LiveCallComponent({
     }
   }, [userId]);
 
+  const recordLiveMessage = useCallback((msg: Message, finalize: boolean = false) => {
+    if (showLiveConversationsRef.current) {
+      onUpsertMessageRef.current(msg, { finalize });
+      bufferedMessagesRef.current.delete(msg.id);
+    } else {
+      bufferedMessagesRef.current.set(msg.id, { msg, finalize });
+    }
+  }, []);
+
+  const toggleLiveConversations = useCallback(() => {
+    const next = !showLiveConversationsRef.current;
+    showLiveConversationsRef.current = next;
+    setShowLiveConversations(next);
+    if (next && bufferedMessagesRef.current.size > 0) {
+      // Flush all locally buffered turns into the active chat in chronological order
+      const pending = Array.from(bufferedMessagesRef.current.values());
+      bufferedMessagesRef.current.clear();
+      pending.forEach((entry) => {
+        onUpsertMessageRef.current(entry.msg, { finalize: entry.finalize });
+      });
+    }
+  }, []);
+
   const flushOpenUserTurn = useCallback((finalize: boolean = true) => {
     const text = currentUserTurnRef.current.trim();
     if (currentUserMsgIdRef.current && text) {
-      onUpsertMessageRef.current(
+      recordLiveMessage(
         {
           id: currentUserMsgIdRef.current,
           role: "user",
           content: text,
           timestamp: currentUserTimestampRef.current || new Date(),
         },
-        { finalize }
+        finalize
       );
       if (finalize) {
         transcriptTurnsRef.current.push({ role: "user", text });
@@ -346,13 +371,13 @@ function LiveCallComponent({
       currentUserTurnRef.current = "";
       currentUserTimestampRef.current = null;
     }
-  }, []);
+  }, [recordLiveMessage]);
 
   const flushOpenAiTurn = useCallback((finalize: boolean = true) => {
     const text = currentAiTurnRef.current.trim();
     if (currentAiMsgIdRef.current && text) {
       const isDeepLive = thinkingLevelRef.current === "extended";
-      onUpsertMessageRef.current(
+      recordLiveMessage(
         {
           id: currentAiMsgIdRef.current,
           role: "assistant",
@@ -364,7 +389,7 @@ function LiveCallComponent({
           responseModelPublicId: isDeepLive ? "adi-astra-live-deep" : "adi-astra-live",
           adiEngineUsed: adiEngineRef.current === "gemini" ? "gemini" : "adi_ai",
         },
-        { finalize }
+        finalize
       );
       if (finalize) {
         transcriptTurnsRef.current.push({ role: "ai", text });
@@ -376,7 +401,7 @@ function LiveCallComponent({
       currentAiTimestampRef.current = null;
       hasOutputTranscriptThisTurnRef.current = false;
     }
-  }, []);
+  }, [recordLiveMessage]);
 
   const loadLiveContextPayload = useCallback(async () => {
     const uid = getEffectiveUserId();
@@ -787,16 +812,19 @@ function LiveCallComponent({
           );
           const trimmed = currentUserTurnRef.current.trim();
           if (trimmed) {
-            onUpsertMessageRef.current({
-              id: currentUserMsgIdRef.current,
-              role: "user",
-              content: trimmed,
-              timestamp: currentUserTimestampRef.current || new Date(),
-            });
+            recordLiveMessage(
+              {
+                id: currentUserMsgIdRef.current,
+                role: "user",
+                content: trimmed,
+                timestamp: currentUserTimestampRef.current || new Date(),
+              },
+              false
+            );
           }
         }
 
-        // AI spoken live transcription / text -> stream progressively into active ChatSession
+        // AI spoken live transcription / text -> buffer until center orb button is active
         const isOutTranscript = Boolean(msg.outputTranscript);
         if (isOutTranscript) {
           hasOutputTranscriptThisTurnRef.current = true;
@@ -818,17 +846,20 @@ function LiveCallComponent({
           const trimmedAi = currentAiTurnRef.current.trim();
           if (trimmedAi) {
             const isDeepLive = thinkingLevelRef.current === "extended";
-            onUpsertMessageRef.current({
-              id: currentAiMsgIdRef.current,
-              role: "assistant",
-              content: trimmedAi,
-              timestamp: currentAiTimestampRef.current || new Date(),
-              isGenerating: true,
-              actualModelUsed: verifiedModelRef.current,
-              responseMode: isDeepLive ? "Astra Deep" : "Astra Live",
-              responseModelPublicId: isDeepLive ? "adi-astra-live-deep" : "adi-astra-live",
-              adiEngineUsed: adiEngineRef.current === "gemini" ? "gemini" : "adi_ai",
-            });
+            recordLiveMessage(
+              {
+                id: currentAiMsgIdRef.current,
+                role: "assistant",
+                content: trimmedAi,
+                timestamp: currentAiTimestampRef.current || new Date(),
+                isGenerating: true,
+                actualModelUsed: verifiedModelRef.current,
+                responseMode: isDeepLive ? "Astra Deep" : "Astra Live",
+                responseModelPublicId: isDeepLive ? "adi-astra-live-deep" : "adi-astra-live",
+                adiEngineUsed: adiEngineRef.current === "gemini" ? "gemini" : "adi_ai",
+              },
+              false
+            );
           }
         }
 
@@ -1364,184 +1395,18 @@ function LiveCallComponent({
     return "Listening...";
   };
 
-  // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  // REAL-AUDIO-REACTIVE GPU SWIRL & WAVEFORM ENGINE
-  // Drives logo swirls & waveform directly from Web Audio AnalyserNodes
-  // without React re-renders or random values.
-  // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  useEffect(() => {
-    let animId = 0;
-    let lastTime = performance.now();
-    let outerAngle = 0;
-    let innerAngle = 0;
-    let wavePhase = 0;
-    let smoothedEnergy = 0;
-    let smoothedMasterAmp = 3.0;
-    const numLines = 12;
-    const smoothedAmps = new Float32Array(numLines).fill(2.5);
-    const micData = new Uint8Array(64);
-    const aiData = new Uint8Array(64);
-
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-
-    const ribbonColors = [
-      "rgba(30, 58, 138, 0.48)",
-      "rgba(37, 99, 235, 0.56)",
-      "rgba(59, 130, 246, 0.64)",
-      "rgba(99, 102, 241, 0.70)",
-      "rgba(147, 51, 234, 0.76)",
-      "rgba(217, 70, 239, 0.84)",
-      "rgba(236, 72, 153, 0.86)",
-      "rgba(244, 63, 94, 0.78)",
-      "rgba(254, 240, 138, 0.72)",
-      "rgba(236, 72, 153, 0.64)",
-      "rgba(147, 51, 234, 0.56)",
-      "rgba(37, 99, 235, 0.48)",
-    ];
-
-    const render = (now: number) => {
-      animId = requestAnimationFrame(render);
-      const dt = Math.min((now - lastTime) / 1000, 0.08);
-      lastTime = now;
-
-      const curStatus = statusRef.current;
-      const curHold = isHoldRef.current;
-      const curMic = isMicOnRef.current;
-
-      // Sample real Web Audio frequency energy [0..1]
-      let rawAiEnergy = 0;
-      let rawMicEnergy = 0;
-      if (aiAnalyserRef.current && !curHold) {
-        aiAnalyserRef.current.getByteFrequencyData(aiData);
-        let sum = 0;
-        for (let j = 0; j < 48; j++) sum += aiData[j];
-        rawAiEnergy = Math.min(1, (sum / (48 * 140)));
-      }
-      if (analyserRef.current && curMic && !curHold) {
-        analyserRef.current.getByteFrequencyData(micData);
-        let sum = 0;
-        for (let j = 0; j < 48; j++) sum += micData[j];
-        rawMicEnergy = Math.min(1, (sum / (48 * 135)));
-      }
-
-      const targetEnergy = curHold
-        ? 0
-        : Math.max(rawAiEnergy * 1.15, curMic ? rawMicEnergy : 0);
-
-      smoothedEnergy = smoothedEnergy * 0.84 + Math.min(1, targetEnergy) * 0.16;
-
-      // Speed & scale depend deterministically on real audio + session state
-      let spinRateDegPerSec = 16;
-      if (curHold) spinRateDegPerSec = 0;
-      else if (curStatus === "thinking") spinRateDegPerSec = 78;
-      else if (curStatus === "speaking") spinRateDegPerSec = 36 + smoothedEnergy * 64;
-      else if (curStatus === "user_speaking") spinRateDegPerSec = 28 + smoothedEnergy * 48;
-      else if (curMic) spinRateDegPerSec = 16 + smoothedEnergy * 24;
-      else spinRateDegPerSec = 8;
-
-      if (!prefersReducedMotion) {
-        outerAngle = (outerAngle + spinRateDegPerSec * dt) % 360;
-        innerAngle = (innerAngle - spinRateDegPerSec * 1.35 * dt + 360) % 360;
-        wavePhase += dt * (curHold ? 0 : 2.1 + smoothedEnergy * 1.8);
-      }
-
-      const outerScale = 1 + smoothedEnergy * 0.14;
-      const logoScale = curHold
-        ? 0.96
-        : 1 + smoothedEnergy * 0.1 + (curStatus === "thinking" && !prefersReducedMotion ? Math.sin(wavePhase * 2) * 0.025 : 0);
-      const auraScale = 0.95 + smoothedEnergy * 0.34;
-      const auraOpacity = curHold ? 0.18 : 0.42 + smoothedEnergy * 0.52;
-
-      if (swirlOuterRef.current) {
-        swirlOuterRef.current.style.transform = `rotate(${outerAngle.toFixed(2)}deg) scale(${outerScale.toFixed(3)}) translateZ(0)`;
-        swirlOuterRef.current.style.opacity = curHold ? "0.3" : (0.68 + smoothedEnergy * 0.32).toFixed(3);
-      }
-      if (swirlInnerRef.current) {
-        swirlInnerRef.current.style.transform = `rotate(${innerAngle.toFixed(2)}deg) scale(${(1 + smoothedEnergy * 0.09).toFixed(3)}) translateZ(0)`;
-        swirlInnerRef.current.style.opacity = curHold ? "0.25" : (0.55 + smoothedEnergy * 0.4).toFixed(3);
-      }
-      if (swirlAuraRef.current) {
-        swirlAuraRef.current.style.transform = `scale(${auraScale.toFixed(3)}) translateZ(0)`;
-        swirlAuraRef.current.style.opacity = auraOpacity.toFixed(3);
-      }
-      if (swirlPulseRingRef.current) {
-        const ringScale = 1 + smoothedEnergy * 0.28;
-        swirlPulseRingRef.current.style.transform = `scale(${ringScale.toFixed(3)}) translateZ(0)`;
-        swirlPulseRingRef.current.style.opacity = curHold ? "0.1" : (0.22 + smoothedEnergy * 0.62).toFixed(3);
-      }
-      if (logoScaleRef.current) {
-        logoScaleRef.current.style.transform = `scale(${logoScale.toFixed(3)}) translateZ(0)`;
-      }
-
-      // Draw crisp audio-reactive ribbon waveform if mounted
-      const canvas = waveCanvasRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext("2d", { alpha: true });
-        if (ctx) {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          const rect = canvas.getBoundingClientRect();
-          const targetW = Math.round((rect.width || 320) * dpr);
-          const targetH = Math.round((rect.height || 52) * dpr);
-          if (targetW > 0 && targetH > 0 && (canvas.width !== targetW || canvas.height !== targetH)) {
-            canvas.width = targetW;
-            canvas.height = targetH;
-          }
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          const w = canvas.width / dpr;
-          const h = canvas.height / dpr;
-          ctx.clearRect(0, 0, w, h);
-
-          const midY = h / 2;
-          let targetAmp = 2.6;
-          if (curHold || !curMic) targetAmp = 0.8;
-          else if (curStatus === "speaking" || curStatus === "user_speaking") {
-            targetAmp = 4.5 + smoothedEnergy * 21;
-          } else if (curStatus === "thinking") {
-            targetAmp = 4.2 + Math.sin(wavePhase * 2.2) * 2.2;
-          } else {
-            targetAmp = 2.6 + smoothedEnergy * 16;
-          }
-          smoothedMasterAmp = smoothedMasterAmp * 0.86 + targetAmp * 0.14;
-
-          const startX = w * 0.06;
-          const endX = w * 0.94;
-          const spanW = Math.max(1, endX - startX);
-
-          for (let i = 0; i < numLines; i++) {
-            const normIndex = (i - numLines / 2) / (numLines / 2);
-            const lineOffset = normIndex * 7;
-            const freq = 0.013 + Math.abs(normIndex) * 0.003;
-            const linePhase = wavePhase * (i % 2 === 0 ? 1 : -0.85) + i * 0.35;
-            smoothedAmps[i] = smoothedAmps[i] * 0.86 + smoothedMasterAmp * 0.14;
-            const currentAmp = smoothedAmps[i] * (1 - Math.abs(normIndex) * 0.32);
-
-            ctx.beginPath();
-            ctx.lineWidth = i === 5 || i === 6 ? 1.9 : 1.15;
-            ctx.strokeStyle = ribbonColors[i] || "rgba(236, 72, 153, 0.65)";
-
-            for (let x = startX; x <= endX; x += 4) {
-              const progress = (x - startX) / spanW;
-              const envelope = Math.sin(progress * Math.PI);
-              const y =
-                midY +
-                lineOffset * envelope +
-                envelope *
-                  (Math.sin((x - startX) * freq + linePhase) * currentAmp +
-                    Math.sin((x - startX) * (freq * 1.65) - linePhase * 0.7) * (currentAmp * 0.35));
-              if (x === startX) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
-            }
-            ctx.stroke();
-          }
-        }
-      }
-    };
-
-    animId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(animId);
-  }, []);
+  // Map live call state cleanly to Astra Live Intelligence Orb 2.0 visual state
+  const orbState = useMemo(
+    () =>
+      resolveOrbState({
+        status,
+        isCallOnHold,
+        isMicOn,
+        isThinking,
+        isSpeaking,
+      }),
+    [status, isCallOnHold, isMicOn, isThinking, isSpeaking]
+  );
 
   const filteredLanguages = useMemo(() => {
     const list = [AUTO_LANGUAGE, ...ALL_LANGUAGES];
@@ -1753,79 +1618,24 @@ function LiveCallComponent({
             className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 py-2 text-center min-h-0 overflow-y-auto overflow-x-hidden"
           >
             {!isVideoEnabled && (
-              <>
-                {/* Prominent Centered Logo + Multi-Layer Audio-Reactive Swirls */}
-                <div className="relative flex items-center justify-center w-48 h-48 sm:w-64 sm:h-64 shrink-0">
-                  {/* Ambient Gradient Aura */}
-                  <div
-                    ref={swirlAuraRef}
-                    className="absolute -inset-8 rounded-full pointer-events-none blur-3xl"
-                    style={{
-                      background:
-                        "radial-gradient(circle, rgba(30, 58, 138, 0.34) 0%, rgba(59, 130, 246, 0.30) 28%, rgba(147, 51, 234, 0.28) 50%, rgba(236, 72, 153, 0.30) 70%, rgba(254, 240, 138, 0.24) 84%, transparent 95%)",
-                      willChange: "transform, opacity",
-                    }}
-                  />
-
-                  {/* Outer Swirl Gradient Crescent */}
-                  <div
-                    ref={swirlOuterRef}
-                    className="absolute inset-2 rounded-full pointer-events-none"
-                    style={{
-                      background:
-                        "conic-gradient(from 0deg, #1e3a8a 0deg, #2563eb 65deg, #9333ea 145deg, #ec4899 215deg, #fef08a 265deg, transparent 310deg)",
-                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 3px))",
-                      mask: "radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 3px))",
-                      willChange: "transform, opacity",
-                    }}
-                  />
-
-                  {/* Inner Counter-Rotating Swirl Ribbon */}
-                  <div
-                    ref={swirlInnerRef}
-                    className="absolute inset-6 rounded-full pointer-events-none"
-                    style={{
-                      background:
-                        "conic-gradient(from 180deg, transparent 50deg, #2563eb 110deg, #9333ea 185deg, #ec4899 255deg, #fef08a 315deg, transparent 360deg)",
-                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 2px))",
-                      mask: "radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 2px))",
-                      willChange: "transform, opacity",
-                    }}
-                  />
-
-                  {/* Real Audio Pulse Ring */}
-                  <div
-                    ref={swirlPulseRingRef}
-                    className="absolute inset-0 rounded-full border border-purple-400/35 pointer-events-none"
-                    style={{ willChange: "transform, opacity" }}
-                  />
-
-                  {/* Original /logo.svg */}
-                  <div
-                    ref={logoScaleRef}
-                    className={`relative w-32 h-32 sm:w-40 sm:h-40 rounded-full flex items-center justify-center p-4 ${
-                      isDarkMode
-                        ? "bg-slate-950/60 backdrop-blur-md border border-white/10 shadow-[0_12px_40px_rgba(37,99,235,0.22)]"
-                        : "bg-white/75 backdrop-blur-md border border-white/90 shadow-[0_12px_40px_rgba(59,130,246,0.16)]"
-                    }`}
-                    style={{ willChange: "transform" }}
-                  >
-                    <img
-                      src="/logo.svg"
-                      alt="Adi AI"
-                      loading="eager"
-                      decoding="sync"
-                      className="w-full h-full object-contain pointer-events-none drop-shadow-md"
-                    />
-                  </div>
-                </div>
+              <div className="flex flex-col items-center justify-center w-full max-w-md px-2">
+                {/* ASTRA LIVE ORB 3.0 — WebGL volumetric plasma energy sphere */}
+                <AstraLiveOrb
+                  state={orbState}
+                  isDarkMode={Boolean(isDarkMode)}
+                  micAnalyserRef={analyserRef}
+                  aiAnalyserRef={aiAnalyserRef}
+                  isMicOn={isMicOn}
+                  isCallOnHold={isCallOnHold}
+                  sharedAudioRef={liveAudioFrameRef}
+                />
 
                 {/* Live Brand & Real-Time Status */}
                 <h2
-                  className="mt-3 sm:mt-4 text-2xl sm:text-3xl font-extrabold tracking-tight bg-clip-text text-transparent"
+                  className="mt-4 sm:mt-5 text-2xl sm:text-3xl font-extrabold tracking-tight bg-clip-text text-transparent"
                   style={{
                     backgroundImage:
-                      "linear-gradient(90deg, #1e3a8a 0%, #2563eb 28%, #9333ea 58%, #ec4899 88%, #f59e0b 100%)",
+                      "linear-gradient(90deg, #1768F5 0%, #6339E9 38%, #D72BBD 74%, #F5A52A 100%)",
                   }}
                 >
                   Adi Live
@@ -1838,17 +1648,7 @@ function LiveCallComponent({
                 >
                   {getStatusText()}
                 </p>
-
-                {/* Subtle Audio-Reactive Ribbon Waveform */}
-                <div className="w-full flex items-center justify-center mt-3 sm:mt-4 pointer-events-none shrink-0">
-                  <canvas
-                    ref={waveCanvasRef}
-                    width={320}
-                    height={48}
-                    className="w-full max-w-[300px] h-11"
-                  />
-                </div>
-              </>
+              </div>
             )}
 
             {status === "error" && (
@@ -1911,106 +1711,43 @@ function LiveCallComponent({
             </span>
           </div>
 
-          {/* CENTER MEDALLION BUTTON: single /logo.svg in the middle of Video, Hold, Mic, End Call — toggles live chat conversations */}
+          {/* CENTER MEDALLION BUTTON: animated AstraLiveStatusIndicator mini-orb — preserves live conversation feed toggle */}
           <div className="flex flex-col items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setShowLiveConversations((prev) => !prev)}
+              onClick={toggleLiveConversations}
               aria-pressed={showLiveConversations}
               aria-label={showLiveConversations ? "Hide conversations" : "Show conversations"}
               title={showLiveConversations ? "Hide conversations" : "Show conversations"}
-              className={`relative w-[50px] h-[50px] sm:w-14 sm:h-14 rounded-full border flex items-center justify-center p-1.5 active:scale-95 transition-all duration-300 cursor-pointer ${
+              className={`relative w-[50px] h-[50px] sm:w-14 sm:h-14 rounded-full border flex items-center justify-center p-0.5 active:scale-95 transition-all duration-300 cursor-pointer ${
                 isSpeaking || isThinking
                   ? "scale-105"
                   : isCallOnHold
-                    ? "opacity-65"
+                    ? "opacity-70"
                     : "scale-100"
               } ${
                 showLiveConversations
-                  ? "ring-2 ring-blue-500/80 shadow-[0_6px_24px_rgba(59,130,246,0.45)]"
+                  ? "ring-2 ring-blue-500/75 shadow-[0_6px_24px_rgba(23,104,245,0.42)]"
                   : ""
               } ${
                 onVideoText
-                  ? "bg-black/60 hover:bg-black/75 border-white/30 backdrop-blur-md shadow-[0_6px_22px_rgba(59,130,246,0.34)]"
+                  ? "bg-black/60 hover:bg-black/75 border-white/30 backdrop-blur-md shadow-[0_6px_22px_rgba(23,104,245,0.34)]"
                   : isDarkMode
-                    ? "bg-slate-900/90 hover:bg-slate-800 border-white/15 backdrop-blur-md shadow-[0_6px_22px_rgba(59,130,246,0.28)]"
-                    : "bg-white/95 hover:bg-white border-slate-200/95 backdrop-blur-md shadow-[0_6px_22px_rgba(59,130,246,0.2)]"
+                    ? "bg-slate-900/90 hover:bg-slate-800 border-white/15 backdrop-blur-md shadow-[0_6px_22px_rgba(99,57,233,0.28)]"
+                    : "bg-white/95 hover:bg-white border-slate-200/95 backdrop-blur-md shadow-[0_6px_22px_rgba(23,104,245,0.18)]"
               }`}
             >
-              {/* When in conversations or video view, attach the audio-reactive swirl refs directly to the single bottom logo.svg */}
-              {(showLiveConversations || isVideoEnabled) ? (
-                <>
-                  <span
-                    ref={swirlAuraRef}
-                    className="absolute -inset-2.5 rounded-full pointer-events-none blur-md"
-                    style={{
-                      background:
-                        "radial-gradient(circle, rgba(59, 130, 246, 0.35) 0%, rgba(147, 51, 234, 0.32) 48%, rgba(236, 72, 153, 0.32) 78%, transparent 100%)",
-                      willChange: "transform, opacity",
-                    }}
-                  />
-                  <span
-                    ref={swirlOuterRef}
-                    className="absolute -inset-[3px] rounded-full pointer-events-none"
-                    style={{
-                      background:
-                        "conic-gradient(from 0deg, #1e3a8a, #2563eb, #9333ea, #ec4899, #fef08a, transparent 76%)",
-                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
-                      mask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
-                      willChange: "transform, opacity",
-                    }}
-                  />
-                  <span
-                    ref={swirlInnerRef}
-                    className="absolute inset-0 rounded-full pointer-events-none"
-                    style={{
-                      background:
-                        "conic-gradient(from 180deg, transparent 22%, #3b82f6, #9333ea, #ec4899, #fef08a)",
-                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px))",
-                      mask: "radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px))",
-                      willChange: "transform, opacity",
-                    }}
-                  />
-                  <span
-                    ref={swirlPulseRingRef}
-                    className="absolute -inset-1 rounded-full border border-pink-400/50 pointer-events-none"
-                    style={{ willChange: "transform, opacity" }}
-                  />
-                  <span
-                    ref={logoScaleRef}
-                    className="relative z-10 w-full h-full flex items-center justify-center"
-                    style={{ willChange: "transform" }}
-                  >
-                    <img
-                      src="/logo.svg"
-                      alt="Adi AI"
-                      loading="eager"
-                      decoding="sync"
-                      className="w-full h-full object-contain pointer-events-none select-none"
-                    />
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span
-                    className={`absolute -inset-[2px] rounded-full pointer-events-none ${
-                      isCallOnHold ? "opacity-30" : isThinking || isSpeaking ? "animate-[spin_2.2s_linear_infinite] opacity-90" : "animate-[spin_7s_linear_infinite] opacity-70"
-                    }`}
-                    style={{
-                      background: "conic-gradient(from 0deg, #2563eb, #9333ea, #ec4899, #fef08a, transparent 70%)",
-                      WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
-                      mask: "radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px))",
-                    }}
-                  />
-                  <img
-                    src="/logo.svg"
-                    alt="Adi AI"
-                    loading="eager"
-                    decoding="sync"
-                    className="relative z-10 w-full h-full object-contain pointer-events-none select-none"
-                  />
-                </>
-              )}
+              <AstraLiveStatusIndicator
+                state={orbState}
+                isDarkMode={Boolean(isDarkMode)}
+                micAnalyserRef={analyserRef}
+                aiAnalyserRef={aiAnalyserRef}
+                isMicOn={isMicOn}
+                isCallOnHold={isCallOnHold}
+                sharedAudioRef={liveAudioFrameRef}
+                sampleOwnAudio={showLiveConversations || isVideoEnabled}
+                className="relative z-10 w-full h-full"
+              />
             </button>
             <div className="flex flex-col items-center gap-0.5">
               <span className={`text-[11px] font-semibold tracking-tight whitespace-nowrap ${labelTextClass}`}>

@@ -267,12 +267,19 @@ export default defineConfig(({mode}) => {
               },
             },
             {
-              urlPattern: /\.(?:png|jpg|jpeg|svg|webp|gif|ico)$/i,
+              // Only cache same-origin static app images in the Service Worker.
+              // User/AI media (Supabase Storage, /api/media/, /api/image/proxy) is owned
+              // exclusively by IndexedDB `media_cache` (SHA-256 deduped Blobs, 50 MB / 100 cap).
+              urlPattern: ({ url, sameOrigin }) => {
+                if (!sameOrigin) return false;
+                if (url.pathname.startsWith('/api/')) return false;
+                return /\.(?:png|jpg|jpeg|svg|webp|gif|ico)$/i.test(url.pathname);
+              },
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'adi-images-cache',
                 expiration: {
-                  maxEntries: 80,
+                  maxEntries: 60,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
@@ -316,6 +323,15 @@ export default defineConfig(({mode}) => {
         output: {
           manualChunks(id) {
             const normalized = id.replace(/\\/g, '/');
+            // Pin Vite's preload helper & Rollup CJS helpers before heavy vendor chunks
+            // so unrelated lazy modals never pull in vendor-three or vendor-docx.
+            if (
+              normalized.includes('vite/preload-helper') ||
+              normalized.includes('commonjsHelpers') ||
+              normalized.includes('commonjs-dynamic-modules')
+            ) {
+              return 'core-runtime';
+            }
             const nmIdx = normalized.lastIndexOf('/node_modules/');
             if (nmIdx === -1) return;
             const sub = normalized.slice(nmIdx + '/node_modules/'.length);
@@ -323,7 +339,22 @@ export default defineConfig(({mode}) => {
               ? sub.split('/').slice(0, 2).join('/')
               : sub.split('/')[0];
 
-            if (pkg === 'three' || pkg.startsWith('@react-three/') || pkg === '@google/model-viewer') {
+            if (
+              pkg === 'react' ||
+              pkg === 'react-dom' ||
+              pkg === 'scheduler' ||
+              pkg === 'use-sync-external-store' ||
+              pkg === 'tslib'
+            ) {
+              return 'core-react';
+            }
+            if (
+              pkg === 'three' ||
+              pkg.startsWith('@react-three/') ||
+              pkg === '@google/model-viewer' ||
+              pkg === 'three-stdlib' ||
+              pkg === 'three-mesh-bvh'
+            ) {
               return 'vendor-three';
             }
             if (pkg === 'pdfjs-dist') return 'vendor-pdf';

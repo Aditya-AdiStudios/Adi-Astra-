@@ -758,3 +758,15 @@ svg.state-completed #swirl-parts {
   }
 }
 
+/* Astra Morphing Intelligence 3.0 — Light & Dark Luminous Depth */
+.astra-ami-light {
+  filter: drop-shadow(0 1px 4px rgba(23, 104, 245, 0.22))
+    drop-shadow(0 2px 7px rgba(99, 57, 233, 0.14));
+}
+
+.astra-ami-dark {
+  filter: drop-shadow(0 0 6px rgba(99, 57, 233, 0.44))
+    drop-shadow(0 0 12px rgba(215, 43, 189, 0.24));
+}
+
+

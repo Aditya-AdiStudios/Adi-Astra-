@@ -28,6 +28,13 @@ import { motion, AnimatePresence } from "motion/react";
 import { ChatSession, SavedAnswer, AdiPersona } from "../types";
 import { getAllPersonas, getActivePersonaId, setActivePersonaId } from "../services/personas";
 import { AdiLogo } from "./AdiLogo";
+import {
+  loadCodexMode,
+  loadImageStudioModal,
+  loadProfileMenu,
+  loadSettingsModal,
+  loadThreeDStudioModal,
+} from "../utils/panelPreload";
 import { PWAInstallButton } from "./PWAInstallButton";
 
 interface SidebarProps {
@@ -555,6 +562,9 @@ function Sidebar({
 
             {/* Image Studio Button */}
             <button
+              onPointerEnter={() => { void loadImageStudioModal().catch(() => {}); }}
+              onPointerDown={() => { void loadImageStudioModal().catch(() => {}); }}
+              onFocus={() => { void loadImageStudioModal().catch(() => {}); }}
               onClick={() => {
                 if (onOpenImageStudio) onOpenImageStudio();
                 else window.dispatchEvent(new CustomEvent("adi-open-image-studio"));
@@ -579,6 +589,9 @@ function Sidebar({
 
             {/* 3D Studio Button */}
             <button
+              onPointerEnter={() => { void loadThreeDStudioModal().catch(() => {}); }}
+              onPointerDown={() => { void loadThreeDStudioModal().catch(() => {}); }}
+              onFocus={() => { void loadThreeDStudioModal().catch(() => {}); }}
               onClick={() => {
                 if (onOpenThreeDStudio) onOpenThreeDStudio();
                 else window.dispatchEvent(new CustomEvent("adi-open-3d-studio"));
@@ -807,6 +820,9 @@ function Sidebar({
 
             {/* Adi Codex Option */}
             <button
+              onPointerEnter={() => { void loadCodexMode().catch(() => {}); }}
+              onPointerDown={() => { void loadCodexMode().catch(() => {}); }}
+              onFocus={() => { void loadCodexMode().catch(() => {}); }}
               onClick={() => {
                 onEnterCodex();
                 if (!isLargeScreen) onClose();
@@ -829,6 +845,8 @@ function Sidebar({
             <div className="flex items-center justify-between px-2 pt-1 pb-1">
               {/* Profile click area */}
               <div
+                onPointerEnter={() => { void loadProfileMenu().catch(() => {}); }}
+                onPointerDown={() => { void loadProfileMenu().catch(() => {}); }}
                 onClick={() => {
                   if (onOpenProfile) onOpenProfile();
                   if (!isLargeScreen) onClose();
@@ -856,6 +874,9 @@ function Sidebar({
 
               {/* Settings Gear Icon at side */}
               <button
+                onPointerEnter={() => { void loadSettingsModal().catch(() => {}); }}
+                onPointerDown={() => { void loadSettingsModal().catch(() => {}); }}
+                onFocus={() => { void loadSettingsModal().catch(() => {}); }}
                 onClick={() => {
                   onOpenSettings();
                   if (!isLargeScreen) onClose();
