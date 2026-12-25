@@ -211,6 +211,7 @@ export const ORB_STATE_CONFIGS: Record<AstraLiveOrbState, OrbStateConfig> = {
 
 export function resolveOrbState(params: {
   status:
+    | "initializing"
     | "connecting"
     | "listening"
     | "user_speaking"
@@ -225,7 +226,7 @@ export function resolveOrbState(params: {
 }): AstraLiveOrbState {
   if (params.isCallOnHold) return "hold";
   if (params.status === "error") return "error";
-  if (params.status === "connecting") return "connecting";
+  if (params.status === "initializing" || params.status === "connecting") return "connecting";
   if (params.status === "reconnecting") return "reconnecting";
   if (params.isSpeaking || params.status === "speaking") return "speaking";
   if (params.isThinking || params.status === "thinking") return "thinking";

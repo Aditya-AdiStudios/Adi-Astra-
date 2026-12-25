@@ -17,6 +17,7 @@ import {
   Terminal,
   RefreshCw,
   Box,
+  Info,
 } from "lucide-react";
 import { RELEASE_METADATA } from "../shared/releaseInfo";
 import {
@@ -24,9 +25,11 @@ import {
   getPublicApiAvailableModels,
   getUpcomingAdiAstraModels,
   ADI_ASTRA_CHAT_FAMILIES,
+  ADI_ASTRA_BRAND_POSITIONING,
   PublicAdiAstraModel,
 } from "../config/adiAstraRegistry";
 import { apiFetch, getPublicApiDisplayOrigin } from "../config/api";
+import { ModelInfoModal } from "./ModelInfoModal";
 
 type ModelsSubTab =
   | "about"
@@ -57,6 +60,7 @@ export const ModelsCatalogSection: React.FC<ModelsCatalogSectionProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [healthMap, setHealthMap] = useState<Record<string, LiveHealthEntry>>({});
   const [isCheckingHealth, setIsCheckingHealth] = useState(false);
+  const [selectedModel, setSelectedModel] = useState<PublicAdiAstraModel | null>(null);
 
   const allModels = getPublicAdiAstraModels();
   const apiModels = getPublicApiAvailableModels();
@@ -203,18 +207,28 @@ export const ModelsCatalogSection: React.FC<ModelsCatalogSectionProps> = ({
         <p className={`text-xs leading-relaxed ${dimText}`}>{m.description}</p>
 
         <div className="flex flex-wrap gap-1.5">
-          {m.capabilities.slice(0, 3).map((cap) => (
-            <span
-              key={cap}
-              className={`text-[10px] px-2 py-0.5 rounded-md border ${
-                isDarkMode
-                  ? "bg-white/5 border-white/10 text-gray-300"
-                  : "bg-white border-gray-200 text-gray-700"
-              }`}
-            >
-              {cap}
-            </span>
-          ))}
+          <span
+            className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
+              isDarkMode
+                ? "bg-blue-500/10 border-blue-500/25 text-blue-300"
+                : "bg-blue-50 border-blue-200 text-blue-700"
+            }`}
+          >
+            {m.maxOutputTokens !== null
+              ? `Output: ${m.maxOutputLabel}`
+              : m.processingLimit
+              ? m.processingLimit
+              : m.maxOutputLabel}
+          </span>
+          <span
+            className={`text-[10px] font-medium px-2 py-0.5 rounded-md border ${
+              isDarkMode
+                ? "bg-white/5 border-white/10 text-gray-300"
+                : "bg-white border-gray-200 text-gray-700"
+            }`}
+          >
+            Context: {m.contextWindowLabel}
+          </span>
         </div>
 
         <div className="pt-2 mt-auto border-t border-premium-border/40 flex items-center justify-between gap-2">
@@ -225,27 +239,42 @@ export const ModelsCatalogSection: React.FC<ModelsCatalogSectionProps> = ({
           >
             {m.publicId}
           </code>
-          <button
-            type="button"
-            onClick={() => copyText(m.publicId, m.publicId)}
-            className={`text-[11px] font-medium px-2.5 py-1 rounded-lg border transition-colors flex items-center gap-1 shrink-0 cursor-pointer ${
-              isDarkMode
-                ? "border-white/10 hover:bg-white/10 text-gray-300"
-                : "border-gray-200 hover:bg-gray-100 text-gray-700"
-            }`}
-          >
-            {copiedId === m.publicId ? (
-              <>
-                <Check className="w-3 h-3 text-emerald-400" />
-                <span className="text-emerald-400">Copied</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3 h-3" />
-                <span>Copy ID</span>
-              </>
-            )}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSelectedModel(m)}
+              className={`text-[11px] font-medium px-2 py-1 rounded-lg border transition-colors flex items-center gap-1 cursor-pointer ${
+                isDarkMode
+                  ? "border-white/10 hover:bg-white/10 text-blue-300"
+                  : "border-gray-200 hover:bg-gray-100 text-blue-700"
+              }`}
+              title={`View ${m.displayName} details`}
+            >
+              <Info className="w-3 h-3" />
+              <span>Details</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => copyText(m.publicId, m.publicId)}
+              className={`text-[11px] font-medium px-2.5 py-1 rounded-lg border transition-colors flex items-center gap-1 cursor-pointer ${
+                isDarkMode
+                  ? "border-white/10 hover:bg-white/10 text-gray-300"
+                  : "border-gray-200 hover:bg-gray-100 text-gray-700"
+              }`}
+            >
+              {copiedId === m.publicId ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-400" />
+                  <span className="text-emerald-400">Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -372,7 +401,7 @@ export const ModelsCatalogSection: React.FC<ModelsCatalogSectionProps> = ({
             { title: "Adi Astra Lite — Very Fast and Efficient", list: liteModels },
             { title: "Adi Astra Flux — Smart and Balanced Reasoning", list: fluxModels },
             { title: "Adi Astra Pro — Deep Reasoning", list: proModels },
-            { title: "Live Call Models — Powered by Adi Astra 1.0 Voice & Combined LLMs", list: liveModels },
+            { title: "Adi Astra Live — Real-Time Voice & Camera", list: liveModels },
             { title: "Adi Astra Ultra — Next-Generation Flagship", list: upcomingModels },
             { title: "Specialized Adi Astra Models", list: specializedModels },
           ].map((group) => (
@@ -434,16 +463,16 @@ export const ModelsCatalogSection: React.FC<ModelsCatalogSectionProps> = ({
                   <td className="py-3 text-pink-400 font-semibold">Coming Soon (Not yet routable)</td>
                 </tr>
                 <tr>
-                  <td className={`py-3 pr-4 font-semibold ${titleText}`}>Live Call (2.2 Live / 2.5 Extended)</td>
-                  <td className={`py-3 pr-4 ${dimText}`}>Real-time voice &amp; camera calls powered by combined LLMs</td>
-                  <td className={`py-3 pr-4 ${dimText}`}>Adi Astra 2.5 Live Extended Thinking</td>
-                  <td className={`py-3 ${dimText}`}>Powered &amp; supported by Adi Astra 1.0 Voice</td>
+                  <td className={`py-3 pr-4 font-semibold ${titleText}`}>Live Call (3.2 Live / 3.5 Live Deep)</td>
+                  <td className={`py-3 pr-4 ${dimText}`}>Real-time duplex voice &amp; live camera calls</td>
+                  <td className={`py-3 pr-4 ${dimText}`}>Adi Astra 3.5 Live Deep</td>
+                  <td className={`py-3 ${dimText}`}>Real-time audio/video streaming</td>
                 </tr>
                 <tr>
-                  <td className={`py-3 pr-4 font-semibold ${titleText}`}>Specialized Suite (7 models)</td>
-                  <td className={`py-3 pr-4 ${dimText}`}>Codex 2.0, Vision 1.0, Astra 1.0 Voice, TTS 1.0, STT 1.0, Imagen 1.0, Astra 3D Ultra</td>
-                  <td className={`py-3 pr-4 ${dimText}`}>Codex, Voice &amp; 3D Ultra</td>
-                  <td className={`py-3 ${dimText}`}>Astra 1.0 Voice powers Live/TTS/STT; Astra 3D Ultra powers 3D Studio</td>
+                  <td className={`py-3 pr-4 font-semibold ${titleText}`}>Specialized Suite (5 models)</td>
+                  <td className={`py-3 pr-4 ${dimText}`}>Codex 2.0, 3.1 TTS, 3.1 STT/Transcribe, Imagen 1.0, Astra 3D Ultra</td>
+                  <td className={`py-3 pr-4 ${dimText}`}>Codex 2.0 &amp; Astra 3D Ultra</td>
+                  <td className={`py-3 ${dimText}`}>Dedicated audio, image, code &amp; 3D pipelines</td>
                 </tr>
               </tbody>
             </table>
@@ -616,7 +645,7 @@ export const ModelsCatalogSection: React.FC<ModelsCatalogSectionProps> = ({
                 <strong className={titleText}>{RELEASE_METADATA.publisher}</strong> (<em>{RELEASE_METADATA.company} • Advanced Digital Innovation Studios</em>), founded by Aditya Kushwaha.
               </p>
               <p>
-                Our <strong className={titleText}>Adi Astra</strong> model system combines Adi Studios&apos; orchestration engine, adaptive safety &amp; reasoning directives, strict intra-family failover, multimodal document/vision tools, Canvas &amp; Codex engineering workflows, and voice personalities with underlying foundation model infrastructure and APIs.
+                {ADI_ASTRA_BRAND_POSITIONING}
               </p>
               <p>
                 Users can choose between the <strong className={titleText}>Adi AI</strong> engine (powered by the Adi Astra families: Lite, Flux, and Pro), the <strong className={titleText}>Gemini</strong> engine, or the <strong className={titleText}>Puter</strong> engine directly in Settings while retaining full chat history and preferences.
@@ -625,6 +654,13 @@ export const ModelsCatalogSection: React.FC<ModelsCatalogSectionProps> = ({
           </div>
         </div>
       )}
+
+      <ModelInfoModal
+        model={selectedModel}
+        isOpen={Boolean(selectedModel)}
+        onClose={() => setSelectedModel(null)}
+        isDarkMode={isDarkMode}
+      />
     </div>
   );
 };

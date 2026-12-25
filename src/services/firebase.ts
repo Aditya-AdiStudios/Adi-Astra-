@@ -21,7 +21,7 @@ import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { ChatSession, Message, StudyPlan, LearningProfile, StudyGroup, GroupMessage } from '../types';
 
-const app = initializeApp(firebaseConfig);
+export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 setPersistence(auth, browserLocalPersistence).catch(console.error);

@@ -17,6 +17,7 @@ import {
   saveUserFileBuffer,
   searchInsideDocument,
 } from './fileIntelligenceEngine.js';
+import { emitBackendNotificationSafe } from '../notifications/notificationService.js';
 
 export interface FileRoutesOptions {
   authAdmin?: any;
@@ -69,6 +70,16 @@ export function createFileRoutes(options: FileRoutesOptions = {}): Router {
       }
 
       const record = saveUserFileBuffer(caller.userId, filename, buffer, { mimeType, folder });
+      emitBackendNotificationSafe({
+        userId: caller.userId,
+        eventId: `file_up_${record.id}`,
+        category: 'library',
+        eventType: 'upload_completed',
+        title: 'File uploaded',
+        body: `${record.filename} is ready in your Library.`,
+        deepLink: '/?view=gallery',
+        metadata: { fileId: record.id },
+      });
       return res.status(201).json({
         success: true,
         file: { ...record, downloadUrl: `/api/files/${record.id}/download` },
@@ -203,6 +214,16 @@ export function createFileRoutes(options: FileRoutesOptions = {}): Router {
         return res.status(202).json({ job });
       }
       const file = await generateDocumentFile(caller.userId, { format, filename, title, content, sheets, slides });
+      emitBackendNotificationSafe({
+        userId: caller.userId,
+        eventId: `file_gen_${file.id}`,
+        category: 'library',
+        eventType: 'document_generated',
+        title: 'Document ready',
+        body: `${file.filename} has been generated.`,
+        deepLink: '/?view=gallery',
+        metadata: { fileId: file.id, format },
+      });
       res.status(201).json({ success: true, file: { ...file, downloadUrl: `/api/files/${file.id}/download` } });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Document generation failed' });

@@ -173,6 +173,14 @@
       "destination": "/api/files-data?__adi_path=/api/developer/:path*"
     },
     {
+      "source": "/api/notifications",
+      "destination": "/api/files-data?__adi_path=/api/notifications"
+    },
+    {
+      "source": "/api/notifications/:path*",
+      "destination": "/api/files-data?__adi_path=/api/notifications/:path*"
+    },
+    {
       "source": "/api/v1/:path*",
       "destination": "/api/gateway?__adi_path=/api/v1/:path*"
     },

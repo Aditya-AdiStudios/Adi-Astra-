@@ -33,12 +33,30 @@ import {
 import { ChatSession, Message } from "../types";
 import { useStorageStats, cleanTemporaryMediaCache } from "../services/storageManager";
 import { resolveMediaUrl } from "../services/mediaStorage";
+import { getMediaRecordMimeType } from "../services/indexedDBCache";
 import { useResolvedMediaUrl } from "../hooks/useResolvedMediaUrl";
 import { formatFileSize } from "../utils/fileValidation";
 
 const GalleryMediaPreview: React.FC<{ item: GalleryItem }> = ({ item }) => {
-  const src = useResolvedMediaUrl(item.url, { thumbnail: item.type === "image" });
-  if (item.type === "image") {
+  const [detectedType, setDetectedType] = useState<GalleryItem["type"]>(item.type);
+
+  useEffect(() => {
+    setDetectedType(item.type);
+    if (item.type === "file" && item.url.startsWith("idb-media:")) {
+      let active = true;
+      getMediaRecordMimeType(item.url).then((mime) => {
+        if (!active || !mime) return;
+        const m = mime.toLowerCase();
+        if (m.startsWith("image/")) setDetectedType("image");
+        else if (m.startsWith("video/")) setDetectedType("video");
+        else if (m.startsWith("audio/")) setDetectedType("audio");
+      }).catch(() => {});
+      return () => { active = false; };
+    }
+  }, [item.type, item.url]);
+
+  const src = useResolvedMediaUrl(item.url, { thumbnail: detectedType === "image" });
+  if (detectedType === "image") {
     return src ? (
       <img
         src={src}
@@ -47,10 +65,10 @@ const GalleryMediaPreview: React.FC<{ item: GalleryItem }> = ({ item }) => {
         className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
       />
     ) : (
-      <div className="w-full h-full bg-white/5 animate-pulse" />
+      <div className="w-full h-full bg-gray-500/15 animate-pulse" />
     );
   }
-  if (item.type === "video") {
+  if (detectedType === "video") {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center bg-purple-950/40 relative">
         {src && <video src={src} className="w-full h-full object-cover" muted />}
@@ -62,7 +80,7 @@ const GalleryMediaPreview: React.FC<{ item: GalleryItem }> = ({ item }) => {
       </div>
     );
   }
-  if (item.type === "audio") {
+  if (detectedType === "audio") {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-tr from-amber-600/30 to-rose-600/30 p-4 text-center">
         <div className="w-12 h-12 rounded-full bg-amber-500 text-white flex items-center justify-center mb-2 shadow-lg">
@@ -77,7 +95,7 @@ const GalleryMediaPreview: React.FC<{ item: GalleryItem }> = ({ item }) => {
   return (
     <div className="w-full h-full flex flex-col items-center justify-center bg-blue-950/30 p-4 text-center">
       <FileText className="w-8 h-8 text-blue-400 mb-1" />
-      <span className="text-[10px] text-gray-400 line-clamp-1">{item.title}</span>
+      <span className="text-[10px] text-gray-300 line-clamp-1">{item.title}</span>
     </div>
   );
 };
@@ -87,8 +105,25 @@ const GalleryLightboxMedia: React.FC<{
   isZoomed: boolean;
   onToggleZoom: () => void;
 }> = ({ item, isZoomed, onToggleZoom }) => {
+  const [detectedType, setDetectedType] = useState<GalleryItem["type"]>(item.type);
+
+  useEffect(() => {
+    setDetectedType(item.type);
+    if (item.type === "file" && item.url.startsWith("idb-media:")) {
+      let active = true;
+      getMediaRecordMimeType(item.url).then((mime) => {
+        if (!active || !mime) return;
+        const m = mime.toLowerCase();
+        if (m.startsWith("image/")) setDetectedType("image");
+        else if (m.startsWith("video/")) setDetectedType("video");
+        else if (m.startsWith("audio/")) setDetectedType("audio");
+      }).catch(() => {});
+      return () => { active = false; };
+    }
+  }, [item.type, item.url]);
+
   const fullSrc = useResolvedMediaUrl(item.url, { thumbnail: false });
-  if (item.type === "image") {
+  if (detectedType === "image") {
     return fullSrc ? (
       <img
         src={fullSrc}
@@ -99,10 +134,10 @@ const GalleryLightboxMedia: React.FC<{
         onClick={onToggleZoom}
       />
     ) : (
-      <div className="w-48 h-48 rounded-xl bg-white/5 animate-pulse" />
+      <div className="w-48 h-48 rounded-xl bg-white/10 animate-pulse" />
     );
   }
-  if (item.type === "video") {
+  if (detectedType === "video") {
     return fullSrc ? (
       <video
         src={fullSrc}
@@ -111,10 +146,10 @@ const GalleryLightboxMedia: React.FC<{
         className="max-w-full max-h-full rounded-xl shadow-2xl"
       />
     ) : (
-      <div className="w-48 h-32 rounded-xl bg-white/5 animate-pulse" />
+      <div className="w-48 h-32 rounded-xl bg-white/10 animate-pulse" />
     );
   }
-  if (item.type === "audio") {
+  if (detectedType === "audio") {
     return (
       <div className="p-8 flex flex-col items-center justify-center text-center">
         <div className="w-20 h-20 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center mb-4">
@@ -365,6 +400,31 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
     return items.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
   }, [isOpen, sessions]);
 
+  // Single-pass tab counts to avoid repeated array filtering on mobile renders
+  const categoryCounts = useMemo(() => {
+    let generatedImages = 0;
+    let images = 0;
+    let videos = 0;
+    let audio = 0;
+    for (const item of allGalleryItems) {
+      if (item.type === "image") {
+        images++;
+        if (item.source === "generated") generatedImages++;
+      } else if (item.type === "video") {
+        videos++;
+      } else if (item.type === "audio") {
+        audio++;
+      }
+    }
+    return {
+      all: allGalleryItems.length,
+      generatedImages,
+      images,
+      videos,
+      audio,
+    };
+  }, [allGalleryItems]);
+
   // Filter items
   const filteredItems = useMemo(() => {
     return allGalleryItems.filter((item) => {
@@ -501,11 +561,11 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
           {/* Filter Pills */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {[
-              { id: "all", label: `All Media (${allGalleryItems.length})`, icon: Layers },
-              { id: "generated", label: `AI Artwork (${allGalleryItems.filter(i => i.source === "generated" && i.type === "image").length})`, icon: Sparkles },
-              { id: "images", label: `Photos & Images (${allGalleryItems.filter(i => i.type === "image").length})`, icon: ImageIcon },
-              { id: "videos", label: `Videos (${allGalleryItems.filter(i => i.type === "video").length})`, icon: Video },
-              { id: "audio", label: `Music & Audio (${allGalleryItems.filter(i => i.type === "audio").length})`, icon: Music },
+              { id: "all", label: `All Media (${categoryCounts.all})`, icon: Layers },
+              { id: "generated", label: `AI Artwork (${categoryCounts.generatedImages})`, icon: Sparkles },
+              { id: "images", label: `Photos & Images (${categoryCounts.images})`, icon: ImageIcon },
+              { id: "videos", label: `Videos (${categoryCounts.videos})`, icon: Video },
+              { id: "audio", label: `Music & Audio (${categoryCounts.audio})`, icon: Music },
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = activeFilter === tab.id;
@@ -549,26 +609,38 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
           }`}
         >
           {/* Storage Quota Progress */}
-          <div className="flex items-center gap-3 min-w-[240px] flex-1 max-w-md">
-            <div className="flex items-center gap-1.5 text-gray-400 shrink-0">
-              <Cloud className="w-3.5 h-3.5 text-pink-400" />
-              <span className="font-semibold text-[11px] text-gray-300">Supabase Media Vault:</span>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 min-w-0 w-full sm:flex-1 sm:max-w-md">
+            <div className={`flex items-center gap-1.5 shrink-0 ${isDarkMode ? "text-gray-300" : "text-gray-700"}`}>
+              {stats.usingLocalFallback ? (
+                <HardDrive className="w-3.5 h-3.5 text-pink-500" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5 text-pink-500" />
+              )}
+              <span className={`font-semibold text-[11px] ${isDarkMode ? "text-gray-200" : "text-gray-900"}`}>
+                {stats.usingLocalFallback ? "Local Media Cache:" : "Supabase Media Vault:"}
+              </span>
             </div>
 
-            <div className="flex-1 flex flex-col gap-1">
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="font-bold text-gray-200">
-                  {formatFileSize(stats.displayedUsedBytes)} / {formatFileSize(stats.cloudMediaQuotaBytes)}
+            <div className="flex-1 min-w-0 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <span className={`font-bold tabular-nums ${isDarkMode ? "text-gray-100" : "text-gray-900"}`}>
+                  {statsLoading && stats.displayedUsedBytes === 0
+                    ? "Calculating..."
+                    : `${formatFileSize(stats.displayedUsedBytes)} / ${formatFileSize(stats.cloudMediaQuotaBytes)}`}
                 </span>
-                <span className={`font-mono font-bold ${
-                  stats.status === "critical" ? "text-rose-400" : stats.status === "warning" ? "text-amber-400" : "text-emerald-400"
+                <span className={`font-mono font-bold shrink-0 ${
+                  stats.status === "critical"
+                    ? isDarkMode ? "text-rose-400" : "text-rose-600"
+                    : stats.status === "warning"
+                    ? isDarkMode ? "text-amber-400" : "text-amber-600"
+                    : isDarkMode ? "text-emerald-400" : "text-emerald-700"
                 }`}>
                   {stats.isOverQuota ? `${stats.rawPercent}% used (over quota)` : `${stats.cloudMediaPercent}% used`}
                 </span>
               </div>
-              <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div className={`w-full h-1.5 rounded-full overflow-hidden ${isDarkMode ? "bg-white/10" : "bg-gray-200"}`}>
                 <div
-                  className={`h-full transition-all duration-500 rounded-full ${
+                  className={`h-full transition-all duration-300 rounded-full ${
                     stats.status === "critical"
                       ? "bg-rose-500"
                       : stats.status === "warning"
@@ -578,25 +650,45 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                   style={{ width: `${stats.displayedUsedBytes > 0 ? Math.max(2, Math.min(100, stats.cloudMediaPercent)) : 0}%` }}
                 />
               </div>
+              {!stats.usingLocalFallback && stats.cloudMediaCount > allGalleryItems.length && (
+                <button
+                  type="button"
+                  onClick={() => setShowStorageBreakdown(true)}
+                  className={`text-left text-[10px] leading-tight cursor-pointer hover:underline ${
+                    isDarkMode ? "text-gray-400" : "text-gray-600"
+                  }`}
+                >
+                  Includes {stats.threeDMediaCount > 0 ? `${stats.threeDMediaCount} 3D model${stats.threeDMediaCount === 1 ? "" : "s"} & ` : ""}
+                  {stats.cloudMediaCount} total cloud files ({allGalleryItems.length} shown here)
+                </button>
+              )}
             </div>
           </div>
 
           {/* Tips Badges & Actions */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center flex-wrap gap-2">
             {cleanupMessage && (
-              <span className="text-[11px] font-medium text-emerald-400 animate-pulse bg-emerald-500/10 px-2.5 py-1 rounded-lg border border-emerald-500/20">
+              <span className={`text-[11px] font-medium px-2.5 py-1 rounded-lg border ${
+                isDarkMode
+                  ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
+                  : "text-emerald-700 bg-emerald-50 border-emerald-200"
+              }`}>
                 {cleanupMessage}
               </span>
             )}
 
-            {/* Tip 1: WebP Compression Pill */}
-            <div className="hidden sm:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-500/10 text-pink-400 border border-pink-500/20 text-[10px] font-bold">
+            {/* Tip 1: Live WebP Optimization Indicator */}
+            <div className="hidden sm:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-500/10 text-pink-500 border border-pink-500/20 text-[10px] font-bold">
               <Zap className="w-3 h-3" />
-              <span>WebP ~85% Saved</span>
+              <span>
+                {stats.savedBytesViaCompression > 0
+                  ? `Saved ${formatFileSize(stats.savedBytesViaCompression)}`
+                  : "WebP Auto-Optimize"}
+              </span>
             </div>
 
             {/* Tip 2: DB Text Badge */}
-            <div className="hidden lg:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20 text-[10px] font-bold">
+            <div className="hidden lg:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-500 border border-blue-500/20 text-[10px] font-bold">
               <Database className="w-3 h-3" />
               <span>DB Text: 0 MB Bucket</span>
             </div>
@@ -637,14 +729,14 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                   isDarkMode ? "bg-[#111420]/95 border-white/10 text-white" : "bg-white/95 border-gray-200 text-gray-900"
                 }`}
               >
-                <div className="flex items-center justify-between pb-3 mb-3 border-b border-white/10">
+                <div className={`flex items-center justify-between pb-3 mb-3 border-b ${isDarkMode ? "border-white/10" : "border-gray-200"}`}>
                   <div className="flex items-center gap-2">
-                    <HardDrive className="w-4 h-4 text-pink-400" />
+                    <HardDrive className="w-4 h-4 text-pink-500" />
                     <h4 className="text-xs font-bold tracking-tight">Supabase Storage Engineering Tips</h4>
                   </div>
                   <button
                     onClick={() => setShowStorageBreakdown(false)}
-                    className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white"
+                    className={`p-1 rounded-lg ${isDarkMode ? "hover:bg-white/10 text-gray-400 hover:text-white" : "hover:bg-gray-100 text-gray-500 hover:text-gray-900"}`}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -652,47 +744,77 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
 
                 <div className="space-y-2.5 text-[11px]">
                   <div className="p-2.5 rounded-xl bg-pink-500/10 border border-pink-500/20">
-                    <div className="flex items-center gap-1.5 font-bold text-pink-400 mb-0.5">
+                    <div className="flex items-center gap-1.5 font-bold text-pink-500 mb-0.5">
                       <Zap className="w-3.5 h-3.5" />
                       <span>1. Client-Side WebP Compression</span>
                     </div>
-                    <p className="text-gray-300 text-[10px] leading-relaxed">
+                    <p className={`text-[10px] leading-relaxed ${isDarkMode ? "text-gray-300" : "text-gray-700"}`}>
                       All uploaded photos and AI-generated artwork are converted to high-efficiency WebP, cutting file sizes by 80–90% without visible quality degradation.
                     </p>
                   </div>
 
                   <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20">
-                    <div className="flex items-center gap-1.5 font-bold text-blue-400 mb-0.5">
+                    <div className="flex items-center gap-1.5 font-bold text-blue-500 mb-0.5">
                       <Database className="w-3.5 h-3.5" />
                       <span>2. Text & Code Database Isolation</span>
                     </div>
-                    <p className="text-gray-300 text-[10px] leading-relaxed">
-                      Code scripts, Markdown, and JSON data are stored in PostgreSQL database columns (500 MB DB quota), leaving 100% of the 1 GB bucket for binary media.
+                    <p className={`text-[10px] leading-relaxed ${isDarkMode ? "text-gray-300" : "text-gray-700"}`}>
+                      Code scripts, Markdown, and JSON data are stored separately from binary media, leaving 100% of the 1 GB bucket for media assets.
                     </p>
                   </div>
 
                   <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
-                    <div className="flex items-center gap-1.5 font-bold text-emerald-400 mb-0.5">
+                    <div className="flex items-center gap-1.5 font-bold text-emerald-600 mb-0.5">
                       <RefreshCw className="w-3.5 h-3.5" />
                       <span>3. Local Cache & Egress Bandwidth Shield</span>
                     </div>
-                    <p className="text-gray-300 text-[10px] leading-relaxed">
-                      Recent images are cached in IndexedDB so repeat viewings consume zero Supabase download bandwidth (protecting the 2 GB/mo free limit).
+                    <p className={`text-[10px] leading-relaxed ${isDarkMode ? "text-gray-300" : "text-gray-700"}`}>
+                      Recent images are deduplicated in IndexedDB by SHA-256 hash so repeat viewings consume zero download bandwidth.
                     </p>
                   </div>
 
-                  <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20">
-                    <div className="flex items-center gap-1.5 font-bold text-amber-400 mb-0.5">
+                  <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 space-y-1">
+                    <div className="flex items-center gap-1.5 font-bold text-amber-600 mb-0.5">
                       <AlertCircle className="w-3.5 h-3.5" />
-                      <span>4. Active Quota Management</span>
+                      <span>4. Live Usage Breakdown</span>
                     </div>
-                    <div className="text-[10px] text-gray-300 flex justify-between pt-1">
+                    <div className={`text-[10px] flex justify-between pt-0.5 ${isDarkMode ? "text-gray-300" : "text-gray-700"}`}>
+                      <span>Shown in Gallery:</span>
+                      <span className={`font-bold ${isDarkMode ? "text-white" : "text-gray-900"}`}>{allGalleryItems.length} items</span>
+                    </div>
+                    <div className={`text-[10px] flex justify-between ${isDarkMode ? "text-gray-300" : "text-gray-700"}`}>
+                      <span>Cloud Chat Media ({stats.chatMediaCount}):</span>
+                      <span className={`font-bold ${isDarkMode ? "text-white" : "text-gray-900"}`}>{formatFileSize(stats.chatMediaBytes)}</span>
+                    </div>
+                    {stats.threeDMediaCount > 0 && (
+                      <div className={`text-[10px] flex justify-between ${isDarkMode ? "text-gray-300" : "text-gray-700"}`}>
+                        <span>Cloud 3D Models ({stats.threeDMediaCount}):</span>
+                        <span className={`font-bold ${isDarkMode ? "text-white" : "text-gray-900"}`}>{formatFileSize(stats.threeDMediaBytes)}</span>
+                      </div>
+                    )}
+                    <div className={`text-[10px] flex justify-between ${isDarkMode ? "text-gray-300" : "text-gray-700"}`}>
+                      <span>Local Cache ({stats.localCacheCount} records):</span>
+                      <span className={`font-bold ${isDarkMode ? "text-white" : "text-gray-900"}`}>{formatFileSize(stats.localCacheBytes)}</span>
+                    </div>
+                    {stats.imagesStoreBytes > 0 && (
+                      <div className={`text-[10px] flex justify-between ${isDarkMode ? "text-gray-400" : "text-gray-600"}`}>
+                        <span>Legacy Base64 Cache:</span>
+                        <span className="font-semibold">{formatFileSize(stats.imagesStoreBytes)} (Clean Cache removes)</span>
+                      </div>
+                    )}
+                    {stats.duplicateRowsSkipped > 0 && (
+                      <div className={`text-[10px] flex justify-between ${isDarkMode ? "text-gray-400" : "text-gray-600"}`}>
+                        <span>Duplicate rows ignored:</span>
+                        <span className="font-semibold">{stats.duplicateRowsSkipped}</span>
+                      </div>
+                    )}
+                    <div className={`text-[10px] flex justify-between border-t pt-1 ${isDarkMode ? "border-white/10 text-gray-300" : "border-amber-500/20 text-gray-700"}`}>
                       <span>Local Cache Cap:</span>
-                      <span className="font-bold text-white">50 MB / 100 items</span>
+                      <span className={`font-bold ${isDarkMode ? "text-white" : "text-gray-900"}`}>50 MB / 100 items</span>
                     </div>
-                    <div className="text-[10px] text-gray-300 flex justify-between">
-                      <span>Total Free Bucket:</span>
-                      <span className="font-bold text-white">1,000 MB (1 GB)</span>
+                    <div className={`text-[10px] flex justify-between ${isDarkMode ? "text-gray-300" : "text-gray-700"}`}>
+                      <span>Cloud Free Bucket:</span>
+                      <span className={`font-bold ${isDarkMode ? "text-white" : "text-gray-900"}`}>{formatFileSize(stats.cloudMediaQuotaBytes)}</span>
                     </div>
                   </div>
                 </div>
@@ -726,13 +848,9 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4 pb-12">
               {filteredItems.map((item) => (
-                <motion.div
+                <div
                   key={item.id}
-                  layout
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.18 }}
-                  className={`group relative rounded-2xl overflow-hidden border cursor-pointer flex flex-col transition-all hover:scale-[1.02] hover:shadow-xl ${
+                  className={`group relative rounded-2xl overflow-hidden border cursor-pointer flex flex-col transition-transform duration-150 hover:scale-[1.02] hover:shadow-xl ${
                     isDarkMode
                       ? "bg-[#11131a] border-white/10 hover:border-pink-500/50"
                       : "bg-white border-gray-200 hover:border-pink-400 shadow-sm"
@@ -800,7 +918,7 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                       {item.sessionTitle}
                     </p>
                   </div>
-                </motion.div>
+                </div>
               ))}
             </div>
           )}

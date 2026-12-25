@@ -22,6 +22,7 @@ import type {
   AuteToolHandlerResult,
 } from "../../types/aute.js";
 import { getUserPermissionPolicy, hydrateUserPermissionPolicy } from "./permissionManager.js";
+import { emitBackendNotificationSafe } from "../notifications/notificationService.js";
 import {
   acquireWorkflowLease,
   atomicWriteFileSync,
@@ -659,6 +660,20 @@ export async function executeAutomationWorkflow(
       error: runLog.error,
       stepResults: outcome.stepResults || [],
     }).catch(() => {});
+    if (wf.userId && wf.userId !== "anonymous" && !outcome.requiresConfirmation) {
+      emitBackendNotificationSafe({
+        userId: wf.userId,
+        eventId: `aute_wf_${runId}`,
+        category: "tasks",
+        eventType: verifiedSuccess ? "scheduled_task_completed" : "task_failed",
+        title: verifiedSuccess ? "Scheduled task completed" : "Task failed",
+        body: verifiedSuccess
+          ? `${wf.name || "Automation"}: ${(runLog.summary || "Completed successfully.").slice(0, 120)}`
+          : `${wf.name || "Automation"}: ${(runLog.error || runLog.summary || "Execution failed.").slice(0, 120)}`,
+        deepLink: "/",
+        metadata: { workflowId: wf.id, runId, triggeredBy },
+      });
+    }
     return runLog;
   } finally {
     await releaseWorkflowLease(workflowId).catch(() => {});

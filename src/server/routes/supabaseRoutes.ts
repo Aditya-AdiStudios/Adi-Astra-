@@ -44,7 +44,18 @@ export function createSupabaseRoutes(): Router {
         authConnected = false;
       }
 
-      const tables = ["chat_sessions", "messages", "media_assets", "profiles", "user_settings", "user_memories"];
+      const tables = [
+        "chat_sessions",
+        "messages",
+        "media_assets",
+        "profiles",
+        "user_settings",
+        "user_memories",
+        "notification_preferences",
+        "notification_devices",
+        "notification_history",
+        "scheduled_notifications",
+      ];
       const tablesStatus: Record<string, boolean> = {};
       const missingTables: string[] = [];
 
@@ -481,14 +492,49 @@ export function createSupabaseRoutes(): Router {
 
       let cloudMediaBytes = 0;
       let cloudMediaCount = 0;
+      let chatMediaBytes = 0;
+      let chatMediaCount = 0;
+      let threeDMediaBytes = 0;
+      let threeDMediaCount = 0;
+      let duplicateRowsSkipped = 0;
+
       const { data: mediaRows, error: mediaErr } = await admin
         .from("media_assets")
-        .select("file_size")
+        .select("file_size, media_type, storage_path, metadata, session_id")
         .eq("user_id", userId);
 
       if (!mediaErr && Array.isArray(mediaRows)) {
-        cloudMediaCount = mediaRows.length;
-        cloudMediaBytes = mediaRows.reduce((sum, row) => sum + (Number(row.file_size) || 0), 0);
+        const seenPaths = new Set<string>();
+        for (const row of mediaRows) {
+          const storagePathKey =
+            typeof row.storage_path === "string" && row.storage_path.trim()
+              ? row.storage_path.trim()
+              : "";
+          if (storagePathKey) {
+            if (seenPaths.has(storagePathKey)) {
+              duplicateRowsSkipped++;
+              continue;
+            }
+            seenPaths.add(storagePathKey);
+          }
+
+          const size = Math.max(0, Number(row.file_size) || 0);
+          cloudMediaCount++;
+          cloudMediaBytes += size;
+
+          const mediaType = typeof row.media_type === "string" ? row.media_type.toLowerCase() : "";
+          const isThreeD =
+            mediaType === "3d_model" ||
+            storagePathKey.includes("/3d/") ||
+            storagePathKey.includes("3d_models/");
+          if (isThreeD) {
+            threeDMediaCount++;
+            threeDMediaBytes += size;
+          } else {
+            chatMediaCount++;
+            chatMediaBytes += size;
+          }
+        }
       }
 
       let databaseMessageCount = 0;
@@ -507,6 +553,11 @@ export function createSupabaseRoutes(): Router {
         success: true,
         cloudMediaBytes,
         cloudMediaCount,
+        chatMediaBytes,
+        chatMediaCount,
+        threeDMediaBytes,
+        threeDMediaCount,
+        duplicateRowsSkipped,
         databaseMessageCount,
         estimatedDbBytes,
         userQuotaBytes: 15 * 1024 * 1024,
@@ -517,6 +568,11 @@ export function createSupabaseRoutes(): Router {
         success: true,
         cloudMediaBytes: 0,
         cloudMediaCount: 0,
+        chatMediaBytes: 0,
+        chatMediaCount: 0,
+        threeDMediaBytes: 0,
+        threeDMediaCount: 0,
+        duplicateRowsSkipped: 0,
         databaseMessageCount: 0,
         estimatedDbBytes: 0,
         userQuotaBytes: 15 * 1024 * 1024,

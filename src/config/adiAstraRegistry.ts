@@ -37,7 +37,22 @@ export interface AdiAstraModelSpec {
   category: AdiAstraCategory;
   shortDescription: string;
   description: string;
+  bestFor: string;
   capabilities: string[];
+  /** Backward-compatible legacy public IDs accepted by API & saved conversations */
+  aliases?: string[];
+  /** Verified input context window in tokens, or null if not officially specified in config/docs */
+  contextWindowTokens?: number | null;
+  /** Human-readable input context limit (e.g. "Not specified" when unverified) */
+  contextWindowLabel?: string;
+  /** Verified max output tokens configured in the app backend, or null for non-text models */
+  maxOutputTokens?: number | null;
+  /** Human-readable max output limit */
+  maxOutputLabel?: string;
+  /** For audio/TTS/STT/image/3D/live models: real operational processing limit instead of fake token counts */
+  processingLimit?: string;
+  supportedInputs: string[];
+  supportedOutputs: string[];
   availability: AdiAstraAvailability;
   isSelectableInChat: boolean;
   isAvailableInApi: boolean;
@@ -63,7 +78,16 @@ export interface PublicAdiAstraModel {
   category: AdiAstraCategory;
   shortDescription: string;
   description: string;
+  bestFor: string;
   capabilities: string[];
+  aliases: string[];
+  contextWindowTokens: number | null;
+  contextWindowLabel: string;
+  maxOutputTokens: number | null;
+  maxOutputLabel: string;
+  processingLimit: string | null;
+  supportedInputs: string[];
+  supportedOutputs: string[];
   availability: AdiAstraAvailability;
   isSelectableInChat: boolean;
   isAvailableInApi: boolean;
@@ -75,11 +99,62 @@ export interface PublicAdiAstraModel {
 }
 
 /**
+ * Formats verified token counts into clean readable labels (e.g., 32768 -> "32K tokens", 65536 -> "65.5K tokens").
+ * Returns "Not specified" for null/undefined/invalid counts — never fabricates capacities.
+ */
+export function formatTokenCount(tokens?: number | null): string {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) {
+    return "Not specified";
+  }
+  if (tokens >= 1_000_000) {
+    const val = tokens / 1_000_000;
+    return `${Number.isInteger(val) ? val : val.toFixed(1)}M tokens`;
+  }
+  if (tokens >= 1000) {
+    const val = tokens / 1000;
+    if (tokens === 65536) return "65.5K tokens";
+    return `${Number.isInteger(val) ? val : val.toFixed(1)}K tokens`;
+  }
+  return `${Math.round(tokens)} tokens`;
+}
+
+/**
  * Single configuration flag controlling Adi Astra Ultra 4.0 release readiness.
  * Keep false while Ultra 4.0 is in development so it remains Coming Soon,
  * non-selectable in chat, and excluded from callable API models.
  */
 export const ENABLE_ADI_ASTRA_ULTRA_4 = false;
+
+/**
+ * Canonical brand positioning statement for the Adi Astra family.
+ */
+export const ADI_ASTRA_BRAND_POSITIONING =
+  "Adi Astra is an advanced artificial intelligence model family developed by Adi Studios through combined large language model technologies, custom engineering, intelligent orchestration, optimization, and proprietary AI development. Each model is designed with specialized capabilities to deliver intelligent, efficient, and context-aware experiences.";
+
+/**
+ * Legacy/discontinued ID redirect map for backward compatibility with
+ * saved chat history and older API integrations.
+ */
+export const LEGACY_MODEL_ALIASES: Record<string, string> = {
+  "adi-astra-2.5-live-extended": "adi-astra-3.5-live-deep",
+  "adi-astra-live-deep": "adi-astra-3.5-live-deep",
+  "adi-astra-live": "adi-astra-2.2-live",
+  "adi-astra-1.0-tts": "adi-astra-3.1-tts",
+  "adi-astra-1.0-stt": "adi-astra-3.1-stt",
+  "adi-astra-1.0-voice": "adi-astra-3.1-tts",
+  // Discontinued Vision 1.0 falls back cleanly to the balanced multimodal Flux tier
+  "adi-astra-1.0-vision": "adi-astra-2.8-flux",
+};
+
+/**
+ * Server-configured max output token ceiling verified in:
+ * - src/server/routes/geminiRoutes.ts (maxOutputTokens <= 65536)
+ * - src/server/apiGatewayRoutes.ts (maxOutputTokens <= 65536)
+ * - src/server/codexAgentEngine.ts (maxOutputTokens = 65536)
+ * Input context window varies by underlying endpoint and is not hardcoded in repo config,
+ * so it is honestly surfaced as "Not specified".
+ */
+const VERIFIED_MAX_OUTPUT_TOKENS = 65536;
 
 export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
   // A. Adi Astra Lite — Very fast and efficient
@@ -88,15 +163,22 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 1.5 Lite",
     family: "lite",
     category: "chat",
-    shortDescription: "High-efficiency resilient Lite fallback model",
+    shortDescription: "Instant-response lightweight assistant with resilient Lite failover",
     description:
-      "Resilient ultra-low-latency Adi Astra Lite fallback model engineered for instant answers, everyday chat, quick summaries, and seamless Lite-family failover.",
+      "Developed by Adi Studios for instant turnaround and low-overhead efficiency, Adi Astra 1.5 Lite handles quick answers, message drafting, concise summaries, and lightweight multimodal questions while providing automatic Lite-family continuity.",
+    bestFor: "Quick Q&A, concise summaries, rapid drafting, and reliable Lite failover",
     capabilities: [
-      "Ultra-low latency responses",
+      "Instant low-latency responses",
       "Everyday Q&A and brainstorming",
-      "Structured summaries & text formatting",
-      "Multimodal image & document reading",
+      "Concise summaries & text cleanup",
+      "Image & document reading",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: VERIFIED_MAX_OUTPUT_TOKENS,
+    maxOutputLabel: "Up to 65.5K tokens",
+    supportedInputs: ["Text", "Images", "Documents"],
+    supportedOutputs: ["Text", "Structured JSON"],
     availability: "available",
     isSelectableInChat: true,
     isAvailableInApi: true,
@@ -112,15 +194,22 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 1.8 Lite",
     family: "lite",
     category: "chat",
-    shortDescription: "Very fast and efficient primary Lite model",
+    shortDescription: "Primary high-speed Lite model for everyday intelligence",
     description:
-      "Primary high-efficiency Adi Astra Lite model built for fast everyday inference, lightweight coding, and instant responses.",
+      "Built by Adi Studios as the primary fast-response model in the Adi Astra Lite tier, 1.8 Lite pairs crisp speed and tuned orchestration for everyday conversation, quick code edits, translations, and responsive multimodal comprehension.",
+    bestFor: "Fast everyday chat, quick coding help, formatting, and high-throughput API calls",
     capabilities: [
       "High-throughput fast inference",
-      "Consistent everyday chat & drafting",
+      "Natural everyday chat & drafting",
       "Lightweight code & formatting help",
-      "Multimodal image, video & document reading",
+      "Multimodal image & document analysis",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: VERIFIED_MAX_OUTPUT_TOKENS,
+    maxOutputLabel: "Up to 65.5K tokens",
+    supportedInputs: ["Text", "Images", "Documents", "Audio"],
+    supportedOutputs: ["Text", "Structured JSON"],
     availability: "available",
     isSelectableInChat: true,
     isAvailableInApi: true,
@@ -138,15 +227,22 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 2.8 Flux",
     family: "flux",
     category: "chat",
-    shortDescription: "Flagship smart and balanced Flux reasoning model",
+    shortDescription: "Flagship balanced reasoning, coding & research model",
     description:
-      "Highest-priority Adi Astra Flux model combining fast responsiveness with strong multi-step reasoning, web synthesis, and full-stack coding.",
+      "The primary model in the Adi Astra Flux family, engineered by Adi Studios with intelligent orchestration to balance speed with multi-step reasoning, web-grounded synthesis, full-stack coding, and sharp visual comprehension.",
+    bestFor: "Daily workhorse tasks, coding, web research, visual inspection, and complex writing",
     capabilities: [
-      "Balanced speed & deep problem solving",
+      "Balanced speed & multi-step reasoning",
       "Full-stack coding & debugging",
-      "Web search synthesis & citations",
-      "Deep Thinking support",
+      "Cited web search synthesis",
+      "Visual, chart & PDF comprehension",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: VERIFIED_MAX_OUTPUT_TOKENS,
+    maxOutputLabel: "Up to 65.5K tokens",
+    supportedInputs: ["Text", "Images", "Documents", "Audio"],
+    supportedOutputs: ["Text", "Code", "Structured JSON"],
     availability: "available",
     isSelectableInChat: true,
     isAvailableInApi: true,
@@ -162,15 +258,22 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 2.5 Flux",
     family: "flux",
     category: "chat",
-    shortDescription: "Balanced all-round Flux reasoning & coding model",
+    shortDescription: "Versatile balanced Flux model for analysis & coding",
     description:
-      "Versatile Adi Astra Flux tier engineered for reliable daily reasoning, coding workflows, document analysis, and structured explanations.",
+      "Optimized by Adi Studios for consistent everyday reasoning and technical clarity, Adi Astra 2.5 Flux delivers dependable code generation, document breakdowns, structured explanations, and seamless Flux-family continuity.",
+    bestFor: "Structured explanations, document analysis, coding workflows, and steady API reliability",
     capabilities: [
-      "Balanced reasoning & clear structure",
-      "Code generation & technical analysis",
-      "Document, PDF & multimodal comprehension",
-      "Seamless Flux-family failover",
+      "Consistent reasoning & clear structure",
+      "Code generation & technical review",
+      "PDF & multimodal comprehension",
+      "Seamless Flux-family continuity",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: VERIFIED_MAX_OUTPUT_TOKENS,
+    maxOutputLabel: "Up to 65.5K tokens",
+    supportedInputs: ["Text", "Images", "Documents"],
+    supportedOutputs: ["Text", "Code", "Structured JSON"],
     availability: "available",
     isSelectableInChat: true,
     isAvailableInApi: true,
@@ -186,15 +289,22 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 2.2 Flux",
     family: "flux",
     category: "chat",
-    shortDescription: "Fast, dependable Flux continuity model",
+    shortDescription: "Responsive Flux model for tool calling & continuity",
     description:
-      "Dependable Adi Astra Flux model delivering responsive reasoning, tool calling, and continuity across the Flux family.",
+      "Tuned by Adi Studios for brisk turn-taking and dependable execution, Adi Astra 2.2 Flux supports interactive tool calls, visual analysis, artifact drafting, and resilient failover across the Flux tier.",
+    bestFor: "Responsive balanced chat, tool-assisted workflows, and Flux failover coverage",
     capabilities: [
-      "Fast balanced chat & analysis",
+      "Responsive balanced chat & analysis",
       "Tool & artifact generation support",
-      "Multimodal comprehension",
+      "Visual & document inspection",
       "Resilient Flux-family continuity",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: VERIFIED_MAX_OUTPUT_TOKENS,
+    maxOutputLabel: "Up to 65.5K tokens",
+    supportedInputs: ["Text", "Images", "Documents"],
+    supportedOutputs: ["Text", "Code", "Structured JSON"],
     availability: "available",
     isSelectableInChat: true,
     isAvailableInApi: true,
@@ -212,15 +322,22 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 3.5 Pro",
     family: "pro",
     category: "chat",
-    shortDescription: "Primary Adi Astra Pro deep reasoning flagship",
+    shortDescription: "Primary Pro flagship for deep analytical reasoning & STEM",
     description:
-      "Primary Adi Astra Pro model built for complex STEM derivations, rigorous software architecture, multi-file debugging, and expert verification.",
+      "Adi Studios' primary deep-reasoning model in the Adi Astra family, built for intricate STEM derivations, mathematical proofs, rigorous software architecture, multi-file root-cause debugging, and careful verification.",
+    bestFor: "Advanced STEM, math proofs, system design, complex debugging, and deep research",
     capabilities: [
       "Deep multi-step analytical reasoning",
       "Complex STEM, math & proofs",
-      "Enterprise software architecture",
+      "Production software architecture",
       "Deep Thinking & verification",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: VERIFIED_MAX_OUTPUT_TOKENS,
+    maxOutputLabel: "Up to 65.5K tokens",
+    supportedInputs: ["Text", "Images", "Documents", "Code"],
+    supportedOutputs: ["Text", "Code", "Structured JSON"],
     availability: "available",
     isSelectableInChat: true,
     isAvailableInApi: true,
@@ -236,15 +353,22 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 3.1 Pro",
     family: "pro",
     category: "chat",
-    shortDescription: "High-capacity Adi Astra Pro extended-reasoning model",
+    shortDescription: "Extra-high thinking Pro model for intricate synthesis",
     description:
-      "High-capacity Adi Astra Pro model supporting extra-high thinking depth for intricate reasoning, long-context synthesis, and Pro-family continuity.",
+      "Designed by Adi Studios for extended analytical depth, Adi Astra 3.1 Pro unlocks extra-high thinking effort to dissect difficult problems, synthesize dense technical material, and keep the Pro tier resilient.",
+    bestFor: "Extended technical reasoning, strategic problem decomposition, and deep synthesis",
     capabilities: [
       "Extra-high reasoning effort support",
       "Deep technical & strategic analysis",
-      "Long-context problem decomposition",
+      "Dense document decomposition",
       "Seamless Pro-family failover",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: VERIFIED_MAX_OUTPUT_TOKENS,
+    maxOutputLabel: "Up to 65.5K tokens",
+    supportedInputs: ["Text", "Images", "Documents", "Code"],
+    supportedOutputs: ["Text", "Code", "Structured JSON"],
     availability: "available",
     isSelectableInChat: true,
     isAvailableInApi: true,
@@ -265,12 +389,19 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     shortDescription: "Next-generation flagship frontier model — Coming Soon",
     description:
       "Adi Studios' upcoming flagship tier designed for frontier reasoning, multimodal synthesis, and next-generation engineering workflows. Currently under development and not yet active for chat or API inference.",
+    bestFor: "Roadmap preview — upcoming frontier reasoning and multimodal tasks",
     capabilities: [
       "Next-generation frontier reasoning",
-      "Flagship multimodal & spatial understanding",
-      "Autonomous complex engineering planning",
+      "Flagship multimodal understanding",
+      "Complex engineering planning",
       "Extended high-precision synthesis",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: null,
+    maxOutputLabel: "Not specified",
+    supportedInputs: ["Text", "Images", "Documents", "Audio"],
+    supportedOutputs: ["Text", "Code"],
     availability: ENABLE_ADI_ASTRA_ULTRA_4 ? "available" : "coming_soon",
     isSelectableInChat: ENABLE_ADI_ASTRA_ULTRA_4,
     isAvailableInApi: ENABLE_ADI_ASTRA_ULTRA_4,
@@ -286,15 +417,23 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Codex 2.0",
     family: "codex",
     category: "specialized",
-    shortDescription: "Full-stack software engineering model powered by many combined Codex LLMs",
+    shortDescription: "Full-stack software engineering orchestrator for Adi Codex Studio",
     description:
-      "Specialized flagship coding architecture model powering Adi Codex Studio — powered by many combined Codex LLMs with XHigh deep architectural reasoning for multi-file project synthesis, root-cause debugging, refactoring, and verified builds.",
+      "Dedicated software engineering model engineered by Adi Studios using combined coding model orchestration and custom build verification pipelines. Built to navigate multi-file repositories, isolate root causes, refactor safely, and ship verified apps in Codex Studio.",
+    bestFor: "Multi-file app engineering, automated debugging, refactoring, and build verification",
     capabilities: [
-      "Powered by many combined Codex LLMs",
-      "XHigh deep architectural reasoning",
       "Multi-file workspace engineering",
+      "XHigh deep architectural reasoning",
       "Root-cause debugging & verification",
+      "Live sandbox preview integration",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: VERIFIED_MAX_OUTPUT_TOKENS,
+    maxOutputLabel: "Up to 65.5K tokens",
+    processingLimit: "78K–110K chars compacted workspace context",
+    supportedInputs: ["Text", "Code", "Project Files", "Images"],
+    supportedOutputs: ["Code", "File Patches", "Text"],
     availability: "available",
     isSelectableInChat: false,
     isAvailableInApi: false,
@@ -304,65 +443,28 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     defaultThinkingLevel: "HIGH",
   },
   {
-    publicId: "adi-astra-1.0-vision",
-    displayName: "Adi Vision 1.0",
-    family: "vision",
-    category: "specialized",
-    shortDescription: "Multimodal visual, OCR, chart & document intelligence",
-    description:
-      "Multimodal visual understanding capability for screenshots, photos, handwritten math, UI inspections, charts, and PDF/DOCX attachments.",
-    capabilities: [
-      "OCR & diagram reading",
-      "Screenshot & UI inspection",
-      "PDF, DOCX & multi-image comprehension",
-      "Live camera visual understanding",
-    ],
-    availability: "available",
-    isSelectableInChat: false,
-    isAvailableInApi: false,
-    statusBadge: "Available",
-    supportsDeepThinking: false,
-    maxThinkingLevel: "MEDIUM",
-    defaultThinkingLevel: "LOW",
-  },
-  {
-    publicId: "adi-astra-1.0-voice",
-    displayName: "Adi Astra 1.0 Voice",
-    family: "voice",
-    category: "specialized",
-    shortDescription: "Core voice foundation powering all Live Call, TTS & STT models",
-    description:
-      "Core real-time audio & vocal foundation powering and supporting all Adi Astra Live Call models (Adi Astra 2.2 Live and Adi Astra 2.5 Live Extended Thinking), expressive neural TTS (Adi TTS 1.0), and live multilingual STT (Adi STT 1.0).",
-    capabilities: [
-      "Powers all Live Call, TTS & STT pipelines",
-      "6 unique Adi voice personalities",
-      "Natural conversational turn-taking & interruption",
-      "22+ regional & global languages",
-    ],
-    availability: "available",
-    isSelectableInChat: false,
-    isAvailableInApi: false,
-    isMediaApiAvailable: true,
-    apiEndpoints: ["/api/v1/audio/generations"],
-    statusBadge: "Available",
-    supportsDeepThinking: true,
-    maxThinkingLevel: "HIGH",
-    defaultThinkingLevel: "LOW",
-  },
-  {
     publicId: "adi-astra-2.2-live",
-    displayName: "Adi Astra 2.2 Live",
+    displayName: "Adi Astra 3.2 Live",
     family: "live",
     category: "specialized",
-    shortDescription: "Real-time Live Call model powered by many combined LLMs & Adi Astra 1.0 Voice",
+    shortDescription: "Low-latency real-time duplex voice & camera conversation model",
     description:
-      "Fast, natural real-time duplex voice and camera Live Call model powered by many combined LLMs for the best performance and reasoning, and supported by the Adi Astra 1.0 Voice model.",
+      "Engineered by Adi Studios for fast, natural two-way voice and live camera dialogue. Adi Astra 3.2 Live combines real-time audio streaming, instant interruption handling, live web lookup, and adaptive personality orchestration for fluid conversations.",
+    bestFor: "Real-time voice chats, hands-free camera Q&A, language practice, and instant tutoring",
     capabilities: [
-      "Ultra-low latency duplex Live Calls",
-      "Live camera & real-time web search",
-      "Powered by many combined LLMs",
-      "Supported by Adi Astra 1.0 Voice",
+      "Fast duplex voice conversations",
+      "Live camera visual understanding",
+      "Natural interruption & turn-taking",
+      "Real-time web search & memory tools",
     ],
+    aliases: ["adi-astra-live"],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: null,
+    maxOutputLabel: "Real-time audio stream",
+    processingLimit: "Real-time 16 kHz input / 24 kHz output audio + 1 FPS camera",
+    supportedInputs: ["Live Audio (PCM 16kHz)", "Live Camera (JPEG)", "Text"],
+    supportedOutputs: ["Live Audio (PCM 24kHz)", "Live Transcript"],
     availability: "available",
     isSelectableInChat: false,
     isAvailableInApi: false,
@@ -373,19 +475,28 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     providerModelId: "gemini-3.8-live",
   },
   {
-    publicId: "adi-astra-2.5-live-extended",
-    displayName: "Adi Astra 2.5 Live Extended Thinking",
+    publicId: "adi-astra-3.5-live-deep",
+    displayName: "Adi Astra 3.5 Live Deep",
     family: "live",
     category: "specialized",
-    shortDescription: "Deep-reasoning Live Call model powered by many combined LLMs & Adi Astra 1.0 Voice",
+    shortDescription: "Deep-reasoning extended thinking model for Live Calls",
     description:
-      "Extended-thinking real-time Live Call model powered by many combined LLMs for deeper reasoning, complex problem solving, and multi-step live analysis — supported by Adi Astra 1.0 Voice.",
+      "Adi Studios' extended-thinking real-time Live Call model, pairing natural spoken dialogue and live camera inspection with deliberate multi-step analytical reasoning for complex questions asked out loud.",
+    bestFor: "Hard STEM walkthroughs, complex live problem solving, and detailed camera analysis",
     capabilities: [
-      "Deep real-time voice reasoning & analysis",
-      "Complex STEM & multi-turn camera logic",
-      "Powered by many combined LLMs",
-      "Supported by Adi Astra 1.0 Voice",
+      "Deep real-time voice reasoning",
+      "Multi-step STEM & camera analysis",
+      "Non-blocking live web & memory tools",
+      "Adaptive spoken clarity without jargon",
     ],
+    aliases: ["adi-astra-2.5-live-extended", "adi-astra-live-deep"],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: null,
+    maxOutputLabel: "Real-time audio stream",
+    processingLimit: "Real-time 16 kHz input / 24 kHz output audio + 1 FPS camera",
+    supportedInputs: ["Live Audio (PCM 16kHz)", "Live Camera (JPEG)", "Text"],
+    supportedOutputs: ["Live Audio (PCM 24kHz)", "Live Transcript"],
     availability: "available",
     isSelectableInChat: false,
     isAvailableInApi: false,
@@ -396,19 +507,28 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     providerModelId: "gemini-3.8-live-extended-thinking",
   },
   {
-    publicId: "adi-astra-1.0-tts",
-    displayName: "Adi TTS 1.0",
+    publicId: "adi-astra-3.1-tts",
+    displayName: "Adi Astra 3.1 TTS",
     family: "tts",
     category: "specialized",
-    shortDescription: "Expressive 6-personality TTS powered by Adi Astra 1.0 Voice",
+    shortDescription: "Expressive multilingual text-to-speech across 6 Adi voices",
     description:
-      "Expressive neural voice synthesis supported and powered by Adi Astra 1.0 Voice across the 6 official Adi AI voices (Nova, Luna, Sol, Zypher, Kairo, Iris).",
+      "Proprietary neural speech synthesis pipeline orchestrated by Adi Studios to deliver natural phrasing, regional Indian and global accents, and streaming playback across all six Adi AI voices (Nova, Luna, Sol, Zypher, Kairo, and Iris).",
+    bestFor: "Read-aloud responses, multilingual voiceovers, accessibility audio, and TTS API apps",
     capabilities: [
-      "Powered by Adi Astra 1.0 Voice",
-      "6 unique Adi voice personalities",
-      "Streaming long-form audio playback",
-      "Multilingual pronunciation clarity",
+      "6 expressive Adi voice personalities",
+      "Streaming low-latency audio playback",
+      "22+ regional & global languages",
+      "Automatic tone & cadence styling",
     ],
+    aliases: ["adi-astra-1.0-tts", "adi-astra-1.0-voice"],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: null,
+    maxOutputLabel: "Audio waveform",
+    processingLimit: "Up to 3,500 characters per synthesis request",
+    supportedInputs: ["Text", "Voice Preset", "Language Code"],
+    supportedOutputs: ["Audio (WAV / PCM 24kHz stream)"],
     availability: "available",
     isSelectableInChat: false,
     isAvailableInApi: false,
@@ -420,19 +540,28 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     defaultThinkingLevel: "LOW",
   },
   {
-    publicId: "adi-astra-1.0-stt",
-    displayName: "Adi STT 1.0",
+    publicId: "adi-astra-3.1-stt",
+    displayName: "Adi Astra 3.1 STT/Transcribe",
     family: "stt",
     category: "specialized",
-    shortDescription: "Multilingual voice dictation & STT powered by Adi Astra 1.0 Voice",
+    shortDescription: "Accurate multilingual speech-to-text & transcription model",
     description:
-      "In-app real-time speech recognition and dictation pipeline supported and powered by Adi Astra 1.0 Voice, converting spoken queries across languages into clean editable text.",
+      "Real-time voice dictation and audio transcription pipeline developed by Adi Studios, converting spoken audio across global and regional languages into clean, punctuated, editable text inside chat and developer API workflows.",
+    bestFor: "Voice dictation, meeting note capture, multilingual transcription, and STT API apps",
     capabilities: [
-      "Powered by Adi Astra 1.0 Voice",
-      "Continuous browser voice dictation",
+      "Real-time browser voice dictation",
+      "Uploaded audio clip transcription",
       "Multilingual BCP-47 language routing",
-      "Real-time interim transcript cleanup",
+      "Clean punctuation & interim cleanup",
     ],
+    aliases: ["adi-astra-1.0-stt"],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: null,
+    maxOutputLabel: "Transcribed text",
+    processingLimit: "Standard short-to-medium audio clips & live dictation",
+    supportedInputs: ["Audio (WAV / MP3 / WebM / PCM)"],
+    supportedOutputs: ["Text Transcript"],
     availability: "available",
     isSelectableInChat: false,
     isAvailableInApi: false,
@@ -450,13 +579,21 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     category: "specialized",
     shortDescription: "Creative image generation & visual editing pipeline",
     description:
-      "Creative visual synthesis pipeline supporting aspect-ratio controlled image generation, reference editing, and HTML/SVG graphic rendering.",
+      "Visual synthesis pipeline orchestrated by Adi Studios with intelligent prompt enhancement, composition planning, aspect-ratio controls, and reference-guided editing for crisp artwork, product concepts, and creative scenes.",
+    bestFor: "Image creation, concept visuals, aspect-ratio graphics, and reference-guided edits",
     capabilities: [
       "Custom aspect ratio rendering",
-      "Prompt enhancement & scene planning",
+      "Smart scene & prompt enhancement",
       "Reference image editing workflows",
-      "Puter & configured provider routing",
+      "High-resolution raster output",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: null,
+    maxOutputLabel: "Image asset",
+    processingLimit: "Prompt-driven generation & single/multi-reference edits",
+    supportedInputs: ["Text Prompt", "Reference Images"],
+    supportedOutputs: ["Image (PNG / JPEG / WebP)"],
     availability: "available",
     isSelectableInChat: false,
     isAvailableInApi: false,
@@ -472,15 +609,23 @@ export const ADI_ASTRA_MODELS: AdiAstraModelSpec[] = [
     displayName: "Adi Astra 3D Ultra",
     family: "3d",
     category: "specialized",
-    shortDescription: "Multi-Tool AI 3D Creation Engine powered by many combined LLMs",
+    shortDescription: "Multi-tool AI 3D creation engine for meshes, textures & export",
     description:
-      "Dedicated multi-tool AI 3D creation engine developed by Adi Studios and powered by many combined LLMs orchestrating Astra 3D Planner, Procedural Generator, Geometry Builder, AST-sandboxed Blender Generator, Texture Studio, Mesh Inspector & Repair, Export Studio, plus optional fal.ai and Tripo cloud synthesis.",
+      "Dedicated multi-tool 3D creation engine developed by Adi Studios that combines planning, procedural geometry building, sandboxed script generation, PBR texture synthesis, automated mesh inspection/repair, and optional cloud 3D conversion.",
+    bestFor: "Text-to-3D, Image-to-3D, PBR asset authoring, and GLB/OBJ/STL mesh export",
     capabilities: [
-      "Combined-LLM multi-tool planning, inspection & 3-pass auto-repair",
-      "Local $0 Procedural, CAD Geometry & Blender bpy synthesis",
-      "Procedural PBR textures, UV mapping & GLB/GLTF/OBJ/STL export",
-      "Optional fal.ai & Tripo cloud Image-to-3D, Multi-view & Enhancement",
+      "Multi-tool planning & mesh auto-repair",
+      "Procedural, CAD & script 3D synthesis",
+      "Procedural PBR textures & UV mapping",
+      "GLB, GLTF, OBJ & STL export",
     ],
+    contextWindowTokens: null,
+    contextWindowLabel: "Not specified",
+    maxOutputTokens: null,
+    maxOutputLabel: "3D mesh asset",
+    processingLimit: "Up to 200K target faces on cloud enhancement",
+    supportedInputs: ["Text Prompt", "Reference Images", "Multi-view Images"],
+    supportedOutputs: ["3D Mesh (GLB / GLTF / OBJ / STL)"],
     availability: "available",
     isSelectableInChat: false,
     isAvailableInApi: false,
@@ -557,7 +702,7 @@ export function getAdiAstraToolCapabilities(spec: AdiAstraModelSpec): AdiAstraTo
         supportsAgentToolLoop: true,
         supportsWebSearch: true,
         supportsVision: true,
-        toolCallingNote: "Supports native provider function calling and full AUTE multi-step agent orchestration.",
+        toolCallingNote: "Supports native function calling, visual inspection, web search, and multi-step orchestration.",
       };
     case "live":
       return {
@@ -566,16 +711,7 @@ export function getAdiAstraToolCapabilities(spec: AdiAstraModelSpec): AdiAstraTo
         supportsAgentToolLoop: false,
         supportsWebSearch: true,
         supportsVision: true,
-        toolCallingNote: "Supports real-time live session tool declarations (search, calculation, canvas).",
-      };
-    case "vision":
-      return {
-        supportsNativeToolCalling: false,
-        supportsParallelToolCalls: false,
-        supportsAgentToolLoop: false,
-        supportsWebSearch: false,
-        supportsVision: true,
-        toolCallingNote: "Specialized visual inspection capability; tool orchestration is handled by paired chat models.",
+        toolCallingNote: "Supports real-time Live Call tool execution (web search, memory, and device actions).",
       };
     case "3d":
       return {
@@ -584,8 +720,9 @@ export function getAdiAstraToolCapabilities(spec: AdiAstraModelSpec): AdiAstraTo
         supportsAgentToolLoop: true,
         supportsWebSearch: false,
         supportsVision: true,
-        toolCallingNote: "Dedicated Multi-Tool 3D Engine powered by many combined LLMs (Planner, Procedural, Geometry Builder, Blender bpy, Texture Studio, Mesh Inspector & Repair, Export Studio, plus fal.ai / Tripo cloud).",
+        toolCallingNote: "Dedicated multi-tool 3D pipeline (Planner, Procedural, CAD Geometry, Script Builder, Textures, Mesh Repair & Export).",
       };
+    case "vision":
     case "voice":
     case "tts":
     case "stt":
@@ -597,7 +734,7 @@ export function getAdiAstraToolCapabilities(spec: AdiAstraModelSpec): AdiAstraTo
         supportsAgentToolLoop: false,
         supportsWebSearch: false,
         supportsVision: false,
-        toolCallingNote: "Specialized media/audio capability without general function-calling loops.",
+        toolCallingNote: "Specialized media/audio pipeline without general function-calling loops.",
       };
   }
 }
@@ -606,6 +743,11 @@ export function toPublicAdiAstraModel(spec: AdiAstraModelSpec): PublicAdiAstraMo
   const defaultEndpoints: ApiEndpointPath[] =
     spec.apiEndpoints ||
     (spec.isAvailableInApi && spec.category === "chat" ? ["/api/v1/chat/completions"] : []);
+  const contextWindowTokens =
+    typeof spec.contextWindowTokens === "number" ? spec.contextWindowTokens : null;
+  const maxOutputTokens =
+    typeof spec.maxOutputTokens === "number" ? spec.maxOutputTokens : null;
+
   return {
     publicId: spec.publicId,
     displayName: spec.displayName,
@@ -613,7 +755,16 @@ export function toPublicAdiAstraModel(spec: AdiAstraModelSpec): PublicAdiAstraMo
     category: spec.category,
     shortDescription: spec.shortDescription,
     description: spec.description,
+    bestFor: spec.bestFor,
     capabilities: spec.capabilities,
+    aliases: spec.aliases || [],
+    contextWindowTokens,
+    contextWindowLabel: spec.contextWindowLabel || formatTokenCount(contextWindowTokens),
+    maxOutputTokens,
+    maxOutputLabel: spec.maxOutputLabel || formatTokenCount(maxOutputTokens),
+    processingLimit: spec.processingLimit || null,
+    supportedInputs: spec.supportedInputs,
+    supportedOutputs: spec.supportedOutputs,
     availability: spec.availability,
     isSelectableInChat: spec.isSelectableInChat,
     isAvailableInApi: spec.isAvailableInApi,
@@ -653,8 +804,6 @@ export function normalizeAdiAstraFamily(value?: string | null): AdiAstraChatFami
   const v = (value || "").toLowerCase().trim();
   if (v === "lite" || v === "adi-lite" || v === "adi lite") return "lite";
   if (v === "pro" || v === "adi-pro" || v === "adi pro" || v === "pro-deep") return "pro";
-  // Legacy "flash", "standard", "plus", "auto", "flux" all normalize cleanly to "flux"
-  // when Adi AI engine is active unless Lite/Pro was explicitly selected.
   return "flux";
 }
 
@@ -671,8 +820,17 @@ export function getProviderModelsForFamily(family: AdiAstraChatFamily): string[]
     .filter(Boolean);
 }
 
-export function getAdiAstraModelByPublicId(publicId: string): AdiAstraModelSpec | undefined {
+export function resolveCanonicalAdiAstraId(publicId: string): string {
   const norm = (publicId || "").toLowerCase().trim();
+  if (LEGACY_MODEL_ALIASES[norm]) return LEGACY_MODEL_ALIASES[norm];
+  const aliasMatch = ADI_ASTRA_MODELS.find((m) =>
+    (m.aliases || []).some((a) => a.toLowerCase() === norm)
+  );
+  return aliasMatch ? aliasMatch.publicId : norm;
+}
+
+export function getAdiAstraModelByPublicId(publicId: string): AdiAstraModelSpec | undefined {
+  const norm = resolveCanonicalAdiAstraId(publicId);
   return ADI_ASTRA_MODELS.find((m) => m.publicId.toLowerCase() === norm);
 }
 
@@ -703,7 +861,7 @@ export interface AdiAstraApiResolution {
 
 /**
  * Resolves a public model identifier sent to /v1/chat/completions cleanly
- * with strict intra-family failover and Coming Soon protection.
+ * with strict intra-family failover, legacy alias support, and Coming Soon protection.
  */
 export function resolveAdiAstraApiModel(requestedModel: string): AdiAstraApiResolution {
   const norm = (requestedModel || "").toLowerCase().trim();
@@ -723,7 +881,7 @@ export function resolveAdiAstraApiModel(requestedModel: string): AdiAstraApiReso
     }
   }
 
-  // Exact adi-astra-* public model IDs
+  // Exact adi-astra-* public model IDs (including backward-compatible aliases)
   const exact = getAdiAstraModelByPublicId(norm);
   if (exact) {
     if (exact.availability === "coming_soon" || !exact.isAvailableInApi) {
@@ -778,9 +936,14 @@ export function resolveAdiAstraApiModel(requestedModel: string): AdiAstraApiReso
 }
 
 export function resolveAdiAstraLiveModel(thinkingLevel?: string | null): AdiAstraModelSpec {
-  const isExtended = (thinkingLevel || "").toLowerCase().trim() === "extended" ||
-    (thinkingLevel || "").toLowerCase().trim() === "adi-astra-2.5-live-extended";
-  const targetId = isExtended ? "adi-astra-2.5-live-extended" : "adi-astra-2.2-live";
+  const norm = (thinkingLevel || "").toLowerCase().trim();
+  const isExtended =
+    norm === "extended" ||
+    norm === "deep" ||
+    norm === "live_deep" ||
+    norm === "adi-astra-3.5-live-deep" ||
+    norm === "adi-astra-2.5-live-extended" ||
+    norm === "adi-astra-live-deep";
+  const targetId = isExtended ? "adi-astra-3.5-live-deep" : "adi-astra-2.2-live";
   return ADI_ASTRA_MODELS.find((m) => m.publicId === targetId) || ADI_ASTRA_MODELS[0];
 }
-

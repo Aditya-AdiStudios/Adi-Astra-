@@ -103,6 +103,8 @@ async function startServer() {
     { createSupabaseRoutes },
     { createPuterRoutes },
     { createCreativeRoutes },
+    { createNotificationRoutes },
+    { startNotificationScheduler },
   ] = await Promise.all([
     import("./src/server/plugins/pluginRoutes.js"),
     import("./src/server/codexRoutes.js"),
@@ -137,6 +139,8 @@ async function startServer() {
     import("./src/server/routes/supabaseRoutes.js"),
     import("./src/server/routes/puterRoutes.js"),
     import("./src/server/routes/creativeRoutes.js"),
+    import("./src/server/notifications/notificationRoutes.js"),
+    import("./src/server/notifications/notificationService.js"),
   ]).catch((err) => {
     bootstrapError = err instanceof Error ? err : new Error(String(err));
     isBootstrapped = true;
@@ -203,6 +207,8 @@ async function startServer() {
   app.use(createAutomationRoutes({ authAdmin: resolvedAuthAdmin }));
   app.use(createCustomToolsRoutes({ authAdmin: resolvedAuthAdmin }));
   app.use(createAuteRoutes({ authAdmin: resolvedAuthAdmin }));
+  app.use(createNotificationRoutes({ authAdmin: resolvedAuthAdmin }));
+  startNotificationScheduler();
 
   // =========================================================================
   // Codex 2.0 Autonomous Coding Agent & Multi-Framework Sandbox Routes
@@ -345,11 +351,15 @@ async function startServer() {
       const languageScript = liveURL.searchParams.get("languageScript") || "";
       const requestedThinking = liveURL.searchParams.get("thinkingLevel") || "standard";
 
-      // Verify exact model mapping (Adi Astra 2.2 Live / 2.5 Live Extended -> verified Live API endpoints)
+      // Verify exact model mapping (Adi Astra 3.2 Live / 3.5 Live Deep -> verified Live API endpoints)
       if (
         requestedModel === "gemini-3.8-live-extended-thinking" ||
+        requestedModel === "adi-astra-3.5-live-deep" ||
         requestedModel === "adi-astra-2.5-live-extended" ||
+        requestedModel === "adi-astra-live-deep" ||
+        requestedAdiModel === "adi-astra-3.5-live-deep" ||
         requestedAdiModel === "adi-astra-2.5-live-extended" ||
+        requestedAdiModel === "adi-astra-live-deep" ||
         requestedThinking === "extended"
       ) {
         currentModelId = "gemini-3.8-live-extended-thinking";
@@ -357,7 +367,7 @@ async function startServer() {
         currentModelId = "gemini-3.8-live";
       }
 
-      // Wait briefly (up to 1200ms) for client's initial { type: "init", memoryContext, ... } packet
+      // Wait briefly (up to 200ms) for client's synchronous { type: "init", memoryContext, ... } packet
       // while buffering any early audio/video messages so nothing is lost.
       const earlyQueue: any[] = [];
       let initPayload: {
@@ -381,7 +391,7 @@ async function startServer() {
           clientWs.off("message", earlyListener);
           resolve();
         };
-        const timer = setTimeout(finish, 1200);
+        const timer = setTimeout(finish, 200);
         const earlyListener = (raw: any) => {
           try {
             const parsed = JSON.parse(raw.toString());
@@ -406,13 +416,13 @@ async function startServer() {
 
       const isExtendedThinking = currentModelId === "gemini-3.8-live-extended-thinking";
       const liveEngine = requestedEngine === "gemini" ? "gemini" : "adi_ai";
-      const astraLivePublicId = isExtendedThinking ? "adi-astra-2.5-live-extended" : "adi-astra-2.2-live";
+      const astraLivePublicId = isExtendedThinking ? "adi-astra-3.5-live-deep" : "adi-astra-2.2-live";
       const astraLiveDisplayName = isExtendedThinking
-        ? "Adi Astra 2.5 Live Extended Thinking"
-        : "Adi Astra 2.2 Live";
+        ? "Adi Astra 3.5 Live Deep"
+        : "Adi Astra 3.2 Live";
       const liveBackendDescription =
         liveEngine === "adi_ai"
-          ? `${astraLiveDisplayName} (${astraLivePublicId}, powered by many combined LLMs to provide the best performance and reasoning, supported & powered by Adi Astra 1.0 Voice adi-astra-1.0-voice)`
+          ? `${astraLiveDisplayName} (${astraLivePublicId}, developed by Adi Studios through combined model technologies, custom engineering, and real-time voice orchestration)`
           : isExtendedThinking
             ? "Gemini 4.2 Live Extended"
             : "Gemini 4.2 Live";
@@ -761,11 +771,16 @@ async function startServer() {
       };
 
       const connectLiveWithKey = (apiKey: string, apiVersion: "v1beta" | "v1alpha") =>
-        getLiveAIForKey(apiKey, apiVersion).live.connect({
-          model: currentModelId,
-          config: configObj,
-          callbacks: liveCallbacks,
-        });
+        Promise.race([
+          getLiveAIForKey(apiKey, apiVersion).live.connect({
+            model: currentModelId,
+            config: configObj,
+            callbacks: liveCallbacks,
+          }),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error("Live session handshake timed out.")), 12000)
+          ),
+        ]);
 
       let lastLiveConnectErr: any = null;
       for (const liveKeyEntry of liveKeyPool) {
@@ -883,7 +898,7 @@ async function startServer() {
           model: currentModelId,
           astraModelId: astraLivePublicId,
           astraModelName: astraLiveDisplayName,
-          voiceFoundation: "adi-astra-1.0-voice",
+          voicePipeline: "adi-astra-3.1-tts",
           audioState: "NO_AUDIO",
           memoriesLoaded: Boolean(initPayload.memoryContext),
           thinking: isExtendedThinking ? "EXTENDED" : "STANDARD",

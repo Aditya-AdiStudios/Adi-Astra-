@@ -22,7 +22,7 @@ const MEDIA_STORE = "media_cache";
 export const MAX_MEDIA_CACHE_ENTRIES = 100;
 export const MAX_MEDIA_CACHE_BYTES = 50 * 1024 * 1024; // 50 MB
 export const DEFAULT_CACHE_MAX_AGE_DAYS = 14;
-export const STORAGE_MIGRATION_FLAG = "adi_storage_dedup_migrated_v1";
+export const STORAGE_MIGRATION_FLAG = "adi_storage_dedup_migrated_v2";
 
 export interface MediaCacheRecord {
   mediaId: string; // canonical `sha256:<hex>` key
@@ -196,7 +196,7 @@ function estimateRecordBytes(value: any): number {
   const walk = (v: any) => {
     if (v == null) return;
     if (typeof v === "string") {
-      bytes += v.length * 2; // UTF-16 worst-case estimate
+      bytes += v.length; // UTF-8 byte estimate for typical JSON/ASCII text
       return;
     }
     if (typeof v === "number" || typeof v === "boolean") {
@@ -1605,6 +1605,9 @@ export async function runFullCacheCleanup(
   // 2. Deduplicate `media_cache` by content hash
   const dedupRes = await deduplicateMediaStoreInternal(db);
 
+  // 2b. Downscale any oversized image Blobs (>500 KB) still sitting in `media_cache`
+  const downscaleRes = await downscaleOversizedMediaBlobs(db);
+
   // 3. Remove unreferenced media & expired entries (> maxAgeDays, never referenced)
   const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
   const records = await getAllMediaRecords(db);
@@ -1649,7 +1652,7 @@ export async function runFullCacheCleanup(
   const after = await getIndexedDbMediaUsage();
   const idbFreed = Math.max(
     before.bytes - after.bytes,
-    legacyRes.freedBytes + dedupRes.freedBytes + prunedBytes + evictRes.freedBytes
+    legacyRes.freedBytes + dedupRes.freedBytes + downscaleRes.freedBytes + prunedBytes + evictRes.freedBytes
   );
   const totalFreed = idbFreed + swRes.freedBytes;
 
@@ -1665,6 +1668,139 @@ export async function runFullCacheCleanup(
     beforeBytes: before.bytes,
     afterBytes: after.bytes,
   };
+}
+
+/**
+ * Looks up the real MIME type of a stored `media_cache` record by key, URL, or alias.
+ */
+export async function getMediaRecordMimeType(idOrUrl: string): Promise<string | null> {
+  if (!idOrUrl) return null;
+  const cleanKey = extractMediaId(idOrUrl);
+  try {
+    const db = await getDB();
+    return await new Promise<string | null>((resolve) => {
+      try {
+        const tx = db.transaction(MEDIA_STORE, "readonly");
+        const store = tx.objectStore(MEDIA_STORE);
+        const directReq = store.get(cleanKey);
+        directReq.onsuccess = () => {
+          const hit = directReq.result as MediaCacheRecord | undefined;
+          if (hit?.mimeType || hit?.blob?.type) {
+            resolve(hit.mimeType || hit.blob.type);
+            return;
+          }
+          const cursorReq = store.openCursor();
+          cursorReq.onsuccess = (e) => {
+            const cursor = (e.target as IDBRequest<IDBCursorWithValue | null>).result;
+            if (cursor) {
+              const val = cursor.value as MediaCacheRecord;
+              if (
+                (Array.isArray(val.aliases) && (val.aliases.includes(cleanKey) || val.aliases.includes(idOrUrl))) ||
+                val.downloadURL === idOrUrl
+              ) {
+                resolve(val.mimeType || val.blob?.type || null);
+                return;
+              }
+              cursor.continue();
+            } else {
+              resolve(null);
+            }
+          };
+          cursorReq.onerror = () => resolve(null);
+        };
+        directReq.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Re-encodes any oversized existing image Blobs (> 500 KB) already inside `media_cache`
+ * down to <= 1600px WebP quality 0.82 (<= 500 KB), regenerates their 256px thumbnail,
+ * and keeps every old ID/alias intact so ZERO existing chat or gallery references break.
+ */
+async function downscaleOversizedMediaBlobs(
+  db: IDBDatabase
+): Promise<{ downscaledCount: number; freedBytes: number }> {
+  let downscaledCount = 0;
+  let freedBytes = 0;
+  if (typeof document === "undefined") return { downscaledCount, freedBytes };
+
+  const records = await getAllMediaRecords(db);
+  for (const rec of records) {
+    if (!rec?.blob || !(rec.blob instanceof Blob)) continue;
+    const mime = (rec.mimeType || rec.blob.type || "").toLowerCase();
+    if (!mime.startsWith("image/") || mime.includes("svg")) continue;
+    if (rec.blob.size <= DEFAULT_TARGET_MAX_BYTES) continue;
+
+    try {
+      const oldSize = getMediaRecordSize(rec);
+      const opt = await downscaleImageToBlob(rec.blob, {
+        maxEdge: DEFAULT_IMAGE_MAX_EDGE,
+        quality: DEFAULT_IMAGE_QUALITY,
+        targetMaxBytes: DEFAULT_TARGET_MAX_BYTES,
+      });
+      if (opt.blob.size >= rec.blob.size) continue;
+
+      const newHashKey = await computeContentHashKey(opt.blob);
+      const newThumb = await createThumbnailBlob(opt.blob);
+      const mergedAliases = new Set<string>(rec.aliases || []);
+      if (rec.mediaId !== newHashKey) mergedAliases.add(rec.mediaId);
+
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction(MEDIA_STORE, "readwrite");
+          const store = tx.objectStore(MEDIA_STORE);
+          const getExisting = store.get(newHashKey);
+          getExisting.onsuccess = () => {
+            const existing = getExisting.result as MediaCacheRecord | undefined;
+            if (existing) {
+              const allAliases = new Set<string>(existing.aliases || []);
+              mergedAliases.forEach((a) => allAliases.add(a));
+              store.put({
+                ...existing,
+                aliases: Array.from(allAliases),
+                downloadURL: existing.downloadURL || sanitizeDownloadUrlForStore(rec.downloadURL),
+                thumbnailBlob: existing.thumbnailBlob || newThumb || null,
+                lastAccessedAt: Math.max(existing.lastAccessedAt || 0, rec.lastAccessedAt || 0),
+              });
+            } else {
+              store.put({
+                ...rec,
+                mediaId: newHashKey,
+                blob: opt.blob,
+                thumbnailBlob: newThumb || rec.thumbnailBlob || null,
+                mimeType: opt.blob.type || "image/webp",
+                size: opt.blob.size,
+                width: opt.width || rec.width,
+                height: opt.height || rec.height,
+                downloadURL: sanitizeDownloadUrlForStore(rec.downloadURL),
+                aliases: Array.from(mergedAliases),
+              });
+            }
+            if (rec.mediaId !== newHashKey) {
+              store.delete(rec.mediaId);
+              revokeCachedObjectUrls(rec.mediaId);
+            }
+          };
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+
+      const newSize = opt.blob.size + (newThumb?.size || 0);
+      freedBytes += Math.max(0, oldSize - newSize);
+      downscaledCount++;
+    } catch {}
+  }
+
+  return { downscaledCount, freedBytes };
 }
 
 /**
@@ -1747,6 +1883,9 @@ export async function runStorageDedupMigration(): Promise<{
     // Step C: Deduplicate `media_cache` by SHA-256 content hash & strip base64 from `downloadURL`
     const dedupRes = await deduplicateMediaStoreInternal(db);
 
+    // Step C2: Downscale any pre-existing oversized image Blobs (> 500 KB) inside `media_cache`
+    const downscaleRes = await downscaleOversizedMediaBlobs(db);
+
     // Step D: Drop redundant Cache Storage entries (adi-images-cache) while preserving workbox-precache-*
     const swRes = await clearRedundantCacheStorage();
 
@@ -1760,7 +1899,7 @@ export async function runStorageDedupMigration(): Promise<{
     localStorage.setItem(STORAGE_MIGRATION_FLAG, "1");
 
     console.info(
-      `[AdiStorageMigration] Complete — Before: ${(beforeTotal / (1024 * 1024)).toFixed(2)} MB | After: ${(afterTotal / (1024 * 1024)).toFixed(2)} MB | Reclaimed: ${(reclaimedBytes / (1024 * 1024)).toFixed(2)} MB (sessions externalized: ${sessionsCleaned}, legacy migrated/pruned: ${legacyRes.migrated}/${legacyRes.deleted}, duplicates merged: ${dedupRes.duplicatesRemoved}, SW cache cleared: ${(swRes.freedBytes / (1024 * 1024)).toFixed(2)} MB)`
+      `[AdiStorageMigration] Complete — Before: ${(beforeTotal / (1024 * 1024)).toFixed(2)} MB | After: ${(afterTotal / (1024 * 1024)).toFixed(2)} MB | Reclaimed: ${(reclaimedBytes / (1024 * 1024)).toFixed(2)} MB (sessions externalized: ${sessionsCleaned}, legacy migrated/pruned: ${legacyRes.migrated}/${legacyRes.deleted}, duplicates merged: ${dedupRes.duplicatesRemoved}, images downscaled: ${downscaleRes.downscaledCount}, SW cache cleared: ${(swRes.freedBytes / (1024 * 1024)).toFixed(2)} MB)`
     );
 
     if (import.meta.env.DEV) {

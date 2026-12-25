@@ -794,6 +794,194 @@ CREATE POLICY "Users can view own 3d jobs"
     ON public.adi_3d_jobs FOR SELECT TO authenticated
     USING (auth.uid()::text = user_id);
 
+-- ============================================================================
+-- 12. ADI AI ADVANCED PUSH NOTIFICATION SYSTEM (FCM WEB PUSH)
+--
+-- Security Model:
+-- - Every table is scoped strictly to `user_id` (Firebase UID or Supabase UID).
+-- - Raw FCM device tokens are stored encrypted at rest (`token_encrypted`) by
+--   the backend with a SHA-256 `token_hash` for deduplication. Client policies
+--   never expose another user's records or raw credentials.
+-- - Backend operates via SUPABASE_SERVICE_ROLE_KEY after cryptographically
+--   verifying the caller's Firebase ID token.
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.notification_preferences (
+    user_id TEXT PRIMARY KEY,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    dnd_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    quiet_hours_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    quiet_hours_start TEXT NOT NULL DEFAULT '22:00',
+    quiet_hours_end TEXT NOT NULL DEFAULT '07:00',
+    timezone TEXT NOT NULL DEFAULT 'UTC',
+    sound_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    vibration_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    categories JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.notification_devices (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    token_encrypted TEXT NOT NULL,
+    token_preview TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT 'web',
+    browser TEXT NOT NULL DEFAULT 'unknown',
+    device_label TEXT NOT NULL DEFAULT 'Web Browser',
+    user_agent TEXT DEFAULT '',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    last_seen_at BIGINT NOT NULL,
+    last_error TEXT,
+    invalid_count INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
+    UNIQUE (user_id, token_hash)
+);
+
+CREATE TABLE IF NOT EXISTS public.notification_history (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    event_type TEXT NOT NULL DEFAULT 'general',
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    deep_link TEXT NOT NULL DEFAULT '/',
+    icon TEXT NOT NULL DEFAULT '/astra-icon-192.png',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'queued', 'sent', 'delivered', 'suppressed', 'failed', 'expired')),
+    read_at BIGINT,
+    delivery_attempts INTEGER NOT NULL DEFAULT 0,
+    delivery_error TEXT,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    expires_at BIGINT,
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
+    UNIQUE (user_id, event_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.scheduled_notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    event_type TEXT NOT NULL DEFAULT 'reminder',
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    deep_link TEXT NOT NULL DEFAULT '/',
+    scheduled_for BIGINT NOT NULL,
+    timezone TEXT NOT NULL DEFAULT 'UTC',
+    status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'processing', 'sent', 'cancelled', 'failed', 'expired')),
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    max_retries INTEGER NOT NULL DEFAULT 3,
+    next_retry_at BIGINT,
+    last_error TEXT,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
+    UNIQUE (user_id, event_id)
+);
+
+DROP TRIGGER IF EXISTS trigger_notification_preferences_updated_at ON public.notification_preferences;
+CREATE TRIGGER trigger_notification_preferences_updated_at
+    BEFORE UPDATE ON public.notification_preferences
+    FOR EACH ROW EXECUTE FUNCTION public.set_current_timestamp_updated_at();
+
+DROP TRIGGER IF EXISTS trigger_notification_devices_updated_at ON public.notification_devices;
+CREATE TRIGGER trigger_notification_devices_updated_at
+    BEFORE UPDATE ON public.notification_devices
+    FOR EACH ROW EXECUTE FUNCTION public.set_current_timestamp_updated_at();
+
+DROP TRIGGER IF EXISTS trigger_notification_history_updated_at ON public.notification_history;
+CREATE TRIGGER trigger_notification_history_updated_at
+    BEFORE UPDATE ON public.notification_history
+    FOR EACH ROW EXECUTE FUNCTION public.set_current_timestamp_updated_at();
+
+DROP TRIGGER IF EXISTS trigger_scheduled_notifications_updated_at ON public.scheduled_notifications;
+CREATE TRIGGER trigger_scheduled_notifications_updated_at
+    BEFORE UPDATE ON public.scheduled_notifications
+    FOR EACH ROW EXECUTE FUNCTION public.set_current_timestamp_updated_at();
+
+CREATE INDEX IF NOT EXISTS idx_notification_devices_user_enabled ON public.notification_devices(user_id, enabled);
+CREATE INDEX IF NOT EXISTS idx_notification_devices_token_hash ON public.notification_devices(token_hash);
+CREATE INDEX IF NOT EXISTS idx_notification_history_user_created ON public.notification_history(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notification_history_user_unread ON public.notification_history(user_id, read_at) WHERE read_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_notification_history_user_category ON public.notification_history(user_id, category, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_scheduled_notifications_due ON public.scheduled_notifications(status, scheduled_for);
+CREATE INDEX IF NOT EXISTS idx_scheduled_notifications_user ON public.scheduled_notifications(user_id, scheduled_for ASC);
+
+ALTER TABLE public.notification_preferences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.notification_devices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.notification_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.scheduled_notifications ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can view own notification preferences" ON public.notification_preferences;
+CREATE POLICY "Users can view own notification preferences"
+    ON public.notification_preferences FOR SELECT TO authenticated
+    USING (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can insert own notification preferences" ON public.notification_preferences;
+CREATE POLICY "Users can insert own notification preferences"
+    ON public.notification_preferences FOR INSERT TO authenticated
+    WITH CHECK (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can update own notification preferences" ON public.notification_preferences;
+CREATE POLICY "Users can update own notification preferences"
+    ON public.notification_preferences FOR UPDATE TO authenticated
+    USING (auth.uid()::text = user_id)
+    WITH CHECK (auth.uid()::text = user_id);
+
+-- Devices: users can view metadata & delete their own devices via backend;
+-- token_encrypted is never readable by arbitrary users.
+DROP POLICY IF EXISTS "Users can view own notification devices" ON public.notification_devices;
+CREATE POLICY "Users can view own notification devices"
+    ON public.notification_devices FOR SELECT TO authenticated
+    USING (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can delete own notification devices" ON public.notification_devices;
+CREATE POLICY "Users can delete own notification devices"
+    ON public.notification_devices FOR DELETE TO authenticated
+    USING (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can view own notification history" ON public.notification_history;
+CREATE POLICY "Users can view own notification history"
+    ON public.notification_history FOR SELECT TO authenticated
+    USING (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can update own notification history" ON public.notification_history;
+CREATE POLICY "Users can update own notification history"
+    ON public.notification_history FOR UPDATE TO authenticated
+    USING (auth.uid()::text = user_id)
+    WITH CHECK (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can delete own notification history" ON public.notification_history;
+CREATE POLICY "Users can delete own notification history"
+    ON public.notification_history FOR DELETE TO authenticated
+    USING (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can view own scheduled notifications" ON public.scheduled_notifications;
+CREATE POLICY "Users can view own scheduled notifications"
+    ON public.scheduled_notifications FOR SELECT TO authenticated
+    USING (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can insert own scheduled notifications" ON public.scheduled_notifications;
+CREATE POLICY "Users can insert own scheduled notifications"
+    ON public.scheduled_notifications FOR INSERT TO authenticated
+    WITH CHECK (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can update own scheduled notifications" ON public.scheduled_notifications;
+CREATE POLICY "Users can update own scheduled notifications"
+    ON public.scheduled_notifications FOR UPDATE TO authenticated
+    USING (auth.uid()::text = user_id)
+    WITH CHECK (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "Users can delete own scheduled notifications" ON public.scheduled_notifications;
+CREATE POLICY "Users can delete own scheduled notifications"
+    ON public.scheduled_notifications FOR DELETE TO authenticated
+    USING (auth.uid()::text = user_id);
+
+
 
 
 

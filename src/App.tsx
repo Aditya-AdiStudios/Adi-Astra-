@@ -34,6 +34,7 @@ import {
   BookmarkPlus,
   Loader2,
   AlertCircle,
+  Info,
 } from "lucide-react";
 import Sidebar from "./components/Sidebar";
 import {
@@ -64,12 +65,26 @@ import SettingsModal from "./components/SettingsModal";
 import ProfileMenu from "./components/ProfileMenu";
 import CodexMode from "./components/CodexMode";
 import { normalizeVoiceId } from "./utils/voice";
+import { unlockCallAudio } from "./utils/callSounds";
+import {
+  getAdiAstraModelByPublicId,
+  toPublicAdiAstraModel,
+  type PublicAdiAstraModel,
+} from "./config/adiAstraRegistry";
+import { ModelInfoModal } from "./components/ModelInfoModal";
 import { wakeServerInBackground } from "./services/serverWake";
 import {
   loadImageStudioModal,
   loadThreeDStudioModal,
   preloadCorePanelsWhenIdle,
 } from "./utils/panelPreload";
+import {
+  attachNotificationListeners,
+  emitClientNotificationEvent,
+  fetchNotificationHistory,
+  refreshFcmTokenIfPermitted,
+  type IncomingPushPayload,
+} from "./services/notificationsClient";
 
 const PanelSuspenseFallback = () => (
   <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/35 backdrop-blur-sm pointer-events-none">
@@ -94,6 +109,9 @@ const QuizMasterModal = lazy(() => import("./components/QuizMasterModal").then((
 const AgentsAndToolsModal = lazy(() => import("./components/AgentsAndToolsModal").then((m) => ({ default: m.AgentsAndToolsModal })));
 const ThreeDStudioModal = lazy(() => loadThreeDStudioModal().then((m) => ({ default: m.ThreeDStudioModal })));
 const ImageStudioModal = lazy(() => loadImageStudioModal().then((m) => ({ default: m.ImageStudioModal })));
+const NotificationCenterModal = lazy(() =>
+  import("./components/NotificationCenter").then((m) => ({ default: m.NotificationCenterModal }))
+);
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -103,6 +121,12 @@ export default function App() {
   const [isLiveVideoActive, setIsLiveVideoActive] = useState(false);
   const [liveModelMode, setLiveModelMode] = useState<"live" | "live_deep">("live");
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] = useState<string | null>(null);
+  const [isNotificationCenterOpen, setIsNotificationCenterOpen] = useState(false);
+  const [inspectedModel, setInspectedModel] = useState<PublicAdiAstraModel | null>(null);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [foregroundPushToast, setForegroundPushToast] = useState<IncomingPushPayload | null>(null);
+  const foregroundToastTimerRef = useRef<number | null>(null);
   const [isApiKeyScreenOpen, setIsApiKeyScreenOpen] = useState(false);
   const [isDeveloperModeOpen, setIsDeveloperModeOpen] = useState(false);
   const [isPluginsOpen, setIsPluginsOpen] = useState(false);
@@ -820,6 +844,114 @@ export default function App() {
   const isCodexModeRef = useRef(isCodexMode);
   isCodexModeRef.current = isCodexMode;
   const [isDarkMode, setIsDarkMode] = useState(true);
+
+  const handleNotificationDeepLink = useCallback((deepLink: string) => {
+    try {
+      const url = new URL(deepLink || "/", window.location.origin);
+      if (url.origin !== window.location.origin) return;
+      const notifParam = url.searchParams.get("notification");
+      const modeParam = url.searchParams.get("mode");
+      const viewParam = url.searchParams.get("view");
+      const sessionParam = url.searchParams.get("session");
+      if (notifParam === "settings") {
+        setSettingsInitialSection("notifications");
+        setIsSettingsOpen(true);
+        return;
+      }
+      if (modeParam === "codex") {
+        setIsCodexMode(true);
+        return;
+      }
+      if (viewParam === "gallery") {
+        setIsGalleryOpen(true);
+        return;
+      }
+      if (sessionParam) {
+        setIsCodexMode(false);
+        setActiveSessionId(sessionParam);
+        return;
+      }
+      setIsCodexMode(false);
+    } catch {}
+  }, [setActiveSessionId]);
+
+  const syncUnreadNotifications = useCallback(async () => {
+    if (!user?.uid) {
+      setUnreadNotificationsCount(0);
+      return;
+    }
+    try {
+      const res = await fetchNotificationHistory({ limit: 1 });
+      setUnreadNotificationsCount(res.unreadCount);
+    } catch {}
+  }, [user?.uid]);
+
+  useEffect(() => {
+    attachNotificationListeners();
+
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("notification") === "settings") {
+        setSettingsInitialSection("notifications");
+        setIsSettingsOpen(true);
+      } else if (sp.get("mode") === "codex") {
+        setIsCodexMode(true);
+      } else if (sp.get("view") === "gallery") {
+        setIsGalleryOpen(true);
+      }
+    } catch {}
+
+    const onReceived = (e: Event) => {
+      const detail = (e as CustomEvent<IncomingPushPayload>).detail;
+      if (!detail) return;
+      setUnreadNotificationsCount((c) => c + 1);
+      if (detail.foreground) {
+        setForegroundPushToast(detail);
+        if (foregroundToastTimerRef.current !== null) {
+          window.clearTimeout(foregroundToastTimerRef.current);
+        }
+        foregroundToastTimerRef.current = window.setTimeout(() => {
+          setForegroundPushToast(null);
+          foregroundToastTimerRef.current = null;
+        }, 6500);
+      }
+    };
+    const onRefresh = () => {
+      syncUnreadNotifications();
+    };
+    const onNavigate = (e: Event) => {
+      const detail = (e as CustomEvent<{ deepLink?: string }>).detail;
+      if (detail?.deepLink) handleNotificationDeepLink(detail.deepLink);
+    };
+    const onOnline = () => {
+      syncUnreadNotifications();
+      refreshFcmTokenIfPermitted().catch(() => {});
+    };
+
+    window.addEventListener("adi-notification-received", onReceived);
+    window.addEventListener("adi-notification-refresh", onRefresh);
+    window.addEventListener("adi-notification-navigate", onNavigate);
+    window.addEventListener("online", onOnline);
+
+    return () => {
+      window.removeEventListener("adi-notification-received", onReceived);
+      window.removeEventListener("adi-notification-refresh", onRefresh);
+      window.removeEventListener("adi-notification-navigate", onNavigate);
+      window.removeEventListener("online", onOnline);
+      if (foregroundToastTimerRef.current !== null) {
+        window.clearTimeout(foregroundToastTimerRef.current);
+      }
+    };
+  }, [handleNotificationDeepLink, syncUnreadNotifications]);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setUnreadNotificationsCount(0);
+      return;
+    }
+    syncUnreadNotifications();
+    refreshFcmTokenIfPermitted().catch(() => {});
+  }, [user?.uid, syncUnreadNotifications]);
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
   const [logoRotation, setLogoRotation] = useState(0);
   const [logoSpinDuration, setLogoSpinDuration] = useState(0.8);
@@ -2145,6 +2277,25 @@ export default function App() {
         });
       }
 
+      if (
+        completedUid &&
+        currentSessionId &&
+        !isSessionTemp &&
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        const preview = String(response?.text || "").replace(/\s+/g, " ").trim().slice(0, 140);
+        emitClientNotificationEvent({
+          eventId: `resp_${aiMessageId}`,
+          category: "responses",
+          eventType: "response_ready",
+          title: "Adi AI finished responding",
+          body: preview || "Your reply is ready to view.",
+          deepLink: `/?session=${encodeURIComponent(currentSessionId)}`,
+          metadata: { sessionId: currentSessionId, messageId: aiMessageId },
+        }).catch(() => {});
+      }
+
     } catch (error: any) {
       const errStr = (typeof error?.message === 'string' ? error.message : JSON.stringify(error || '')).toLowerCase();
       const isQuota = errStr.includes('quota') || errStr.includes('resource_exhausted') || errStr.includes('429') || errStr.includes('rate-limit') || errStr.includes('rate_limit') || errStr.includes('limit reached');
@@ -3024,7 +3175,10 @@ export default function App() {
     setActiveSessionId(id);
     if (window.innerWidth < 1024) setIsSidebarOpen(false);
   }, []);
-  const handleOpenSettingsFromSidebar = useCallback(() => setIsSettingsOpen(true), []);
+  const handleOpenSettingsFromSidebar = useCallback(() => {
+    setSettingsInitialSection(null);
+    setIsSettingsOpen(true);
+  }, []);
   const handleOpenApiKeyFromSidebar = useCallback(() => setIsApiKeyScreenOpen(true), []);
   const handleEnterCodexFromSidebar = useCallback(() => setIsCodexMode(true), []);
   const handleOpenDeveloperModeFromSidebar = useCallback(() => setIsDeveloperModeOpen(true), []);
@@ -3258,77 +3412,118 @@ export default function App() {
                     >
                       {isLiveMode ? (
                         <>
-                          <button
-                            onClick={() => {
-                              setLiveModelMode("live");
-                              setIsModelDropdownOpen(false);
-                              window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
-                            }}
-                            className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${liveModelMode === "live" ? (isDarkMode ? "bg-white/10" : "bg-black/5") : ""}`}
-                          >
-                            <div className="mt-0.5 text-blue-500">
-                              {liveModelMode === "live" ? <Check className="w-4 h-4 text-premium-blue" /> : <Zap className="w-4 h-4" />}
-                            </div>
-                            <div>
-                              <div className={liveModelMode === "live" ? "text-premium-blue font-semibold" : "text-premium-text font-medium"}>Astra Live</div>
-                              <div className="text-xs text-[var(--text-dim)]">Fast real-time voice &amp; vision.</div>
-                            </div>
-                          </button>
+                          <div className={`w-full rounded-lg transition-colors flex items-center gap-1 pr-1 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${liveModelMode === "live" ? (isDarkMode ? "bg-white/10" : "bg-black/5") : ""}`}>
+                            <button
+                              onClick={() => {
+                                setLiveModelMode("live");
+                                setIsModelDropdownOpen(false);
+                                window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
+                              }}
+                              className="flex-1 text-left px-3 py-2 text-sm flex items-start gap-2 min-w-0 cursor-pointer"
+                            >
+                              <div className="mt-0.5 text-blue-500">
+                                {liveModelMode === "live" ? <Check className="w-4 h-4 text-premium-blue" /> : <Zap className="w-4 h-4" />}
+                              </div>
+                              <div className="min-w-0">
+                                <div className={liveModelMode === "live" ? "text-premium-blue font-semibold" : "text-premium-text font-medium"}>Astra 3.2 Live</div>
+                                <div className="text-[11px] text-[var(--text-dim)] truncate">Fast voice &amp; camera · Stream</div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const spec = getAdiAstraModelByPublicId("adi-astra-2.2-live");
+                                if (spec) setInspectedModel(toPublicAdiAstraModel(spec));
+                                setIsModelDropdownOpen(false);
+                              }}
+                              className={`p-1.5 rounded-lg shrink-0 cursor-pointer ${isDarkMode ? "hover:bg-white/15 text-slate-400 hover:text-white" : "hover:bg-black/10 text-slate-500 hover:text-slate-900"}`}
+                              title="Model details"
+                              aria-label="View Adi Astra 3.2 Live details"
+                            >
+                              <Info className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
 
-                          <button
-                            onClick={() => {
-                              setLiveModelMode("live_deep");
-                              setIsModelDropdownOpen(false);
-                              window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
-                            }}
-                            className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${liveModelMode === "live_deep" ? (isDarkMode ? "bg-white/10" : "bg-black/5") : ""}`}
-                          >
-                            <div className="mt-0.5 text-purple-500">
-                              {liveModelMode === "live_deep" ? <Check className="w-4 h-4 text-premium-blue" /> : <Brain className="w-4 h-4" />}
-                            </div>
-                            <div>
-                              <div className={liveModelMode === "live_deep" ? "text-premium-blue font-semibold" : "text-premium-text font-medium"}>Astra Live Deep</div>
-                              <div className="text-xs text-[var(--text-dim)]">Extended deep reasoning in live calls.</div>
-                            </div>
-                          </button>
+                          <div className={`w-full rounded-lg transition-colors flex items-center gap-1 pr-1 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${liveModelMode === "live_deep" ? (isDarkMode ? "bg-white/10" : "bg-black/5") : ""}`}>
+                            <button
+                              onClick={() => {
+                                setLiveModelMode("live_deep");
+                                setIsModelDropdownOpen(false);
+                                window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } }));
+                              }}
+                              className="flex-1 text-left px-3 py-2 text-sm flex items-start gap-2 min-w-0 cursor-pointer"
+                            >
+                              <div className="mt-0.5 text-purple-500">
+                                {liveModelMode === "live_deep" ? <Check className="w-4 h-4 text-premium-blue" /> : <Brain className="w-4 h-4" />}
+                              </div>
+                              <div className="min-w-0">
+                                <div className={liveModelMode === "live_deep" ? "text-premium-blue font-semibold" : "text-premium-text font-medium"}>Astra 3.5 Live Deep</div>
+                                <div className="text-[11px] text-[var(--text-dim)] truncate">Extended reasoning · Stream</div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const spec = getAdiAstraModelByPublicId("adi-astra-3.5-live-deep");
+                                if (spec) setInspectedModel(toPublicAdiAstraModel(spec));
+                                setIsModelDropdownOpen(false);
+                              }}
+                              className={`p-1.5 rounded-lg shrink-0 cursor-pointer ${isDarkMode ? "hover:bg-white/15 text-slate-400 hover:text-white" : "hover:bg-black/10 text-slate-500 hover:text-slate-900"}`}
+                              title="Model details"
+                              aria-label="View Adi Astra 3.5 Live Deep details"
+                            >
+                              <Info className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </>
                       ) : (
                         <>
                           {adiEngine === "adi_ai" ? (
                             <>
-                              <button onClick={() => { setAdiAstraModel('auto'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'auto' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                              <button onClick={() => { setAdiAstraModel('auto'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 cursor-pointer ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'auto' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
                                 <div className="mt-0.5">{adiAstraModel === 'auto' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4 text-premium-blue" />}</div>
                                 <div>
                                   <div className={adiAstraModel === 'auto' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Auto</div>
-                                  <div className="text-xs text-[var(--text-dim)]">Best model for your request</div>
+                                  <div className="text-[11px] text-[var(--text-dim)]">Best model for your request</div>
                                 </div>
                               </button>
 
                               <div className={`my-1 border-t ${isDarkMode ? "border-white/10" : "border-black/10"}`}></div>
 
-                              <button onClick={() => { setAdiAstraModel('lite'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'lite' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                                <div className="mt-0.5 text-blue-500">{adiAstraModel === 'lite' ? <Check className="w-4 h-4 text-premium-blue" /> : <Zap className="w-4 h-4" />}</div>
-                                <div>
-                                  <div className={adiAstraModel === 'lite' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Lite</div>
-                                  <div className="text-xs text-[var(--text-dim)]">Very fast and efficient.</div>
+                              {[
+                                { key: 'lite' as const, label: 'Astra Lite', desc: 'Fast & efficient · 65.5K out', id: 'adi-astra-1.8-lite', icon: <Zap className="w-4 h-4" />, color: 'text-blue-500' },
+                                { key: 'flux' as const, label: 'Astra Flux', desc: 'Balanced · 65.5K out', id: 'adi-astra-2.8-flux', icon: <Sparkles className="w-4 h-4" />, color: 'text-indigo-500' },
+                                { key: 'pro' as const, label: 'Astra Pro', desc: 'Deep reasoning · 65.5K out', id: 'adi-astra-3.5-pro', icon: <Brain className="w-4 h-4" />, color: 'text-purple-500' },
+                              ].map((opt) => (
+                                <div key={opt.key} className={`w-full rounded-lg transition-colors flex items-center gap-1 pr-1 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === opt.key ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
+                                  <button
+                                    onClick={() => { setAdiAstraModel(opt.key); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }}
+                                    className="flex-1 text-left px-3 py-2 text-sm flex items-start gap-2 min-w-0 cursor-pointer"
+                                  >
+                                    <div className={`mt-0.5 ${opt.color}`}>{adiAstraModel === opt.key ? <Check className="w-4 h-4 text-premium-blue" /> : opt.icon}</div>
+                                    <div className="min-w-0">
+                                      <div className={adiAstraModel === opt.key ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>{opt.label}</div>
+                                      <div className="text-[11px] text-[var(--text-dim)] truncate">{opt.desc}</div>
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const spec = getAdiAstraModelByPublicId(opt.id);
+                                      if (spec) setInspectedModel(toPublicAdiAstraModel(spec));
+                                      setIsModelDropdownOpen(false);
+                                    }}
+                                    className={`p-1.5 rounded-lg shrink-0 cursor-pointer ${isDarkMode ? "hover:bg-white/15 text-slate-400 hover:text-white" : "hover:bg-black/10 text-slate-500 hover:text-slate-900"}`}
+                                    title={`${opt.label} details`}
+                                    aria-label={`View ${opt.label} details`}
+                                  >
+                                    <Info className="w-3.5 h-3.5" />
+                                  </button>
                                 </div>
-                              </button>
-
-                              <button onClick={() => { setAdiAstraModel('flux'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'flux' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                                <div className="mt-0.5 text-indigo-500">{adiAstraModel === 'flux' ? <Check className="w-4 h-4 text-premium-blue" /> : <Sparkles className="w-4 h-4" />}</div>
-                                <div>
-                                  <div className={adiAstraModel === 'flux' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Flux</div>
-                                  <div className="text-xs text-[var(--text-dim)]">Smart and balanced reasoning.</div>
-                                </div>
-                              </button>
-
-                              <button onClick={() => { setAdiAstraModel('pro'); setIsModelDropdownOpen(false); window.dispatchEvent(new CustomEvent('spinLogo', { detail: { degrees: 180, duration: 0.8 } })); }} className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors flex items-start gap-2 ${isDarkMode ? "hover:bg-white/10" : "hover:bg-black/5"} ${adiAstraModel === 'pro' ? (isDarkMode ? 'bg-white/10' : 'bg-black/5') : ''}`}>
-                                <div className="mt-0.5 text-purple-500">{adiAstraModel === 'pro' ? <Check className="w-4 h-4 text-premium-blue" /> : <Brain className="w-4 h-4" />}</div>
-                                <div>
-                                  <div className={adiAstraModel === 'pro' ? 'text-premium-blue font-semibold' : 'text-premium-text font-medium'}>Astra Pro</div>
-                                  <div className="text-xs text-[var(--text-dim)]">Deep reasoning.</div>
-                                </div>
-                              </button>
+                              ))}
                             </>
                           ) : (
                             <>
@@ -4158,6 +4353,7 @@ export default function App() {
               showScrollBottom={showScrollBottom}
               onScrollToBottom={() => scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })}
               onLiveModeClick={() => {
+                unlockCallAudio();
                 if (typeof window !== "undefined" && window.speechSynthesis) {
                   window.speechSynthesis.getVoices();
                   const u = new SpeechSynthesisUtterance("");
@@ -4174,6 +4370,13 @@ export default function App() {
         )}
       </main>
 
+      <ModelInfoModal
+        model={inspectedModel}
+        isOpen={Boolean(inspectedModel)}
+        onClose={() => setInspectedModel(null)}
+        isDarkMode={isDarkMode}
+      />
+
       <ErrorBoundary
         inline
         fallbackTitle="Panel couldn't load"
@@ -4187,7 +4390,11 @@ export default function App() {
         {isSettingsOpen && (
           <SettingsModal
             isOpen={isSettingsOpen}
-            onClose={() => setIsSettingsOpen(false)}
+            initialSection={settingsInitialSection}
+            onClose={() => {
+              setIsSettingsOpen(false);
+              setSettingsInitialSection(null);
+            }}
             userEmail={user?.email || ""}
             currentTheme={theme}
             onThemeChange={setTheme}
@@ -4225,6 +4432,20 @@ export default function App() {
               setImageStudioContext(null);
               setIsImageStudioOpen(true);
             }}
+          />
+        )}
+
+        {isNotificationCenterOpen && (
+          <NotificationCenterModal
+            isOpen={isNotificationCenterOpen}
+            onClose={() => setIsNotificationCenterOpen(false)}
+            onOpenSettings={() => {
+              setSettingsInitialSection("notifications");
+              setIsSettingsOpen(true);
+            }}
+            onNavigate={handleNotificationDeepLink}
+            onUnreadCountChange={setUnreadNotificationsCount}
+            isDarkMode={isDarkMode}
           />
         )}
 
@@ -4645,6 +4866,54 @@ export default function App() {
               </button>
             </motion.div>
           </div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {foregroundPushToast && (
+          <motion.div
+            initial={{ opacity: 0, y: -16, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -16, scale: 0.96 }}
+            className="fixed top-4 right-4 z-[140] w-[calc(100vw-2rem)] max-w-sm"
+          >
+            <div
+              role="status"
+              onClick={() => {
+                const target = foregroundPushToast.deepLink;
+                setForegroundPushToast(null);
+                handleNotificationDeepLink(target);
+              }}
+              className={`flex items-start gap-3 p-3.5 rounded-2xl border shadow-2xl backdrop-blur-xl cursor-pointer transition-colors ${
+                isDarkMode
+                  ? "bg-gray-900/95 border-white/15 text-white hover:bg-gray-800/95"
+                  : "bg-white/95 border-black/10 text-gray-900 hover:bg-gray-50"
+              }`}
+            >
+              <img
+                src="/astra-icon-192.png"
+                alt="Adi AI"
+                className="w-9 h-9 rounded-xl shrink-0 object-cover border border-white/10"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold truncate">{foregroundPushToast.title}</div>
+                <div className="text-xs text-premium-text-dim line-clamp-2 mt-0.5">
+                  {foregroundPushToast.body}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setForegroundPushToast(null);
+                }}
+                className="p-1 rounded-lg text-premium-text-dim hover:text-premium-text cursor-pointer"
+                aria-label="Dismiss notification"
+              >
+                <span className="sr-only">Close</span>×
+              </button>
+            </div>
+          </motion.div>
         )}
       </AnimatePresence>
     </div>

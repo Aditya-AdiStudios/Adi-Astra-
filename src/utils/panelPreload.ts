@@ -86,22 +86,32 @@ export function preloadCorePanelsWhenIdle(): () => void {
   let cancelled = false;
   const timers: number[] = [];
 
+  // Respect Save-Data and very slow connections to keep mobile startup responsive.
+  const conn = (navigator as unknown as {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  }).connection;
+  if (conn?.saveData || conn?.effectiveType === "slow-2g" || conn?.effectiveType === "2g") {
+    return () => {};
+  }
+
   const warm = () => {
     if (cancelled) return;
     void loadImageStudioModal().catch(() => {});
     void loadThreeDStudioModal().catch(() => {});
   };
 
+  const isMobile = typeof window.innerWidth === "number" && window.innerWidth < 768;
+  const delayMs = isMobile ? 1800 : 900;
   const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
     .requestIdleCallback;
   const startTimer = window.setTimeout(() => {
     if (cancelled) return;
     if (typeof ric === "function") {
-      ric(warm, { timeout: 1200 });
+      ric(warm, { timeout: isMobile ? 2500 : 1200 });
     } else {
       warm();
     }
-  }, 450);
+  }, delayMs);
   timers.push(startTimer);
 
   return () => {

@@ -3,6 +3,7 @@ import path from "path";
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
+import { getMessaging } from "firebase-admin/messaging";
 
 export interface FirebaseRuntimeConfig {
   projectId: string;
@@ -16,6 +17,7 @@ export interface FirebaseRuntimeConfig {
 let cachedConfig: FirebaseRuntimeConfig | null = null;
 let dbAdminInstance: any = null;
 let authAdminInstance: any = null;
+let messagingAdminInstance: any = null;
 let lastAdminInitError: string | null = null;
 
 export function getFirebaseRuntimeConfig(): FirebaseRuntimeConfig {
@@ -119,6 +121,17 @@ export function ensureFirebaseAdminInitialized(): void {
   }
 }
 
+export function hasServiceAccountKeyConfigured(): boolean {
+  const raw = String(process.env.FIREBASE_SERVICE_ACCOUNT_KEY || "").trim();
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    return Boolean(parsed && parsed.client_email && parsed.private_key);
+  } catch {
+    return false;
+  }
+}
+
 export function getDbAdmin(): any {
   if (!dbAdminInstance) {
     ensureFirebaseAdminInitialized();
@@ -155,6 +168,23 @@ export function getAuthAdmin(): any {
     }
   }
   return authAdminInstance;
+}
+
+export function getMessagingAdmin(): any {
+  if (!messagingAdminInstance) {
+    ensureFirebaseAdminInitialized();
+    const cfg = getFirebaseRuntimeConfig();
+    if (cfg.hasPlaceholder) return null;
+    try {
+      const apps = getApps();
+      if (!apps.length) return null;
+      messagingAdminInstance = getMessaging(apps[0]);
+    } catch (e: any) {
+      lastAdminInitError = e?.message || "Firebase Messaging Admin initialization error";
+      console.error("Firebase getMessagingAdmin error (handled):", e);
+    }
+  }
+  return messagingAdminInstance;
 }
 
 export const dbAdmin: any = new Proxy(

@@ -28,18 +28,21 @@ import {
   normalizeVoiceId,
   resolveLiveVoiceName,
   getUserVoiceLanguageSettings,
-  fetchRemoteVoiceConfig,
 } from "../utils/voice";
 import {
   playCallStartSound,
   playCallEndSound,
   playCallStateBeep,
+  isLiveCallSoundsEnabled,
+  setLiveCallSoundsEnabled,
+  unlockCallAudio,
 } from "../utils/callSounds";
 import { AstraLiveOrb } from "./live/AstraLiveOrb";
 import { AstraLiveStatusIndicator } from "./live/AstraLiveStatusIndicator";
 import { createLiveAudioFrame, resolveOrbState } from "./live/orbTypes";
+import { createLiveMicCaptureNode, type LiveMicCaptureHandle } from "../utils/liveMicWorklet";
 
-// Base64 PCM helpers for Live Audio Streaming
+// Base64 PCM helpers for Live Audio Streaming (avoids per-chunk Array.from allocations)
 function pcmToBase64(pcmData: Float32Array): string {
   const pcm16 = new Int16Array(pcmData.length);
   for (let i = 0; i < pcmData.length; i++) {
@@ -47,9 +50,11 @@ function pcmToBase64(pcmData: Float32Array): string {
     pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   const buffer = new Uint8Array(pcm16.buffer);
+  const chunkSize = 0x8000;
   let binary = "";
-  for (let i = 0; i < buffer.byteLength; i += 1024) {
-    binary += String.fromCharCode.apply(null, Array.from(buffer.slice(i, i + 1024)));
+  for (let i = 0; i < buffer.byteLength; i += chunkSize) {
+    const sub = buffer.subarray(i, Math.min(i + chunkSize, buffer.byteLength));
+    binary += String.fromCharCode.apply(null, sub as unknown as number[]);
   }
   return btoa(binary);
 }
@@ -148,6 +153,9 @@ function LiveCallComponent({
       return true;
     }
   });
+  const [callSoundsEnabled, setCallSoundsEnabled] = useState<boolean>(() =>
+    isLiveCallSoundsEnabled()
+  );
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isVideoStreamingActive, setIsVideoStreamingActive] = useState(false);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
@@ -187,10 +195,6 @@ function LiveCallComponent({
   }, [showLiveConversations, hasConversationMessages]);
 
   useEffect(() => {
-    fetchRemoteVoiceConfig().catch(() => {});
-  }, []);
-
-  useEffect(() => {
     if (voiceSetting) {
       setSelectedVoice(normalizeVoiceId(voiceSetting));
     }
@@ -210,8 +214,8 @@ function LiveCallComponent({
   }, [isVideoEnabled, onVideoStateChange]);
 
   const [status, setStatus] = useState<
-    "connecting" | "listening" | "user_speaking" | "thinking" | "speaking" | "error" | "reconnecting"
-  >("connecting");
+    "initializing" | "connecting" | "listening" | "user_speaking" | "thinking" | "speaking" | "error" | "reconnecting"
+  >("initializing");
   const [isSearchingWeb, setIsSearchingWeb] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [verifiedModel, setVerifiedModel] = useState<
@@ -292,6 +296,14 @@ function LiveCallComponent({
   const isTerminatedRef = useRef<boolean>(false);
   const startChimePlayedRef = useRef<boolean>(false);
   const hasServerErrorRef = useRef<boolean>(false);
+  const isMicReadyRef = useRef<boolean>(false);
+  const isServerReadyRef = useRef<boolean>(false);
+  const connectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptsRef = useRef<number>(0);
+  const wasEverConnectedRef = useRef<boolean>(false);
+  const lastLiveConfigKeyRef = useRef<string>("");
+  const captureVideoFrameRef = useRef<(() => void) | null>(null);
 
   // WebSocket & Audio refs
   const wsRef = useRef<WebSocket | null>(null);
@@ -300,7 +312,7 @@ function LiveCallComponent({
   const masterGainRef = useRef<GainNode | null>(null);
   const clarityFilterRef = useRef<BiquadFilterNode | null>(null);
   const compressorRef = useRef<DynamicsCompressorNode | null>(null);
-  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const micCaptureRef = useRef<LiveMicCaptureHandle | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const micSilentGainRef = useRef<GainNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -385,8 +397,8 @@ function LiveCallComponent({
           timestamp: currentAiTimestampRef.current || new Date(),
           isGenerating: !finalize,
           actualModelUsed: verifiedModelRef.current,
-          responseMode: isDeepLive ? "Astra Deep" : "Astra Live",
-          responseModelPublicId: isDeepLive ? "adi-astra-live-deep" : "adi-astra-live",
+          responseMode: isDeepLive ? "Astra 3.5 Live Deep" : "Astra 3.2 Live",
+          responseModelPublicId: isDeepLive ? "adi-astra-3.5-live-deep" : "adi-astra-2.2-live",
           adiEngineUsed: adiEngineRef.current === "gemini" ? "gemini" : "adi_ai",
         },
         finalize
@@ -403,7 +415,11 @@ function LiveCallComponent({
     }
   }, [recordLiveMessage]);
 
-  const loadLiveContextPayload = useCallback(async () => {
+  /**
+   * Builds the Live Call init payload synchronously from cached localStorage/session data
+   * so the WebSocket handshake never blocks on dynamic imports or remote Firestore fetches.
+   */
+  const buildFastLiveContextPayload = useCallback(() => {
     const uid = getEffectiveUserId();
     let memoryContext = "";
     let customInstructions = "";
@@ -413,24 +429,21 @@ function LiveCallComponent({
     const isTemporaryChat = Boolean(currentSession?.isTemporary);
     const isUnpersonalized = isTemporaryChat && currentSession?.tempChatMode === "unpersonalized";
 
-    if (!isUnpersonalized && memoriesEnabledRef.current && uid) {
+    if (!isUnpersonalized && memoriesEnabledRef.current) {
       try {
-        const { getUserMemory } = await import("../services/gemini");
-        memoryContext = (await getUserMemory(uid)) || "";
-      } catch {
-        try {
-          const saved = localStorage.getItem(`adi_memory_${uid}`);
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            const parts: string[] = [];
-            if (parsed.summary) parts.push(parsed.summary);
-            if (Array.isArray(parsed.memories) && parsed.memories.length > 0) {
-              parts.push("Key Facts:\n" + parsed.memories.map((m: string) => `• ${m}`).join("\n"));
-            }
-            memoryContext = parts.join("\n\n");
+        const saved =
+          (uid ? localStorage.getItem(`adi_memory_${uid}`) : null) ||
+          localStorage.getItem("adi_memory_guest");
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          const parts: string[] = [];
+          if (parsed.summary) parts.push(parsed.summary);
+          if (Array.isArray(parsed.memories) && parsed.memories.length > 0) {
+            parts.push("Key Facts:\n" + parsed.memories.map((m: string) => `• ${m}`).join("\n"));
           }
-        } catch {}
-      }
+          memoryContext = parts.join("\n\n");
+        }
+      } catch {}
     }
 
     if (!isUnpersonalized) {
@@ -474,6 +487,28 @@ function LiveCallComponent({
       })(),
     };
   }, [getEffectiveUserId, userDisplayName, selectedLanguage]);
+
+  const markConnectedIfReady = useCallback(() => {
+    if (isTerminatedRef.current || hasServerErrorRef.current) return;
+    if (!isMicReadyRef.current || !isServerReadyRef.current) return;
+    if (connectTimeoutRef.current) {
+      clearTimeout(connectTimeoutRef.current);
+      connectTimeoutRef.current = null;
+    }
+    reconnectAttemptsRef.current = 0;
+    wasEverConnectedRef.current = true;
+    setErrorMessage("");
+    setStatus((prev) =>
+      prev === "speaking" || prev === "thinking" || prev === "user_speaking" ? prev : "listening"
+    );
+    if (isVideoEnabledRef.current) {
+      setTimeout(() => captureVideoFrameRef.current?.(), 60);
+    }
+    if (!startChimePlayedRef.current) {
+      startChimePlayedRef.current = true;
+      playCallStartSound();
+    }
+  }, []);
 
   const stopAiAudio = useCallback(() => {
     activeSourcesRef.current.forEach((s) => {
@@ -690,10 +725,20 @@ function LiveCallComponent({
       }
     }
   }, []);
+  captureVideoFrameRef.current = captureVideoFrame;
 
-  const connectLiveAPI = useCallback(() => {
+  const connectLiveAPI = useCallback((isReconnect = false) => {
     hasServerErrorRef.current = false;
-    setStatus("connecting");
+    isServerReadyRef.current = false;
+    if (connectTimeoutRef.current) {
+      clearTimeout(connectTimeoutRef.current);
+      connectTimeoutRef.current = null;
+    }
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    setStatus(isReconnect ? "reconnecting" : isMicReadyRef.current ? "connecting" : "initializing");
     stopAiAudio();
     if (wsRef.current) {
       const oldWs = wsRef.current;
@@ -716,7 +761,7 @@ function LiveCallComponent({
         : "gemini-3.8-live";
     const adiLiveModelId =
       thinkingLevel === "extended"
-        ? "adi-astra-2.5-live-extended"
+        ? "adi-astra-3.5-live-deep"
         : "adi-astra-2.2-live";
     const wsUrl = resolveWsUrl(
       `/live?voice=${encodeURIComponent(
@@ -735,19 +780,37 @@ function LiveCallComponent({
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
-    ws.onopen = async () => {
-      if (wsRef.current !== ws) return;
+    // Connection timeout so users are never stuck endlessly on Connecting...
+    connectTimeoutRef.current = setTimeout(() => {
+      if (wsRef.current !== ws || isTerminatedRef.current) return;
+      if (isServerReadyRef.current) return;
+      hasServerErrorRef.current = true;
       try {
-        const initPayload = await loadLiveContextPayload();
-        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(initPayload));
-        }
+        ws.close(1000, "Connect timeout");
+      } catch {}
+      setStatus("error");
+      setErrorMessage("Live Call took too long to connect. Please check your network and tap Reconnect.");
+    }, 14000);
+
+    ws.onopen = () => {
+      if (wsRef.current !== ws) return;
+      if (isMicReadyRef.current) setStatus("connecting");
+      try {
+        const initPayload = buildFastLiveContextPayload();
+        ws.send(JSON.stringify(initPayload));
       } catch {
-        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+        try {
           ws.send(JSON.stringify({ type: "init" }));
-        }
+        } catch {}
       }
       setErrorMessage("");
+      // Warm remote memory cache lazily in background without delaying live connection
+      const uid = getEffectiveUserId();
+      if (uid && memoriesEnabledRef.current) {
+        import("../services/gemini")
+          .then(({ getUserMemory }) => getUserMemory(uid))
+          .catch(() => {});
+      }
     };
 
     ws.onmessage = (e) => {
@@ -756,11 +819,16 @@ function LiveCallComponent({
         const msg = JSON.parse(e.data);
         if (msg.error) {
           console.warn("Live API Error:", msg.error);
+          if (connectTimeoutRef.current) {
+            clearTimeout(connectTimeoutRef.current);
+            connectTimeoutRef.current = null;
+          }
           hasServerErrorRef.current = true;
+          isServerReadyRef.current = false;
           setIsSearchingWeb(false);
           setStatus("error");
           setErrorMessage(
-            typeof msg.error === "string" ? msg.error : "Connection to Live API failed."
+            typeof msg.error === "string" ? msg.error : "Connection to Live Call failed."
           );
           return;
         }
@@ -775,15 +843,13 @@ function LiveCallComponent({
 
         if (msg.connected) {
           hasServerErrorRef.current = false;
+          isServerReadyRef.current = true;
           if (msg.model) setVerifiedModel(msg.model);
           if (msg.audioState) setAudioState(msg.audioState);
-          setStatus("listening");
-          if (isVideoEnabledRef.current) {
-            setTimeout(() => captureVideoFrame(), 60);
-          }
-          if (!startChimePlayedRef.current) {
-            startChimePlayedRef.current = true;
-            playCallStartSound();
+          if (isMicReadyRef.current) {
+            markConnectedIfReady();
+          } else {
+            setStatus("initializing");
           }
           return;
         }
@@ -854,8 +920,8 @@ function LiveCallComponent({
                 timestamp: currentAiTimestampRef.current || new Date(),
                 isGenerating: true,
                 actualModelUsed: verifiedModelRef.current,
-                responseMode: isDeepLive ? "Astra Deep" : "Astra Live",
-                responseModelPublicId: isDeepLive ? "adi-astra-live-deep" : "adi-astra-live",
+                responseMode: isDeepLive ? "Astra 3.5 Live Deep" : "Astra 3.2 Live",
+                responseModelPublicId: isDeepLive ? "adi-astra-3.5-live-deep" : "adi-astra-2.2-live",
                 adiEngineUsed: adiEngineRef.current === "gemini" ? "gemini" : "adi_ai",
               },
               false
@@ -919,37 +985,98 @@ function LiveCallComponent({
       if (wsRef.current !== ws) return;
       if (hasServerErrorRef.current) return;
       if (ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) return;
+      isServerReadyRef.current = false;
       setStatus("reconnecting");
     };
 
     ws.onclose = (event) => {
       if (wsRef.current !== ws) return;
-      if (event.code === 1000 || hasServerErrorRef.current) return;
+      if (connectTimeoutRef.current) {
+        clearTimeout(connectTimeoutRef.current);
+        connectTimeoutRef.current = null;
+      }
+      isServerReadyRef.current = false;
+      if (event.code === 1000 || hasServerErrorRef.current || isTerminatedRef.current) return;
+      const attempt = reconnectAttemptsRef.current + 1;
+      if (attempt > 3) {
+        setStatus("error");
+        setErrorMessage("Live Call disconnected. Please check your connection and tap Reconnect.");
+        return;
+      }
+      reconnectAttemptsRef.current = attempt;
       setStatus("reconnecting");
-      setTimeout(() => {
-        if (wsRef.current === ws && !isTerminatedRef.current) connectLiveAPI();
-      }, 4000);
+      const delayMs = Math.min(4000, 1000 * Math.pow(2, attempt - 1));
+      reconnectTimerRef.current = setTimeout(() => {
+        if (wsRef.current === ws && !isTerminatedRef.current) connectLiveAPI(true);
+      }, delayMs);
     };
   }, [
     selectedVoice,
     selectedLanguage,
     thinkingLevel,
     adiEngine,
-    loadLiveContextPayload,
-    captureVideoFrame,
-    flushOpenUserTurn,
-    flushOpenAiTurn,
+    buildFastLiveContextPayload,
+    getEffectiveUserId,
+    markConnectedIfReady,
     stopAiAudio,
   ]);
 
   const startMedia = async () => {
     if (isTerminatedRef.current) return;
     const sessionId = ++mediaSessionIdRef.current;
+    isMicReadyRef.current = false;
+    hasServerErrorRef.current = false;
+    startChimePlayedRef.current = false;
+    setErrorMessage("");
+    setStatus("initializing");
+    unlockCallAudio();
+
+    // Check remembered mic permission state non-blockingly for faster UX awareness
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      if (navigator.permissions?.query) {
+        navigator.permissions
+          .query({ name: "microphone" as PermissionName })
+          .then((perm) => {
+            if (perm.state === "denied") {
+              try { localStorage.setItem("adi_mic_permission", "denied"); } catch {}
+            } else if (perm.state === "granted") {
+              try { localStorage.setItem("adi_mic_permission", "granted"); } catch {}
+            }
+          })
+          .catch(() => {});
+      }
+    } catch {}
+
+    // PARALLEL PIPELINE: Open WebSocket AND initialize mic + AudioContexts at the exact same time!
+    connectLiveAPI(false);
+
+    try {
+      const AudioCtxCtor = window.AudioContext || (window as any).webkitAudioContext;
+      const micPromise = navigator.mediaDevices.getUserMedia({
         video: false,
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
+
+      // Reuse existing AudioContexts if still alive and open, otherwise create both simultaneously
+      const inputCtx =
+        inputAudioCtxRef.current && inputAudioCtxRef.current.state !== "closed"
+          ? inputAudioCtxRef.current
+          : new AudioCtxCtor({ sampleRate: 16000 });
+      inputAudioCtxRef.current = inputCtx;
+
+      const outputCtx =
+        outputAudioCtxRef.current && outputAudioCtxRef.current.state !== "closed"
+          ? outputAudioCtxRef.current
+          : new AudioCtxCtor({ sampleRate: 24000 });
+      outputAudioCtxRef.current = outputCtx;
+
+      const [stream] = await Promise.all([
+        micPromise,
+        inputCtx.state === "suspended" ? inputCtx.resume().catch(() => {}) : Promise.resolve(),
+        outputCtx.state === "suspended" ? outputCtx.resume().catch(() => {}) : Promise.resolve(),
+      ]);
+
+      try { localStorage.setItem("adi_mic_permission", "granted"); } catch {}
 
       if (isTerminatedRef.current || mediaSessionIdRef.current !== sessionId) {
         stream.getTracks().forEach((t) => {
@@ -969,32 +1096,23 @@ function LiveCallComponent({
         }
       });
 
-      const inputCtx = new (window.AudioContext || (window as any).webkitAudioContext)({
-        sampleRate: 16000,
-      });
-      inputAudioCtxRef.current = inputCtx;
-      if (inputCtx.state === "suspended") {
-        await inputCtx.resume().catch(() => {});
-      }
-      if (isTerminatedRef.current || mediaSessionIdRef.current !== sessionId) {
-        try { inputCtx.close(); } catch {}
-        return;
-      }
-
-      const outputCtx = new (window.AudioContext || (window as any).webkitAudioContext)({
-        sampleRate: 24000,
-      });
-      outputAudioCtxRef.current = outputCtx;
-      if (outputCtx.state === "suspended") {
-        await outputCtx.resume().catch(() => {});
-      }
-      if (isTerminatedRef.current || mediaSessionIdRef.current !== sessionId) {
-        try { inputCtx.close(); } catch {}
-        try { outputCtx.close(); } catch {}
-        return;
-      }
       ensureOutputMasteringChain(outputCtx);
-      if (isTerminatedRef.current || mediaSessionIdRef.current !== sessionId) return;
+
+      if (micCaptureRef.current) {
+        try {
+          micCaptureRef.current.disconnect();
+        } catch {}
+        micCaptureRef.current = null;
+      }
+      if (micSourceRef.current) {
+        try { micSourceRef.current.disconnect(); } catch {}
+      }
+      if (micSilentGainRef.current) {
+        try { micSilentGainRef.current.disconnect(); } catch {}
+      }
+      if (analyserRef.current) {
+        try { analyserRef.current.disconnect(); } catch {}
+      }
 
       const source = inputCtx.createMediaStreamSource(stream);
       micSourceRef.current = source;
@@ -1004,20 +1122,12 @@ function LiveCallComponent({
       source.connect(analyser);
       analyserRef.current = analyser;
 
-      const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-      processorRef.current = processor;
-
       const silentSink = inputCtx.createGain();
       silentSink.gain.value = 0;
       micSilentGainRef.current = silentSink;
 
-      source.connect(processor);
-      processor.connect(silentSink);
-      silentSink.connect(inputCtx.destination);
-
-      processor.onaudioprocess = (e) => {
+      const handleMicAudioChunk = (channelData: Float32Array) => {
         if (!isMicOnRef.current || isHoldRef.current || isTerminatedRef.current) return;
-        const channelData = e.inputBuffer.getChannelData(0);
 
         let sumSquares = 0;
         for (let i = 0; i < channelData.length; i++) {
@@ -1030,13 +1140,14 @@ function LiveCallComponent({
 
         const aiCurrentlyPlaying = activeSourcesRef.current.length > 0;
         const speechThreshold = aiCurrentlyPlaying ? 0.078 : 0.028;
+        const bargeInFramesNeeded = channelData.length <= 1024 ? 4 : 3;
 
         const isUserSpeakingNow = rms > speechThreshold;
         if (isUserSpeakingNow) {
           consecutiveSpeechFramesRef.current++;
           setAudioState("SPEECH_DETECTED");
 
-          if (aiCurrentlyPlaying && consecutiveSpeechFramesRef.current >= 3) {
+          if (aiCurrentlyPlaying && consecutiveSpeechFramesRef.current >= bargeInFramesNeeded) {
             stopAiAudio();
             isModelTurnCompleteRef.current = true;
             setAudioState("AUDIO_INTERRUPTED");
@@ -1044,7 +1155,12 @@ function LiveCallComponent({
               wsRef.current.send(JSON.stringify({ interrupt: true }));
             }
             if (!isHoldRef.current) setStatus("user_speaking");
-          } else if (!aiCurrentlyPlaying && !isHoldRef.current && statusRef.current !== "speaking") {
+          } else if (
+            !aiCurrentlyPlaying &&
+            !isHoldRef.current &&
+            isServerReadyRef.current &&
+            statusRef.current !== "speaking"
+          ) {
             setStatus("user_speaking");
           }
         } else {
@@ -1052,24 +1168,56 @@ function LiveCallComponent({
           if (consecutiveSpeechFramesRef.current === 0) {
             setAudioState((prev) => (prev === "SPEECH_DETECTED" ? "SILENCE" : prev));
           }
-          if (statusRef.current === "user_speaking" && !isHoldRef.current && consecutiveSpeechFramesRef.current === 0) {
+          if (
+            statusRef.current === "user_speaking" &&
+            !isHoldRef.current &&
+            isServerReadyRef.current &&
+            consecutiveSpeechFramesRef.current === 0
+          ) {
             setStatus("listening");
           }
         }
 
         const base64 = pcmToBase64(channelData);
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && isServerReadyRef.current) {
           wsRef.current.send(JSON.stringify({ audio: base64 }));
         }
       };
 
-      connectLiveAPI();
+      const micCapture = await createLiveMicCaptureNode(inputCtx, source, silentSink, handleMicAudioChunk);
+      if (isTerminatedRef.current || mediaSessionIdRef.current !== sessionId) {
+        micCapture.disconnect();
+        return;
+      }
+      micCaptureRef.current = micCapture;
+
+      isMicReadyRef.current = true;
+      if (isServerReadyRef.current) {
+        markConnectedIfReady();
+      } else if (!hasServerErrorRef.current) {
+        setStatus("connecting");
+      }
     } catch (err: any) {
       if (isTerminatedRef.current) return;
+      isMicReadyRef.current = false;
+      hasServerErrorRef.current = true;
+      if (connectTimeoutRef.current) {
+        clearTimeout(connectTimeoutRef.current);
+        connectTimeoutRef.current = null;
+      }
+      if (wsRef.current) {
+        try { wsRef.current.close(1000, "Mic unavailable"); } catch {}
+        wsRef.current = null;
+      }
+      if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
+        try { localStorage.setItem("adi_mic_permission", "denied"); } catch {}
+      }
       console.warn("Camera/Mic Error:", err);
       setStatus("error");
       setErrorMessage(
-        "Microphone permission is required for Live Call. Please allow permissions and try again."
+        err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError"
+          ? "Microphone permission was denied. Please allow microphone access in your browser and tap Reconnect."
+          : "Could not access microphone. Please check your audio device and tap Reconnect."
       );
     }
   };
@@ -1264,6 +1412,16 @@ function LiveCallComponent({
     flushOpenAiTurn(true);
     persistLiveSessionMemory();
     isTerminatedRef.current = true;
+    isMicReadyRef.current = false;
+    isServerReadyRef.current = false;
+    if (connectTimeoutRef.current) {
+      clearTimeout(connectTimeoutRef.current);
+      connectTimeoutRef.current = null;
+    }
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
     mediaSessionIdRef.current++;
     stopAiAudio();
     stopVideoTracks();
@@ -1276,11 +1434,11 @@ function LiveCallComponent({
     });
     allTracksRef.current.clear();
 
-    if (processorRef.current) {
+    if (micCaptureRef.current) {
       try {
-        processorRef.current.disconnect();
-        processorRef.current.onaudioprocess = null;
+        micCaptureRef.current.disconnect();
       } catch {}
+      micCaptureRef.current = null;
     }
     if (micSourceRef.current) {
       try { micSourceRef.current.disconnect(); } catch {}
@@ -1330,6 +1488,7 @@ function LiveCallComponent({
 
   useEffect(() => {
     isTerminatedRef.current = false;
+    lastLiveConfigKeyRef.current = `${selectedVoice}|${selectedLanguage}|${thinkingLevel}`;
     startMedia();
     return () => {
       stopAll();
@@ -1337,8 +1496,11 @@ function LiveCallComponent({
   }, []);
 
   useEffect(() => {
+    const nextKey = `${selectedVoice}|${selectedLanguage}|${thinkingLevel}`;
+    if (!lastLiveConfigKeyRef.current || lastLiveConfigKeyRef.current === nextKey) return;
+    lastLiveConfigKeyRef.current = nextKey;
     if (!isTerminatedRef.current && wsRef.current) {
-      connectLiveAPI();
+      connectLiveAPI(false);
     }
   }, [selectedVoice, selectedLanguage, thinkingLevel]);
 
@@ -1377,7 +1539,9 @@ function LiveCallComponent({
   };
 
   const handleEndCall = () => {
-    playCallEndSound();
+    if (wasEverConnectedRef.current) {
+      playCallEndSound();
+    }
     stopAll();
     onClose();
   };
@@ -1385,14 +1549,15 @@ function LiveCallComponent({
   const getStatusText = () => {
     if (isCallOnHold) return "Call paused";
     if (isMicrophoneMuted) return "Mic muted";
+    if (status === "initializing") return "Initializing...";
     if (status === "connecting") return "Connecting...";
     if (status === "reconnecting") return "Reconnecting...";
-    if (status === "error") return errorMessage || "Connection Error";
+    if (status === "error") return errorMessage || "Connection Failed";
     if (isSearchingWeb) return "Searching the web...";
     if (isThinking) return "Thinking...";
     if (isSpeaking) return "Adi AI is speaking...";
     if (status === "user_speaking") return "Listening to you...";
-    return "Listening...";
+    return "Connected · Listening";
   };
 
   // Map live call state cleanly to Astra Live Intelligence Orb 2.0 visual state
@@ -1756,7 +1921,7 @@ function LiveCallComponent({
               {status === "error" && (showLiveConversations || isVideoEnabled) && (
                 <button
                   type="button"
-                  onClick={() => connectLiveAPI()}
+                  onClick={() => (isMicReadyRef.current ? connectLiveAPI(false) : startMedia())}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-semibold hover:bg-blue-700 cursor-pointer"
                 >
                   <RefreshCw className="w-2.5 h-2.5" />
@@ -1903,11 +2068,11 @@ function LiveCallComponent({
                         <p className="text-xs opacity-70">
                           {adiEngine !== "gemini"
                             ? thinkingLevel === "standard"
-                              ? "Fast (Astra Live)"
-                              : "High (Astra Live Deep)"
+                              ? "Fast (Adi Astra 3.2 Live)"
+                              : "Deep (Adi Astra 3.5 Live Deep)"
                             : thinkingLevel === "standard"
-                              ? "Fast (Gemini 4.2 Live)"
-                              : "High (Gemini 4.2 Live Extended Deep)"}
+                              ? "Fast (Gemini Live)"
+                              : "High (Gemini Live Deep)"}
                         </p>
                       </div>
                     </div>
@@ -1947,7 +2112,7 @@ function LiveCallComponent({
                         localStorage.setItem("adi_reference_memories", String(next));
                       } catch {}
                       if (!isTerminatedRef.current && wsRef.current) {
-                        connectLiveAPI();
+                        connectLiveAPI(false);
                       }
                     }}
                     className={`w-full p-3.5 rounded-2xl border flex items-center justify-between transition-colors text-left cursor-pointer ${
@@ -1971,6 +2136,37 @@ function LiveCallComponent({
                       }`}
                     >
                       {memoriesEnabled ? "On" : "Off"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !callSoundsEnabled;
+                      setCallSoundsEnabled(next);
+                      setLiveCallSoundsEnabled(next);
+                    }}
+                    className={`w-full p-3.5 rounded-2xl border flex items-center justify-between transition-colors text-left cursor-pointer ${
+                      isDarkMode ? "bg-white/5 hover:bg-white/10 border-white/10" : "bg-slate-50 hover:bg-slate-100 border-slate-200/70"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-amber-500/15 flex items-center justify-center text-amber-500">
+                        <Volume2 className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-semibold">5. Call Sound Effects</p>
+                        <p className="text-xs opacity-70">
+                          {callSoundsEnabled ? "Start, end & button chimes on" : "Call chimes muted"}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`text-xs font-semibold px-2.5 py-1 rounded-md ${
+                        callSoundsEnabled ? "bg-amber-500/20 text-amber-500" : "bg-slate-500/20 opacity-70"
+                      }`}
+                    >
+                      {callSoundsEnabled ? "On" : "Off"}
                     </span>
                   </button>
                 </div>
@@ -2041,7 +2237,7 @@ function LiveCallComponent({
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-bold">Fast</span>
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-600 text-white">
-                          {adiEngine !== "gemini" ? "Astra Live" : "Gemini 4.2 Live"}
+                          {adiEngine !== "gemini" ? "Adi Astra 3.2 Live" : "Gemini Live"}
                         </span>
                       </div>
                       <p className="text-xs opacity-75 mt-1">
@@ -2070,7 +2266,7 @@ function LiveCallComponent({
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-bold">High (Extended Thinking)</span>
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-purple-600 to-pink-600 text-white">
-                          {adiEngine !== "gemini" ? "Astra Live Deep" : "Gemini 4.2 Live"}
+                          {adiEngine !== "gemini" ? "Adi Astra 3.5 Live Deep" : "Gemini Live Deep"}
                         </span>
                       </div>
                       <p className="text-xs opacity-75 mt-1">

@@ -37,7 +37,10 @@ import {
   Eye,
   EyeOff,
   ArrowUp,
+  Bell,
 } from "lucide-react";
+import { NotificationsSettingsPage } from "./NotificationsSettingsPage";
+import { getBrowserNotificationPermissionState } from "../services/notificationsClient";
 import { motion, AnimatePresence } from "motion/react";
 import { apiFetch } from "../config/api";
 import { puterProvider } from "../providers/puterProvider";
@@ -103,6 +106,7 @@ interface SettingsModalProps {
   onAdiAstraModelChange?: (model: "auto" | "lite" | "flux" | "pro") => void;
   onOpenPlugins?: () => void;
   onOpenImageStudio?: () => void;
+  initialSection?: string | null;
 }
 
 
@@ -883,8 +887,18 @@ export default function SettingsModal({
   onAdiAstraModelChange,
   onOpenPlugins,
   onOpenImageStudio,
+  initialSection = null,
 }: SettingsModalProps) {
-  const [expandedSection, setExpandedSection] = useState<string | null>(null);
+  const [expandedSection, setExpandedSection] = useState<string | null>(initialSection || null);
+
+  React.useEffect(() => {
+    if (isOpen && initialSection) {
+      setExpandedSection(initialSection);
+      setIsFullScreen(true);
+    } else if (!isOpen) {
+      setExpandedSection(null);
+    }
+  }, [isOpen, initialSection]);
   const [showNextGenInfo, setShowNextGenInfo] = useState(false);
   const [showAboutTechnicalInfo, setShowAboutTechnicalInfo] = useState(false);
   const [showAboutReleaseHistory, setShowAboutReleaseHistory] = useState(false);
@@ -985,6 +999,7 @@ export default function SettingsModal({
     { id: "type", label: "Adi Type", icon: MessageSquare, badge: adiType },
     { id: "imageapi", label: "Image Generation", icon: ImageIcon, badge: imageApiModel },
     { id: "videoapi", label: "Video Generation", icon: Zap, badge: videoApiModel },
+    { id: "notifications", label: "Notifications", icon: Bell, badge: (() => { const s = getBrowserNotificationPermissionState(); return s === "enabled" ? "On" : s === "denied" ? "Blocked" : s === "unsupported" ? "N/A" : "Off"; })() },
     { id: "supabase", label: "Database & Backend", icon: Database, badge: "Cloud" },
     { id: "about", label: "About Adi AI & Studios", icon: Info, badge: "Adi Studios" },
     { id: "help", label: "Help & Instructions", icon: HelpCircle, badge: "FAQ" },
@@ -1014,18 +1029,20 @@ export default function SettingsModal({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
             onClick={onClose}
-            className="absolute inset-0 bg-black/80 backdrop-blur-md"
+            className="absolute inset-0 bg-black/80 md:backdrop-blur-md"
           />
           <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 20 }}
+            initial={{ opacity: 0, scale: 0.98, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 20 }}
+            exit={{ opacity: 0, scale: 0.98, y: 12 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             className={`relative w-full ${
               isEffectiveFullScreen
                 ? "h-full max-w-none max-h-none rounded-none md:rounded-none md:border-0"
                 : "h-full md:h-auto md:max-w-xl md:max-h-[85vh] md:rounded-[24px] md:border md:border-premium-border"
-            } bg-premium-dark/95 md:bg-premium-surface shadow-2xl flex flex-col overflow-hidden transition-all duration-200`}
+            } bg-premium-dark md:bg-premium-surface shadow-2xl flex flex-col overflow-hidden`}
           >
             {/* Header */}
             <div className="p-4 border-b border-premium-border flex items-center justify-between bg-premium-surface/50 shrink-0">
@@ -2293,6 +2310,22 @@ export default function SettingsModal({
                 )}
               </div>
 
+
+              {/* Notifications & Web Push */}
+              <div className={`bg-premium-surface border border-premium-border/60 rounded-xl overflow-hidden shadow-sm ${expandedSection !== null && expandedSection !== 'notifications' ? 'hidden' : 'block'}`}>
+                <button onClick={() => toggleSection('notifications')} className="w-full flex items-center justify-between p-4 hover:bg-premium-border/50 text-premium-text cursor-pointer">
+                  <div className="flex items-center gap-3">
+                    <Bell className="w-5 h-5 text-premium-blue" />
+                    <span className="font-medium text-[15px]">Notifications</span>
+                  </div>
+                  <ChevronDown className={`w-5 h-5 transition-transform ${expandedSection === 'notifications' ? 'rotate-180' : ''}`} />
+                </button>
+                {expandedSection === 'notifications' && (
+                  <div className="p-4 pt-0">
+                    <NotificationsSettingsPage />
+                  </div>
+                )}
+              </div>
 
               {/* Supabase Cloud Backend & Storage */}
               <div className={`bg-premium-surface border border-premium-border/60 rounded-xl overflow-hidden shadow-sm ${expandedSection !== null && expandedSection !== 'supabase' ? 'hidden' : 'block'}`}>

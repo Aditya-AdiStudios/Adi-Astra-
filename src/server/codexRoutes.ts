@@ -24,6 +24,7 @@ import {
   CODEX_RUN_STORE_TTL_MS,
   CODEX_SSE_KEEPALIVE_INTERVAL_MS,
 } from "./config/limits.js";
+import { emitBackendNotificationSafe } from "./notifications/notificationService.js";
 
 const PREVIEW_ERROR_BRIDGE_SCRIPT = `
 <script data-adi-codex-bridge="true">
@@ -595,6 +596,19 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
       session.updatedAt = Date.now();
       recordAndWriteEvent({ type: "done", result });
       await persistCodexRunSession(session, true);
+      if (ownerId && ownerId !== "anonymous") {
+        const projLabel = String(body.projectName || "Adi Codex App").slice(0, 60);
+        emitBackendNotificationSafe({
+          userId: ownerId,
+          eventId: `codex_done_${runId}`,
+          category: "codex",
+          eventType: "task_completed",
+          title: "Codex task completed",
+          body: `${projLabel} finished running successfully.`,
+          deepLink: "/?mode=codex",
+          metadata: { projectId, runId },
+        });
+      }
     } catch (err: any) {
       const msg = formatCodexError(err, "Agent execution failed");
       if (err?.message === "Agent cancelled by user" || abortController.signal.aborted) {
@@ -605,6 +619,19 @@ export function createCodexRouter(options: { authAdmin?: any } = {}): express.Ro
         session.status = "failed";
         session.error = msg;
         recordAndWriteEvent({ type: "error", error: msg });
+        if (ownerId && ownerId !== "anonymous") {
+          const projLabel = String(body.projectName || "Adi Codex App").slice(0, 60);
+          emitBackendNotificationSafe({
+            userId: ownerId,
+            eventId: `codex_fail_${runId}`,
+            category: "codex",
+            eventType: "operation_failed",
+            title: "Codex task failed",
+            body: `${projLabel}: ${msg.slice(0, 120)}`,
+            deepLink: "/?mode=codex",
+            metadata: { projectId, runId },
+          });
+        }
       }
       session.updatedAt = Date.now();
       await persistCodexRunSession(session, true);

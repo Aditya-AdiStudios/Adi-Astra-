@@ -15,17 +15,16 @@ export function createVoiceRoutes(): Router {
       ttsFallbackModel: "gemini-3.8-flash-tts",
       liveModel: "gemini-3.8-live",
       liveExtendedModel: "gemini-3.8-live-extended-thinking",
-      voiceFoundationModel: "adi-astra-1.0-voice",
+      ttsPublicModelId: "adi-astra-3.1-tts",
+      sttPublicModelId: "adi-astra-3.1-stt",
       astraLiveModels: [
         {
           id: "adi-astra-2.2-live",
-          name: "Adi Astra 2.2 Live",
-          supportedBy: "adi-astra-1.0-voice",
+          name: "Adi Astra 3.2 Live",
         },
         {
-          id: "adi-astra-2.5-live-extended",
-          name: "Adi Astra 2.5 Live Extended Thinking",
-          supportedBy: "adi-astra-1.0-voice",
+          id: "adi-astra-3.5-live-deep",
+          name: "Adi Astra 3.5 Live Deep",
         },
       ],
       voices: Object.values(ADI_VOICE_PROFILES).map((vp) => ({

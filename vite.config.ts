@@ -159,6 +159,7 @@ export default defineConfig(({mode}) => {
           'Codex.svg',
           'astra-icon-192.png',
           'astra-icon-512.png',
+          'sw-fcm.js',
         ],
         manifest: {
           id: '/',
@@ -207,8 +208,9 @@ export default defineConfig(({mode}) => {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
+          importScripts: ['/sw-fcm.js'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/live/, /^\/preview/, /^\/version\.json/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/live/, /^\/preview/, /^\/version\.json/, /^\/sw-fcm\.js/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

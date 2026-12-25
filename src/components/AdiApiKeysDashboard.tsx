@@ -705,27 +705,27 @@ res = requests.post(
 print(res.json()["data"][0]["mime_type"])`,
       },
       audio: {
-        curl: `# Text-to-Speech (Adi TTS 1.0)
+        curl: `# Text-to-Speech (Adi Astra 3.1 TTS)
 curl -X POST "${apiOrigin}/api/v1/audio/generations" \\
   -H "Authorization: Bearer ${authHeader}" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "model": "adi-astra-1.0-tts",
+    "model": "adi-astra-3.1-tts",
     "voice": "Nova",
     "language": "English",
     "input": "Welcome to Adi Astra API."
   }'
 
-# Speech-to-Text (Adi STT 1.0)
+# Speech-to-Text (Adi Astra 3.1 STT/Transcribe)
 curl -X POST "${apiOrigin}/api/v1/audio/transcriptions" \\
   -H "Authorization: Bearer ${authHeader}" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "model": "adi-astra-1.0-stt",
+    "model": "adi-astra-3.1-stt",
     "mime_type": "audio/wav",
     "audio_base64": "<BASE64_AUDIO_DATA>"
   }'`,
-        javascript: `// Text-to-Speech (Adi TTS 1.0)
+        javascript: `// Text-to-Speech (Adi Astra 3.1 TTS)
 const ttsRes = await fetch("${apiOrigin}/api/v1/audio/generations", {
   method: "POST",
   headers: {
@@ -733,7 +733,7 @@ const ttsRes = await fetch("${apiOrigin}/api/v1/audio/generations", {
     "Content-Type": "application/json"
   },
   body: JSON.stringify({
-    model: "adi-astra-1.0-tts",
+    model: "adi-astra-3.1-tts",
     voice: "Nova",
     language: "English",
     input: "Welcome to Adi Astra API."
@@ -741,7 +741,7 @@ const ttsRes = await fetch("${apiOrigin}/api/v1/audio/generations", {
 });
 const audio = await ttsRes.json();
 
-// Speech-to-Text (Adi STT 1.0)
+// Speech-to-Text (Adi Astra 3.1 STT/Transcribe)
 const sttRes = await fetch("${apiOrigin}/api/v1/audio/transcriptions", {
   method: "POST",
   headers: {
@@ -749,7 +749,7 @@ const sttRes = await fetch("${apiOrigin}/api/v1/audio/transcriptions", {
     "Content-Type": "application/json"
   },
   body: JSON.stringify({
-    model: "adi-astra-1.0-stt",
+    model: "adi-astra-3.1-stt",
     mime_type: "audio/wav",
     audio_base64: "<BASE64_AUDIO_DATA>"
   })
@@ -757,24 +757,24 @@ const sttRes = await fetch("${apiOrigin}/api/v1/audio/transcriptions", {
 console.log((await sttRes.json()).text);`,
         python: `import requests
 
-# Text-to-Speech
+# Text-to-Speech (Adi Astra 3.1 TTS)
 tts = requests.post(
     "${apiOrigin}/api/v1/audio/generations",
     headers={"Authorization": "Bearer ${authHeader}"},
     json={
-        "model": "adi-astra-1.0-tts",
+        "model": "adi-astra-3.1-tts",
         "voice": "Nova",
         "language": "English",
         "input": "Welcome to Adi Astra API.",
     },
 ).json()
 
-# Speech-to-Text
+# Speech-to-Text (Adi Astra 3.1 STT/Transcribe)
 stt = requests.post(
     "${apiOrigin}/api/v1/audio/transcriptions",
     headers={"Authorization": "Bearer ${authHeader}"},
     json={
-        "model": "adi-astra-1.0-stt",
+        "model": "adi-astra-3.1-stt",
         "mime_type": "audio/wav",
         "audio_base64": "<BASE64_AUDIO_DATA>",
     },

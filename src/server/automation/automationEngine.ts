@@ -23,6 +23,7 @@ import { hydrateUserCustomTools } from "../aute/customTools.js";
 import { hydrateDeveloperTools } from "../developer/customToolsEngine.js";
 import { hydrateUserPluginsFromStore } from "../plugins/pluginBackend.js";
 import { assertSafePublicUrl, safeFetch } from "../security/ssrfGuard.js";
+import { emitBackendNotificationSafe } from "../notifications/notificationService.js";
 import {
   acquireWorkflowLease,
   atomicWriteFileSync,
@@ -845,6 +846,20 @@ export async function executeWorkflow(
     }
     await persistWorkflow(wf);
     await persistExecutionLog(log);
+    if (userId && userId !== "anonymous") {
+      emitBackendNotificationSafe({
+        userId,
+        eventId: `wf_${log.id}`,
+        category: "tasks",
+        eventType: overallFailed ? "task_failed" : "scheduled_task_completed",
+        title: overallFailed ? "Task failed" : "Scheduled task completed",
+        body: overallFailed
+          ? `${wf.name || "Workflow"} failed: ${(overallError || "Unknown error").slice(0, 120)}`
+          : `${wf.name || "Workflow"} completed successfully.`,
+        deepLink: "/",
+        metadata: { workflowId, logId: log.id, triggerSource },
+      });
+    }
     return log;
   } finally {
     runningWorkflowIds.delete(workflowId);

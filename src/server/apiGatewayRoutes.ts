@@ -1197,14 +1197,14 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
   // =========================================================================
   router.post(
     "/api/v1/audio/generations",
-    requireAstraApiKey("/api/v1/audio/generations", (req) => String(req.body?.model || "adi-astra-1.0-tts")),
+    requireAstraApiKey("/api/v1/audio/generations", (req) => String(req.body?.model || "adi-astra-3.1-tts")),
     async (req: any, res: express.Response) => {
       const startedAt = Date.now();
       const keyRecord: StoredApiKey = req.apiKeyRecord;
-      const requestedModel = String(req.body?.model || "adi-astra-1.0-tts").trim();
+      const requestedModel = String(req.body?.model || "adi-astra-3.1-tts").trim();
       const spec = getAdiAstraModelByPublicId(requestedModel);
 
-      if (!spec || (spec.publicId !== "adi-astra-1.0-tts" && spec.publicId !== "adi-astra-1.0-voice")) {
+      if (!spec || spec.publicId !== "adi-astra-3.1-tts") {
         await recordApiUsage(
           {
             apiKeyId: keyRecord.id,
@@ -1222,7 +1222,7 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
         return sendGatewayError(
           res,
           400,
-          `Model "${requestedModel}" is not an Adi Astra audio generation model. Use "adi-astra-1.0-tts" or "adi-astra-1.0-voice".`,
+          `Model "${requestedModel}" is not an Adi Astra audio generation model. Use "adi-astra-3.1-tts".`,
           "invalid_audio_model",
           "invalid_request_error"
         );
@@ -1352,14 +1352,14 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
   // =========================================================================
   router.post(
     "/api/v1/audio/transcriptions",
-    requireAstraApiKey("/api/v1/audio/transcriptions", (req) => String(req.body?.model || "adi-astra-1.0-stt")),
+    requireAstraApiKey("/api/v1/audio/transcriptions", (req) => String(req.body?.model || "adi-astra-3.1-stt")),
     async (req: any, res: express.Response) => {
       const startedAt = Date.now();
       const keyRecord: StoredApiKey = req.apiKeyRecord;
-      const requestedModel = String(req.body?.model || "adi-astra-1.0-stt").trim();
+      const requestedModel = String(req.body?.model || "adi-astra-3.1-stt").trim();
       const spec = getAdiAstraModelByPublicId(requestedModel);
 
-      if (!spec || (spec.publicId !== "adi-astra-1.0-stt" && spec.publicId !== "adi-astra-1.0-voice")) {
+      if (!spec || spec.publicId !== "adi-astra-3.1-stt") {
         await recordApiUsage(
           {
             apiKeyId: keyRecord.id,
@@ -1377,7 +1377,7 @@ export function createApiGatewayRouter(deps: ApiGatewayDeps) {
         return sendGatewayError(
           res,
           400,
-          `Model "${requestedModel}" is not an Adi Astra transcription model. Use "adi-astra-1.0-stt".`,
+          `Model "${requestedModel}" is not an Adi Astra transcription model. Use "adi-astra-3.1-stt".`,
           "invalid_stt_model",
           "invalid_request_error"
         );

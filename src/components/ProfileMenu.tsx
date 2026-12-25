@@ -365,7 +365,7 @@ export default function ProfileMenu({
   return (
     <div className={`fixed inset-0 z-[200] flex flex-col w-screen h-screen select-none overflow-hidden ${modalBg}`}>
       {/* Full-screen Top Header */}
-      <header className={`px-4 sm:px-8 py-3.5 flex items-center justify-between border-b sticky top-0 backdrop-blur-md z-30 ${headerBg}`}>
+      <header className={`px-4 sm:px-8 py-3.5 flex items-center justify-between border-b sticky top-0 md:backdrop-blur-md z-30 ${headerBg}`}>
         <div className="flex items-center gap-3">
           {activeScreen !== 'main' ? (
             <button 
@@ -418,10 +418,10 @@ export default function ProfileMenu({
             {activeScreen === 'main' && (
               <motion.div 
                 key="main"
-                initial={{ opacity: 0, y: 12 }}
+                initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -12 }}
-                transition={{ duration: 0.18 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                 className="flex flex-col gap-6"
               >
                 {avatarErrorMessage && (
@@ -1252,7 +1252,7 @@ export default function ProfileMenu({
                         Advanced Digital Intelligence by {RELEASE_METADATA.publisher}
                       </p>
                       <p className={`text-sm leading-relaxed ${dimText}`}>
-                        Built by Adi Studios through a combined multi-LLM architecture of custom engineering, dedicated system instructions, and foundational model technologies — powering the 16-model Adi Astra family for deep reasoning, software engineering, cited research, and live multimodal voice conversation powered by Adi Astra 1.0 Voice.
+                        Adi Astra is an advanced artificial intelligence model family developed by Adi Studios through combined large language model technologies, custom engineering, intelligent orchestration, optimization, and proprietary AI development — powering deep reasoning, software engineering, cited research, real-time Live Calls, speech, imaging, and 3D creation.
                       </p>
                     </div>
                   </div>

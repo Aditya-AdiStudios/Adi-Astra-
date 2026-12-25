@@ -19,9 +19,17 @@ export interface StorageStats {
   isOverQuota: boolean;
   usingLocalFallback: boolean;
   cloudMediaCount: number;
+  chatMediaBytes: number;
+  chatMediaCount: number;
+  threeDMediaBytes: number;
+  threeDMediaCount: number;
+  duplicateRowsSkipped: number;
   databaseMessageCount: number;
   estimatedDbBytes: number;
   localCacheBytes: number;
+  localCacheCount: number;
+  mediaStoreBytes: number;
+  imagesStoreBytes: number;
   savedBytesViaCompression: number;
   status: "healthy" | "warning" | "critical";
   isSupabaseConnected: boolean;
@@ -148,16 +156,8 @@ export function isDatabaseEligible(fileName: string, mimeType?: string): boolean
 export async function getLocalCacheSize(): Promise<number> {
   try {
     const usage = await getIndexedDbMediaUsage();
-    if (usage.bytes > 0 || usage.sessionsStoreBytes > 0) {
-      return usage.bytes + usage.sessionsStoreBytes;
-    }
+    return usage.bytes;
   } catch {}
-  if (typeof navigator !== "undefined" && navigator.storage && navigator.storage.estimate) {
-    try {
-      const est = await navigator.storage.estimate();
-      return est.usage || 0;
-    } catch {}
-  }
   return 0;
 }
 
@@ -276,6 +276,11 @@ export async function persistGeneratedImageToSupabase(
 export async function fetchStorageStats(userId?: string): Promise<StorageStats> {
   let cloudMediaBytes = 0;
   let cloudMediaCount = 0;
+  let chatMediaBytes = 0;
+  let chatMediaCount = 0;
+  let threeDMediaBytes = 0;
+  let threeDMediaCount = 0;
+  let duplicateRowsSkipped = 0;
   let databaseMessageCount = 0;
   let estimatedDbBytes = 0;
   let quotaBytes = GLOBAL_SUPABASE_BUCKET_LIMIT_BYTES;
@@ -296,6 +301,11 @@ export async function fetchStorageStats(userId?: string): Promise<StorageStats> 
         if (data.success) {
           cloudMediaBytes = Math.max(0, Number(data.cloudMediaBytes) || 0);
           cloudMediaCount = Math.max(0, Number(data.cloudMediaCount) || 0);
+          chatMediaBytes = Math.max(0, Number(data.chatMediaBytes ?? cloudMediaBytes) || 0);
+          chatMediaCount = Math.max(0, Number(data.chatMediaCount ?? cloudMediaCount) || 0);
+          threeDMediaBytes = Math.max(0, Number(data.threeDMediaBytes) || 0);
+          threeDMediaCount = Math.max(0, Number(data.threeDMediaCount) || 0);
+          duplicateRowsSkipped = Math.max(0, Number(data.duplicateRowsSkipped) || 0);
           databaseMessageCount = Math.max(0, Number(data.databaseMessageCount) || 0);
           estimatedDbBytes = Math.max(0, Number(data.estimatedDbBytes) || 0);
           const serverQuota = Number(data.globalBucketQuotaBytes);
@@ -308,7 +318,17 @@ export async function fetchStorageStats(userId?: string): Promise<StorageStats> 
   }
 
   // 2. Measure actual local IndexedDB cache usage
-  const localCacheBytes = await getLocalCacheSize();
+  let localCacheBytes = 0;
+  let localCacheCount = 0;
+  let mediaStoreBytes = 0;
+  let imagesStoreBytes = 0;
+  try {
+    const usage = await getIndexedDbMediaUsage();
+    localCacheBytes = usage.bytes;
+    localCacheCount = usage.count;
+    mediaStoreBytes = usage.mediaStoreBytes;
+    imagesStoreBytes = usage.imagesStoreBytes;
+  } catch {}
 
   if (databaseMessageCount === 0) {
     try {
@@ -339,9 +359,17 @@ export async function fetchStorageStats(userId?: string): Promise<StorageStats> 
     isOverQuota,
     usingLocalFallback,
     cloudMediaCount,
+    chatMediaBytes,
+    chatMediaCount,
+    threeDMediaBytes,
+    threeDMediaCount,
+    duplicateRowsSkipped,
     databaseMessageCount,
     estimatedDbBytes,
     localCacheBytes,
+    localCacheCount,
+    mediaStoreBytes,
+    imagesStoreBytes,
     savedBytesViaCompression: sessionSavedBytes,
     status,
     isSupabaseConnected: isSupabase,
@@ -361,9 +389,17 @@ export function useStorageStats(userId?: string, enabled: boolean = true) {
     isOverQuota: false,
     usingLocalFallback: false,
     cloudMediaCount: 0,
+    chatMediaBytes: 0,
+    chatMediaCount: 0,
+    threeDMediaBytes: 0,
+    threeDMediaCount: 0,
+    duplicateRowsSkipped: 0,
     databaseMessageCount: 0,
     estimatedDbBytes: 0,
     localCacheBytes: 0,
+    localCacheCount: 0,
+    mediaStoreBytes: 0,
+    imagesStoreBytes: 0,
     savedBytesViaCompression: sessionSavedBytes,
     status: "healthy",
     isSupabaseConnected: false,
